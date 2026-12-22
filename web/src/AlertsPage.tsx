@@ -38,7 +38,10 @@ const receipts: Record<string, string> = {
 }
 const muted = (r: Rule, now: number) => !!r.mutedUntil && Date.parse(r.mutedUntil) > now
 function state(r: Rule) {
-  if (!r.enabled) return r.source ? '已暂停' : '待重连'
+  if (!r.enabled) {
+    if (r.wanted) return r.source ? '待恢复' : '待重连'
+    return '已暂停'
+  }
   if (r.fired) return '告警中'
   if (r.missing) return '缺少数据'
   if (r.since) return '待触发'
@@ -107,8 +110,25 @@ export function AlertsPage({
       remove(undefined)
     }
   }
+  // A rule that is wanted but not running needs its connection back; offering a
+  // single button beats clicking enable on each row after a restart.
+  async function resume() {
+    block(true)
+    setFailure('')
+    try {
+      for (const r of rules.filter((x) => x.wanted && !x.enabled)) {
+        await api('alerts/' + r.id + '/enable', { minutes: 0 })
+      }
+      await refresh()
+    } catch (err) {
+      setFailure((err as Error).message)
+    } finally {
+      block(false)
+    }
+  }
   const now = Date.parse(data?.serverTime ?? '')
   const rules = data?.rules ?? []
+  const pending = rules.filter((r) => r.wanted && !r.enabled)
   const counts = [
     { label: '全部规则', icon: ListFilter, match: () => true },
     { label: '告警中', icon: CircleAlert, match: (r: Rule) => !!r.fired },
@@ -192,8 +212,19 @@ export function AlertsPage({
               <span className="alert-channel">
                 {data.dingTalk.configured ? '钉钉已配置' : '钉钉未配置'} ·{' '}
                 {rules.filter((r) => r.enabled).length} 条已启用
+                {pending.length > 0 && ' · ' + pending.length + ' 条等待重连'}
               </span>
               <SearchBox label="规则名、连接或规则 ID" value={query} change={search} />
+              {pending.length > 0 && (
+                <button
+                  className="outline"
+                  disabled={busy}
+                  title="为已保存的连接重新绑定这些规则"
+                  onClick={resume}
+                >
+                  <Play size={14} /> 全部恢复
+                </button>
+              )}
               <button className="icon" title="刷新告警" onClick={refresh}>
                 <RefreshCw size={16} />
               </button>

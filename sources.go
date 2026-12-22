@@ -76,6 +76,7 @@ type hub struct {
 	backups    *backupService
 	inspection *inspectionService
 	alerts     *alertService
+	assets     *assetService
 }
 
 func newHub() (*hub, error) {
@@ -110,6 +111,20 @@ func (h *hub) get(id string) *source {
 	defer h.mu.RUnlock()
 	for _, s := range h.sources {
 		if s.Info.ID == id {
+			return s
+		}
+	}
+	return nil
+}
+
+// findByIdentity locates a live connection by the same fingerprint the sync,
+// alert and inspection layers use, so a reconnect can replace a stale handle
+// without depending on the random runtime ID.
+func (h *hub) findByIdentity(kind, name, identity string) *source {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, s := range h.sources {
+		if s.Info.Kind == kind && s.Info.Name == name && s.identity == identity {
 			return s
 		}
 	}

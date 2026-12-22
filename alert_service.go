@@ -88,6 +88,42 @@ func newAlertService(h *hub, path string) (*alertService, error) {
 	return s, nil
 }
 
+// resumeAll re-arms every rule the operator had left enabled. It runs after the
+// asset restore so identities already have a live source to bind to. Rules whose
+// connection is still missing stay saved and are retried by the caller.
+func (s *alertService) resumeAll() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	restored := 0
+	changed := false
+	for i := range s.book.Rules {
+		r := &s.book.Rules[i]
+		// A rule that asked for DingTalk without a configured bot cannot be
+		// armed; leave it saved in the disabled state so the UI can flag it.
+		if !r.Enabled || r.ID == "" || s.runs[r.ID] != nil {
+			continue
+		}
+		if r.Notify && s.bot == nil {
+			r.Enabled = false
+			changed = true
+			continue
+		}
+		for _, info := range s.h.list() {
+			src := s.h.get(info.ID)
+			if src == nil || inspectionKey(src) != r.Identity {
+				continue
+			}
+			s.runs[r.ID] = &alertRuntime{Source: info.ID}
+			restored++
+			break
+		}
+	}
+	if changed {
+		_ = s.save(s.book)
+	}
+	return restored
+}
+
 func (s *alertService) stop() {
 	s.cancel()
 	s.wg.Wait()

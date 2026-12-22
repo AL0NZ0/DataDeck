@@ -319,3 +319,92 @@ func TestAlertReconnectAndStaleSample(t *testing.T) {
 		t.Fatal("rebound by name alone")
 	}
 }
+
+// After a restart the saved rule should arm itself once the matching
+// connection is back, and an explicit pause must survive the next restart.
+func TestAlertResumeAfterRestart(t *testing.T) {
+	setAlertEnv(t, "", "", "")
+	h, _ := testSync(t, "")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "alerts.json")
+	s, err := newAlertService(h, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.alerts = s
+	src, err := createDemo("resume_fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.Info.Demo = false
+	src.identity = "fixture"
+	if err = h.add(src); err != nil {
+		t.Fatal(err)
+	}
+	in := alertInput{alertConfig: testAlertRule().alertConfig, Source: src.Info.ID, Enabled: true}
+	in.Notify = false
+	in.Name = "延迟告警"
+	s.mu.Lock()
+	id, err := s.update("", "create", in, 0)
+	s.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.book.Rules[0].Enabled {
+		t.Fatal("create with enabled=true should persist the intent")
+	}
+	s.stop()
+
+	// Simulate a restart: new service reads the same file, then the asset layer
+	// reconnects a source with the same identity.
+	h2 := &hub{}
+	s2, err := newAlertService(h2, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h2.alerts = s2
+	defer s2.stop()
+	if n := s2.resumeAll(); n != 0 {
+		t.Fatalf("resume with no source = %d, want 0", n)
+	}
+	reborn, err := createDemo("resume_fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reborn.Info.Demo = false
+	reborn.identity = "fixture"
+	if err = h2.add(reborn); err != nil {
+		t.Fatal(err)
+	}
+	if n := s2.resumeAll(); n != 1 {
+		t.Fatalf("resume = %d, want 1", n)
+	}
+	s2.mu.Lock()
+	active := s2.runs[id] != nil
+	s2.mu.Unlock()
+	if !active {
+		t.Fatal("rule not armed after reconnect")
+	}
+
+	// Pausing is an explicit instruction and must not come back.
+	s2.mu.Lock()
+	if _, err = s2.update(id, "pause", alertInput{}, 0); err != nil {
+		s2.mu.Unlock()
+		t.Fatal(err)
+	}
+	s2.mu.Unlock()
+	s2.stop()
+
+	s3, err := newAlertService(h2, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h2.alerts = s3
+	defer s3.stop()
+	if n := s3.resumeAll(); n != 0 {
+		t.Fatalf("paused rule resumed: %d", n)
+	}
+	if s3.book.Rules[0].Enabled {
+		t.Fatal("pause must clear the saved intent")
+	}
+}

@@ -22,7 +22,8 @@ git log --graph --oneline --decorate --all -25
 
 - 根目录为一个 Go main 包。入口、HTTP 防护和路由见 `main.go`，数据源、工作台和导出见 `sources.go`、`execute.go`、`redis.go`、`export.go`。
 - `sync_*.go` 负责计划、调度、进度、重试和通知，`ddl_*.go`、`compare_*.go`、`schema_diff.go` 处理结构、比对和修复。
-- `backup_*.go` 处理逻辑归档、恢复与对象存储，`inspection*.go` 是巡检，`live*.go` 是按需实时监控。`alert_*.go` 是后台数据库告警，复用实时监控的汇总采样和 `sync_alert.go` 的钉钉限流。连接重建后规则需手动启用。
+- `backup_*.go` 处理逻辑归档、恢复与对象存储，`inspection*.go` 是巡检，`live*.go` 是按需实时监控。`alert_*.go` 是后台数据库告警，复用实时监控的汇总采样和 `sync_alert.go` 的钉钉限流。
+- `assets.go`、`assets_http.go` 是数据库资产的持久层与接口，`vault.go` 负责密码的 AES-256-GCM 加解密。资产在启动时按 `autoConnect` 重连，`identityFor` 必须与 `openSource` 的指纹算法保持一致，否则同步、告警、巡检和备份无法自动重新绑定。告警的启用意图存于 `alertRule.Enabled`，`resumeAll` 在资产恢复后重新武装规则。改这两处时同步检查 `assets_test.go` 与 `web/tests/assets.mjs`。
 - `web/src/main.tsx` 管理导航、连接和工作台状态，`model.ts` 是通用类型及 API 客户端。功能页按名称与后端对应。`web/src/commands.json` 同时被前端和 Go 测试读取。
 - `web/static/logo.svg` 是源码。Vite 输出到 `web/static/app/` 后由 Go 内嵌，修改前端后必须重建二进制。浏览器回归在 `web/tests/`。
 - 镜像依赖 Dockerfile 和 .dockerignore 的输入白名单。新增源码目录或构建输入时同步更新，并在干净检出上验证。
@@ -33,5 +34,6 @@ git log --graph --oneline --decorate --all -25
 - 依赖源可通过 `GOPROXY` 和 `NPM_REGISTRY` 覆盖。依赖有变动时一起提交 go.mod、go.sum 或 web/package-lock.json。不要提交 node_modules、二进制、归档、运行状态、导出数据和截图。
 - 按改动挑选对应的 smoke 目标，见 [验证与扩展](README.md#验证与扩展)。`make smoke` 需要已启动的示例服务。其它浏览器测试使用临时实例。跨库逻辑运行 `make integration`，仅在本机 Docker 的临时容器中制造测试数据。没有跑过的测试需在交接时注明。
 - 工作台没有登录鉴权。保持默认回环监听、同源检查和写入确认。不得把 SQL 原文、凭据、真实地址或业务数据放进日志、测试样本、提交或 PR。所有示例使用合成数据。
+- 资产层持锁期间不得调用自身另一个加锁方法；导入批量复用 `upsertLocked`，不再重入 `upsert`，否则会自死锁并把 HTTP 请求挂住。
 - 数据同步、结构修复和恢复共用写入互斥。涉及目标库写入时，检查预览变化、一次性确认、事务回滚和保护备份。持久化格式升级需要兼容旧数据并提供回退办法。
 - 开发和提交代码不包含生产发布权限。生产写入前说明计划、影响、验证和回滚方式，等待明确批准。所有 kubectl 命令显式指定 context，涉及命名空间时也要显式指定 namespace。

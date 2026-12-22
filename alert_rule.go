@@ -99,7 +99,10 @@ func (c alertConfig) matches(v float64) bool {
 
 type alertRule struct {
 	alertConfig
-	ID         string     `json:"id"`
+	ID string `json:"id"`
+	// Enabled records the operator's intent so rules come back after a restart
+	// instead of waiting for someone to click enable again.
+	Enabled    bool       `json:"enabled"`
 	Identity   string     `json:"identity,omitempty"`
 	Kind       string     `json:"kind"`
 	SourceName string     `json:"sourceName"`

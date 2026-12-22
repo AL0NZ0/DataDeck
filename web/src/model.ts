@@ -176,3 +176,17 @@ export function exportRows(format: 'csv' | 'json', title: string, fields: Field[
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
+
+// Imports arrive as raw CSV or JSON text, so they bypass the JSON-only api().
+export async function apiText<T>(path: string, body: string, contentType: string): Promise<T> {
+  const response = await fetch('/api/' + path, {
+    method: 'POST',
+    headers: { 'X-DataDeck': '1', 'Content-Type': contentType },
+    body,
+  }).catch(() => {
+    throw new Error('本地服务不可用，请检查 DataDeck 是否运行')
+  })
+  const data = await response.json()
+  if (!response.ok) throw new Error(data.error || '请求失败')
+  return data
+}

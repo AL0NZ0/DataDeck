@@ -25,7 +25,15 @@ type RecordBase = Pick<Config, 'name' | 'metric' | 'op' | 'threshold' | 'severit
   since?: string
 }
 export type Rule = RecordBase &
-  Config & { last?: string; fired?: string; missing?: string; mutedUntil?: string }
+  Config & {
+    last?: string
+    fired?: string
+    missing?: string
+    mutedUntil?: string
+    // wanted is the saved intent; enabled is whether sampling is running now.
+    // They differ for a rule whose connection has not come back since a restart.
+    wanted?: boolean
+  }
 export type Incident = RecordBase & {
   ruleId: string
   at: string

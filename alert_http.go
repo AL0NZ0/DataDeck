@@ -17,7 +17,11 @@ type alertInput struct {
 type alertView struct {
 	alertRule
 	alertRuntime
+	// Enabled is true only while the rule is actually sampling. Wanted carries
+	// the saved intent so the UI can distinguish "paused" from "waiting for the
+	// connection to come back after a restart".
 	Enabled bool `json:"enabled"`
+	Wanted  bool `json:"wanted"`
 }
 
 func (s *alertService) routes(mux *http.ServeMux) {
@@ -47,7 +51,7 @@ func (s *alertService) list(w http.ResponseWriter, _ *http.Request) {
 			run = *active
 		}
 		r.Identity = ""
-		rules = append(rules, alertView{r, run, active != nil})
+		rules = append(rules, alertView{alertRule: r, alertRuntime: run, Enabled: active != nil, Wanted: r.Enabled})
 	}
 	data := map[string]any{"rules": rules, "metrics": metrics, "events": slices.Clone(s.book.Events), "warning": s.issue, "dingTalk": s.status, "serverTime": time.Now()}
 	s.mu.Unlock()
@@ -123,6 +127,7 @@ func (s *alertService) update(id, action string, in alertInput, minutes int) (st
 		if old.Identity != rule.Identity {
 			rule.MutedUntil = nil
 		}
+		rule.Enabled = in.Enabled
 		run = nil
 		if in.Enabled {
 			run = &alertRuntime{Source: in.Source}
@@ -131,6 +136,7 @@ func (s *alertService) update(id, action string, in alertInput, minutes int) (st
 		if run != nil {
 			return "", errors.New("规则已启用")
 		}
+		rule.Enabled = true
 		for _, info := range s.h.list() {
 			if src := s.h.get(info.ID); src != nil && inspectionKey(src) == rule.Identity {
 				run = &alertRuntime{Source: info.ID}
@@ -141,6 +147,7 @@ func (s *alertService) update(id, action string, in alertInput, minutes int) (st
 			return "", errors.New("原连接不可用，请重新连接或编辑规则")
 		}
 	case "pause":
+		rule.Enabled = false
 		run = nil
 	case "delete":
 		run = nil

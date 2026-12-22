@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -72,9 +73,24 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	// Assets are restored before the HTTP server accepts traffic so that a
+	// scheduled run or an alert sample never races a half-connected source.
+	hub.assets, err = newAssetService(hub, filepath.Dir(*state))
+	if err != nil {
+		log.Fatal(err)
+	}
 	srv.Handler = handler(hub)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if report := hub.assets.restoreAll(ctx); report.Total > 0 {
+		log.Printf("资产自动重连：%d/%d 成功，%d 跳过", report.OK, report.Total, report.Skipped)
+		for _, f := range report.Failed {
+			log.Printf("  未能连接 %s：%s", f.Asset, f.Error)
+		}
+	}
+	if n := hub.alerts.resumeAll(); n > 0 {
+		log.Printf("已按保存的启用状态恢复 %d 条告警规则", n)
+	}
 	done := make(chan struct{})
 	go func() {
 		<-ctx.Done()
@@ -139,6 +155,9 @@ func handler(h *hub) http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /api/live/{source}", liveHandler(h))
+	if h.assets != nil {
+		h.assets.routes(mux)
+	}
 	if h.backups != nil {
 		h.backups.routes(mux)
 	}

@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   Bell,
   AlignLeft,
+  Boxes,
   Archive,
   Activity,
   ArrowRightLeft,
@@ -49,6 +50,7 @@ import { SyncPage } from './SyncPage'
 import { BackupPage } from './BackupPage'
 import { InspectionPage } from './InspectionPage'
 import { AlertsPage } from './AlertsPage'
+import { AssetsPage } from './AssetsPage'
 import { LivePage } from './LivePage'
 import { ComparePage, CompareSelection } from './ComparePage'
 import { Results } from './Results'
@@ -76,6 +78,7 @@ import './style.css'
 
 const navigation = [
   ['work', '工作台', SquareTerminal],
+  ['assets', '资产', Boxes],
   ['sources', '数据源', Database],
   ['live', '实时监控', RadioTower],
   ['alerts', '告警中心', Bell],
@@ -91,6 +94,7 @@ type Dialog = 'settings' | 'keys' | 'connect' | 'rename' | 'favorite' | 'clear' 
 type Confirmation = { tab: Tab; src: Source; text: string; token: string }
 
 function hashPage(): Page {
+  if (location.hash === '#assets') return 'assets'
   if (location.hash === '#alerts') return 'alerts'
   if (location.hash === '#live') return 'live'
   if (location.hash === '#backup') return 'backup'
@@ -120,6 +124,7 @@ function App() {
       page === 'inspection' ||
       page === 'backup' ||
       page === 'alerts' ||
+      page === 'assets' ||
       page === 'live'
     ) {
       if (hashPage() !== page) window.history.replaceState(null, '', '#' + page)
@@ -259,6 +264,12 @@ function App() {
   useEffect(() => {
     document.querySelector('.tab.active')?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
   }, [active, page])
+  // Hooks must run before the early returns below, or React sees a changed
+  // hook order once the loading state flips.
+  const refreshSources = useCallback(
+    () => api<Source[]>('sources').then(setSources),
+    [],
+  )
   if (fatal)
     return (
       <div className="startup error">
@@ -684,6 +695,18 @@ function App() {
           connect={() => setDialog('connect')}
         />
       )}
+      {page === 'assets' && (
+        <AssetsPage
+          sources={sources}
+          toast={toast}
+          refreshSources={refreshSources}
+          open={newQuery}
+          monitor={(s) => {
+            setLiveSource(s.id)
+            setPage('live')
+          }}
+        />
+      )}
       {page === 'sources' && (
         <main className="page">
           <Sources
@@ -717,6 +740,7 @@ function App() {
       {dialog === 'connect' && (
         <Connection
           close={close}
+          saved={refreshSources}
           connected={(s) => {
             setSources((old) => [...old, s])
             close()

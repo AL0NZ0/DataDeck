@@ -27,9 +27,20 @@ const initial: Config = {
   writable: false,
   tls: true,
 }
-export function Connection({ close, connected }: Close & { connected: (src: Source) => void }) {
+const envOptions = [
+  ['production', '生产'],
+  ['staging', '测试'],
+  ['development', '开发'],
+] as const
+export function Connection({
+  close,
+  connected,
+  saved,
+}: Close & { connected: (src: Source) => void; saved?: () => Promise<void> }) {
   const [cfg, setCfg] = useState(initial)
   const [show, setShow] = useState(false)
+  const [environment, setEnvironment] = useState<string>('development')
+  const [saveAsset, setSaveAsset] = useState(false)
   const [feedback, setFeedback] = useState({ ok: false, message: '' })
   const [busy, setBusy] = useState('')
   const request = useRef<AbortController>()
@@ -42,6 +53,19 @@ export function Connection({ close, connected }: Close & { connected: (src: Sour
     setBusy(test ? 'test' : 'save')
     request.current = new AbortController()
     try {
+      if (!test && saveAsset) {
+        // Saving an asset stores the password and opens the connection, so the
+        // next restart reconnects without another prompt.
+        const res = await api<{ asset?: { name: string }; source?: Source; error?: string }>(
+          'assets',
+          { ...cfg, environment, autoConnect: true },
+          request.current.signal,
+        )
+        if (res.error || !res.source) throw new Error(res.error || '连接失败')
+        await saved?.()
+        connected(res.source)
+        return
+      }
       const src = await api<Source>(test ? 'test' : 'sources', cfg, request.current.signal)
       if (test) setFeedback({ ok: true, message: '连接测试成功' })
       else connected(src)
@@ -170,7 +194,32 @@ export function Connection({ close, connected }: Close & { connected: (src: Sour
             <div className="warning">已允许写入。每条写命令都需再次确认，执行后不会自动回滚。</div>
           )}
           {!cfg.tls && <div className="warning">未启用 TLS，请仅在可信网络中连接。</div>}
-          <p className="hint">连接信息仅保留在本地服务内存中。生产库请使用只读账号。</p>
+          <div className="switches">
+            <div style={{ flexWrap: 'wrap' }}>
+              保存为资产
+              <Toggle label="保存为资产" on={saveAsset} set={setSaveAsset} />
+              {saveAsset && (
+                <span style={{ display: 'flex', gap: 6, marginLeft: 8 }}>
+                  {envOptions.map(([k, n]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      className={environment === k ? 'outline active' : 'outline'}
+                      style={{ height: 26, padding: '0 9px', fontSize: 12.5 }}
+                      onClick={() => setEnvironment(k)}
+                    >
+                      {n}
+                    </button>
+                  ))}
+                </span>
+              )}
+            </div>
+          </div>
+          <p className="hint">
+            {saveAsset
+              ? '密码会加密保存在服务端，服务重启后自动重连并恢复告警规则。建议为生产库单独使用只读账号。'
+              : '本次连接仅保留在服务内存中，重启后需重新输入密码。勾选「保存为资产」可持久化。'}
+          </p>
           {feedback.message && (
             <div className={feedback.ok ? 'query-success' : 'query-error'}>
               {feedback.ok ? <CircleCheck /> : <CircleAlert />}
