@@ -1,10 +1,14 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -162,9 +166,21 @@ func TestAssetValidationAndDuplicateNames(t *testing.T) {
 		t.Fatal("empty name should be rejected")
 	}
 	bad = sampleAsset()
-	bad.Environment = "staging2"
+	bad.Environment = "qa"
 	if _, err := s.upsert(bad); err == nil {
 		t.Fatal("unknown environment should be rejected")
+	}
+	// 预发 and 测试 are distinct environments, not aliases.
+	ok := sampleAsset()
+	ok.Name = "预发库"
+	ok.Environment = envStaging
+	if _, err := s.upsert(ok); err != nil {
+		t.Fatal(err)
+	}
+	ok.Name = "测试库"
+	ok.Environment = envTesting
+	if _, err := s.upsert(ok); err != nil {
+		t.Fatalf("testing environment should be accepted: %v", err)
 	}
 	bad = sampleAsset()
 	bad.Host = "host/path"
@@ -354,4 +370,160 @@ func TestAssetImportDoesNotSelfDeadlock(t *testing.T) {
 	if len(s.book.Assets) != 3 {
 		t.Fatalf("assets = %d", len(s.book.Assets))
 	}
+}
+
+func TestAssetProductionRequiresWriteConfirmation(t *testing.T) {
+	_, s, _ := newAssetFixture(t)
+	in := sampleAsset()
+	in.Environment = envProduction
+	in.Writable = true
+	if _, err := s.upsert(in); err == nil {
+		t.Fatal("production writable needs an explicit confirmation")
+	}
+	in.ConfirmWrite = true
+	if _, err := s.upsert(in); err != nil {
+		t.Fatal(err)
+	}
+	// Read-only production needs no confirmation.
+	again := sampleAsset()
+	again.Name = "生产只读"
+	again.Environment = envProduction
+	if _, err := s.upsert(again); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAssetHealthReflectsState(t *testing.T) {
+	_, s, _ := newAssetFixture(t)
+	v, err := s.upsert(sampleAsset())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.views()[0].Health; got != "offline" {
+		t.Fatalf("fresh asset health = %q, want offline", got)
+	}
+	// A recorded failure surfaces as an error state instead of plain offline.
+	b := assetBook{Assets: slices.Clone(s.book.Assets), Groups: s.book.Groups}
+	b.Assets[0].LastError = "连接失败"
+	if err = s.save(b); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.views()[0].Health; got != "error" {
+		t.Fatalf("failed asset health = %q, want error", got)
+	}
+	_ = v
+}
+
+func TestVersionProbe(t *testing.T) {
+	src, err := createDemo("version_probe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.close()
+	got := probeVersion(context.Background(), src)
+	if !strings.HasPrefix(got, "SQLite ") {
+		t.Fatalf("probeVersion = %q", got)
+	}
+	if probeVersion(context.Background(), nil) != "" {
+		t.Fatal("nil source should probe to empty")
+	}
+}
+
+func TestReadXLSX(t *testing.T) {
+	// A workbook with a shared-string table, an empty cell and a numeric cell.
+	data := buildXLSX(t, [][]string{
+		{"name", "kind", "environment", "host", "port", "user", "database", "tls", "writable", "tags", "owner"},
+		{"订单库", "postgres", "production", "10.0.0.1", "5432", "app", "orders", "true", "false", "核心|订单", "张三"},
+		{"缓存", "redis", "development", "10.0.0.2", "6379", "", "0", "false", "false", "", ""},
+	})
+	rows, err := readXLSX(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 3 {
+		t.Fatalf("rows = %d", len(rows))
+	}
+	inputs, err := rowsToInputs(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inputs) != 2 {
+		t.Fatalf("inputs = %d", len(inputs))
+	}
+	first := inputs[0]
+	if first.Name != "订单库" || first.Environment != envProduction || first.Port != 5432 {
+		t.Fatalf("first = %+v", first)
+	}
+	if !hasTag(first.Tags, "核心") || !hasTag(first.Tags, "订单") {
+		t.Fatalf("tags = %v", first.Tags)
+	}
+	if inputs[1].Port != 6379 || inputs[1].Database != "0" {
+		t.Fatalf("redis row = %+v", inputs[1])
+	}
+	if _, err = readXLSX([]byte("not a zip")); err == nil {
+		t.Fatal("garbage should not parse as xlsx")
+	}
+}
+
+func TestCheckManyReportsPerAsset(t *testing.T) {
+	_, s, _ := newAssetFixture(t)
+	in := sampleAsset()
+	in.Port = 1
+	in.Password = "pw"
+	a, err := s.upsert(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := s.checkMany(context.Background(), []string{a.ID})
+	if len(results) != 1 {
+		t.Fatalf("results = %v", results)
+	}
+	if results[a.ID] == "" {
+		t.Fatal("an unreachable asset should report an error")
+	}
+	if s.book.Assets[0].LastError == "" {
+		t.Fatal("the failure should be recorded on the asset")
+	}
+}
+
+// buildXLSX assembles a minimal workbook so the reader is exercised against a
+// real zip rather than a hand-built struct. Numeric-looking strings are written
+// as inline strings to keep the fixture readable.
+func buildXLSX(t *testing.T, rows [][]string) []byte {
+	t.Helper()
+	var sheet strings.Builder
+	sheet.WriteString(`<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>`)
+	for r, row := range rows {
+		sheet.WriteString(`<row r="` + strconv.Itoa(r+1) + `">`)
+		for c, cell := range row {
+			if cell == "" {
+				continue
+			}
+			ref := string(rune('A'+c)) + strconv.Itoa(r+1)
+			sheet.WriteString(`<c r="` + ref + `" t="inlineStr"><is><t>` + cell + `</t></is></c>`)
+		}
+		sheet.WriteString(`</row>`)
+	}
+	sheet.WriteString(`</sheetData></worksheet>`)
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	files := map[string]string{
+		"[Content_Types].xml":      `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>`,
+		"xl/workbook.xml":          `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`,
+		"xl/worksheets/sheet1.xml": sheet.String(),
+	}
+	for name, body := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = w.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
 }

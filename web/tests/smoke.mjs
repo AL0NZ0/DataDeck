@@ -76,6 +76,9 @@ try {
   assert.equal(await page.getByLabel('端口').inputValue(), '6379')
   await page.screenshot({ path: 'test-results/datadeck-connect.png' })
   await button('取消').click()
+  // A reload keeps the hash, and #sources now survives it, so go back to the
+  // workbench explicitly instead of relying on the old fallback.
+  await button('工作台').click()
   await page.reload()
   await page.setViewportSize({ width: 1280, height: 720 })
   await rows.first().waitFor()

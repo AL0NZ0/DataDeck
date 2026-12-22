@@ -364,11 +364,13 @@ export function BackupPage({
   connect,
   toast,
   refreshSchema,
+  initialSource,
 }: {
   sources: Source[]
   connect: () => void
   toast: (text: string) => void
   refreshSchema: (id: string) => void
+  initialSource?: string
 }) {
   const [state, setState] = useState<BackupState>()
   const [plans, setPlans] = useState(false)
@@ -528,6 +530,7 @@ export function BackupPage({
               state={state}
               busy={busy}
               submit={submit}
+              initialSource={initialSource}
             />
             <div className="sync-card backup-protection">
               <ShieldCheck size={19} />

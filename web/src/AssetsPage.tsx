@@ -4,6 +4,7 @@ import {
   Check,
   CircleCheck,
   CircleX,
+  Activity,
   Download,
   KeyRound,
   Link2,
@@ -26,21 +27,27 @@ import {
   blankAsset,
   defaultPorts,
   Environment,
+  environmentColor,
   environmentLabel,
   environmentOrder,
 } from './assets'
 import './assets.css'
 
-const envColor: Record<Environment, string> = {
-  production: '#d44743',
-  staging: '#dd8f1c',
-  development: '#2365ed',
-}
+const envColor = environmentColor
 
 function when(v?: string) {
   if (!v) return '尚未检测'
   const d = new Date(v)
   return d.toLocaleString('zh-CN', { hour12: false })
+}
+
+function healthLabel(a: Asset, on: boolean) {
+  if (on) return '在线'
+  return a.health === 'error' ? '异常' : '离线'
+}
+
+function healthClass(a: Asset, on: boolean) {
+  return on ? 'on' : a.health === 'error' ? 'err' : 'off'
 }
 
 function latency(ms?: number) {
@@ -54,12 +61,20 @@ export function AssetsPage({
   monitor,
   toast,
   refreshSources,
+  goTo,
+  disconnect,
+  newConnection,
 }: {
   sources: Source[]
   open: (s: Source) => void
   monitor: (s: Source) => void
   toast: (text: string) => void
   refreshSources: () => Promise<void>
+  // Shortcuts hand a source to the owning page instead of duplicating its UI
+  // here; the asset list stays the single place connections are maintained.
+  goTo: (page: 'alerts' | 'backup' | 'inspection', sourceId: string) => void
+  disconnect: (s: Source) => void
+  newConnection: () => void
 }) {
   const [book, setBook] = useState<AssetBook>()
   const [error, setError] = useState('')
@@ -110,6 +125,18 @@ export function AssetsPage({
 
   const online = (a: Asset) => sources.some((s) => s.id === a.sourceId)
 
+  // Built-in demos and one-off connections that were never saved as an asset
+  // still need a home: they are the way new users see the platform work, and
+  // the old 数据源 page listed them. They are kept apart from the asset list so
+  // "one database, one record" is not undermined by duplicates.
+  const transient = useMemo(() => {
+    const known = new Set(assets.map((a) => a.sourceId).filter(Boolean))
+    const q = query.trim().toLowerCase()
+    return sources
+      .filter((s) => !known.has(s.id))
+      .filter((s) => !q || [s.name, s.kind, s.database].some((v) => (v || '').toLowerCase().includes(q)))
+  }, [sources, assets, query])
+
   async function act(label: string, run: () => Promise<void>) {
     setBusy(label)
     try {
@@ -134,6 +161,18 @@ export function AssetsPage({
     setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]))
   }
 
+  async function checkAll() {
+    await act('check-all', async () => {
+      const ids = filtered.map((a) => a.id)
+      const res = await api<{ total: number; ok: number }>('assets/check', { ids })
+      toast(
+        res.ok === res.total
+          ? '全部 ' + res.total + ' 个资产连接正常'
+          : res.ok + '/' + res.total + ' 个正常，其余请看卡片上的错误',
+      )
+    })
+  }
+
   const staleCount = assets.filter((a) => a.secretStale).length
   const failingCount = assets.filter((a) => a.lastError).length
 
@@ -141,9 +180,9 @@ export function AssetsPage({
     <main className="assets-page">
       <div className="assets-head">
         <div>
-          <h1>数据库资产</h1>
+          <h1>数据源</h1>
           <p>
-            连接凭据加密保存在服务端，重启后自动重连并恢复告警规则。密码不会回显到浏览器。
+            一个数据库只维护一份资产信息，同步、监控、告警、备份和巡检都引用这里。凭据加密保存，重启后自动重连。
           </p>
         </div>
         <div className="assets-actions">
@@ -152,6 +191,14 @@ export function AssetsPage({
           </button>
           <button onClick={() => window.open('/api/assets/export', '_blank')} title="导出为 CSV">
             <Download size={15} /> 导出
+          </button>
+          <button disabled={!!busy || filtered.length === 0} onClick={checkAll} title="检测当前筛选结果的连通性">
+            {busy === 'check-all' ? (
+              <LoaderCircle className="spin" size={15} />
+            ) : (
+              <Activity size={15} />
+            )}
+            批量检测
           </button>
           <button
             disabled={!!busy}
@@ -168,6 +215,11 @@ export function AssetsPage({
           >
             {busy === 'reconnect' ? <LoaderCircle className="spin" size={15} /> : <Link2 size={15} />}
             一键重连
+          </button>
+          {/* A throwaway connection is still the fastest way to look at a
+              database you do not want on record, so it keeps its own entry. */}
+          <button onClick={newConnection} title="临时连接，不保存凭据">
+            <Link2 size={15} /> 新建连接
           </button>
           <button className="primary" onClick={() => setEditing({ draft: blankAsset, hasSecret: false })}>
             <Plus size={16} /> 新建资产
@@ -261,8 +313,16 @@ export function AssetsPage({
           <div className="asset-cards">
             {list.map((a) => {
               const on = online(a)
+              const prod = a.environment === 'production'
               return (
-                <div className={'asset-card' + (picked.includes(a.id) ? ' picked' : '')} key={a.id}>
+                <div
+                  className={
+                    'asset-card' +
+                    (picked.includes(a.id) ? ' picked' : '') +
+                    (prod ? ' production' : '')
+                  }
+                  key={a.id}
+                >
                   <div className="asset-card-top">
                     <input
                       type="checkbox"
@@ -274,26 +334,28 @@ export function AssetsPage({
                       <DbIcon kind={a.kind} size={18} />
                     </div>
                     <div className="grow">
-                      <strong title={a.name}>{a.name}</strong>
+                      <strong title={a.name}>
+                        {a.name}
+                        {prod && <em className="prod-badge">生产</em>}
+                      </strong>
                       <small>
                         {engines[a.kind]} · {a.host}:{a.port}
                         {a.kind === 'redis' ? ' / DB ' + a.database : ' / ' + a.database}
+                        {a.version ? ' · ' + a.version : ''}
                       </small>
                     </div>
-                    <span className={'asset-state ' + (on ? 'on' : a.lastError ? 'err' : 'off')}>
-                      {on ? '在线' : a.lastError ? '连接失败' : '离线'}
+                    <span className={'asset-state ' + healthClass(a, on)}>
+                      {healthLabel(a, on)}
                     </span>
                   </div>
                   <div className="asset-meta">
                     <span>{a.writable ? '可写' : '只读'}</span>
                     <span>{a.tls ? 'TLS' : '未启用 TLS'}</span>
+                    {a.lastLatencyMs ? <span>延迟 {latency(a.lastLatencyMs)}</span> : null}
+                    {a.business && <span>业务 {a.business}</span>}
+                    {a.project && <span>项目 {a.project}</span>}
                     {a.owner && <span>负责人 {a.owner}</span>}
-                    {a.lastCheck && (
-                      <span>
-                        检测 {when(a.lastCheck)}
-                        {a.lastLatencyMs ? ' · ' + latency(a.lastLatencyMs) : ''}
-                      </span>
-                    )}
+                    {a.lastCheck && <span>检测 {when(a.lastCheck)}</span>}
                     {a.autoConnect && <span>随服务启动</span>}
                     {a.hasSecret && <span>{a.secretStale ? '密码待验证' : '已保存密码'}</span>}
                   </div>
@@ -316,7 +378,7 @@ export function AssetsPage({
                             if (src) open(src)
                           }}
                         >
-                          打开工作台
+                          工作台
                         </button>
                         <button
                           onClick={() => {
@@ -324,15 +386,16 @@ export function AssetsPage({
                             if (src) monitor(src)
                           }}
                         >
-                          实时监控
+                          监控
                         </button>
-                        <button
-                          onClick={() => act('check-' + a.id, async () => {
-                            await api('assets/' + a.id + '/check', {})
-                            toast(a.name + ' 连接正常')
-                          })}
-                        >
-                          检测
+                        <button onClick={() => goTo('alerts', a.sourceId!)} title="配置告警规则">
+                          告警
+                        </button>
+                        <button onClick={() => goTo('backup', a.sourceId!)} title="备份与恢复">
+                          备份
+                        </button>
+                        <button onClick={() => goTo('inspection', a.sourceId!)} title="DBA 巡检">
+                          巡检
                         </button>
                       </>
                     ) : (
@@ -345,20 +408,29 @@ export function AssetsPage({
                             else setPasswordFor(a)
                           }}
                         >
-                          {busy === 'connect-' + a.id ? '连接中…' : a.hasSecret && !a.secretStale ? '连接' : '输入密码连接'}
+                          {busy === 'connect-' + a.id
+                            ? '连接中…'
+                            : a.hasSecret && !a.secretStale
+                              ? '连接'
+                              : '输入密码连接'}
                         </button>
                         <button
-                          onClick={() => act('check-' + a.id, async () => {
-                            await api('assets/' + a.id + '/check', {})
-                            toast(a.name + ' 连接正常')
-                          })}
+                          onClick={() =>
+                            act('check-' + a.id, async () => {
+                              await api('assets/' + a.id + '/check', {})
+                              toast(a.name + ' 连接正常')
+                            })
+                          }
                         >
                           检测
                         </button>
+                        <span className="offline-hint">连接后可进入各功能区</span>
                       </>
                     )}
                     <div className="grow" />
-                    <button onClick={() => setEditing({ draft: assetToDraft(a), id: a.id, hasSecret: a.hasSecret })}>
+                    <button
+                      onClick={() => setEditing({ draft: assetToDraft(a), id: a.id, hasSecret: a.hasSecret })}
+                    >
                       <Pencil size={14} /> 编辑
                     </button>
                     <button className="danger" title={'删除 ' + a.name} onClick={() => setDeleting(a)}>
@@ -374,6 +446,52 @@ export function AssetsPage({
 
       {assets.length > 0 && filtered.length === 0 && (
         <div className="asset-empty">没有匹配的资产，换个关键词或切换分组试试。</div>
+      )}
+
+      {transient.length > 0 && (
+        <section className="asset-group transient">
+          <div className="asset-group-head">
+            <span className="dot" style={{ background: 'var(--muted)' }} />
+            <b>临时连接</b>
+            <span className="count">{transient.length} 个</span>
+            <span className="online">含内置示例，未保存为资产</span>
+          </div>
+          <div className="list">
+            {transient.map((s) => (
+              <div className="record source-record" key={s.id}>
+                <div className="db-box">
+                  <DbIcon kind={s.kind} size={23} />
+                </div>
+                <div>
+                  <strong>{s.name}</strong>
+                  <p>
+                    {engines[s.kind]} · {s.kind === 'redis' ? 'DB ' : ''}
+                    {s.database} ·{' '}
+                    {s.syncOnly ? '同步专用示例' : s.demo ? '本地示例' : s.tls ? 'TLS' : '未启用 TLS'}
+                  </p>
+                </div>
+                <span className={'status ' + (s.writable ? 'orange' : 'green')}>
+                  {s.writable ? '可写' : '只读'}
+                </span>
+                <div className="grow" />
+                {!s.demo && (
+                  <button className="plain danger" onClick={() => disconnect(s)}>
+                    断开
+                  </button>
+                )}
+                <button className="outline" onClick={() => monitor(s)}>
+                  实时监控
+                </button>
+                <button className="outline" onClick={() => open(s)}>
+                  打开工作台
+                </button>
+              </div>
+            ))}
+          </div>
+          <p className="hint">
+            这些连接不落盘，服务重启后需要重新输入凭据。想让它自动重连，请用「新建资产」保存一次。
+          </p>
+        </section>
       )}
 
       {picked.length > 0 && (
@@ -397,13 +515,14 @@ export function AssetsPage({
           id={editing.id}
           hasSecret={editing.hasSecret}
           close={() => setEditing(undefined)}
-          save={async (draft: AssetDraft, password: string, clearSecret: boolean) => {
+          save={async (draft: AssetDraft, password: string, clearSecret: boolean, confirmWrite: boolean) => {
             await act('save', async () => {
               await api(editing.id ? 'assets/' + editing.id : 'assets', {
                 ...draft,
                 id: editing.id,
                 password,
                 clearSecret,
+                confirmWrite,
               }, undefined, editing.id ? 'PUT' : 'POST')
               toast(editing.id ? '已保存修改' : '已创建资产 ' + draft.name)
               setEditing(undefined)
@@ -581,13 +700,29 @@ function AssetForm({
   id?: string
   hasSecret: boolean
   close: () => void
-  save: (d: AssetDraft, password: string, clearSecret: boolean) => Promise<void>
+  save: (d: AssetDraft, password: string, clearSecret: boolean, confirmWrite: boolean) => Promise<void>
 }) {
   const [form, setForm] = useState(draft)
   const [password, setPassword] = useState('')
   const [clear, setClear] = useState(false)
+  const [confirmWrite, setConfirmWrite] = useState(
+    // A production asset that is already writable was confirmed when it was
+    // last saved; asking again on every unrelated edit just trains people to
+    // click through it. Any switch into production re-arms the checkbox.
+    draft.environment === 'production' && draft.writable,
+  )
+  const [warn, setWarn] = useState('')
   const [busy, setBusy] = useState(false)
   function update(p: Partial<AssetDraft>) {
+    // Leaving production or falling back to read-only drops the acknowledgement
+    // so it can never be carried into a different blast radius.
+    if (
+      (p.environment && p.environment !== 'production') ||
+      (p.writable === false)
+    ) {
+      setConfirmWrite(false)
+    }
+    setWarn('')
     setForm({ ...form, ...p })
   }
   const secretKept = hasSecret && !clear && !password
@@ -597,9 +732,13 @@ function AssetForm({
         className="asset-form"
         onSubmit={async (e) => {
           e.preventDefault()
+          if (form.writable && form.environment === 'production' && !confirmWrite) {
+            setWarn('生产环境开启写入需要先勾选下方确认')
+            return
+          }
           setBusy(true)
           try {
-            await save(form, password, clear)
+            await save(form, password, clear, confirmWrite)
           } finally {
             setBusy(false)
           }
@@ -712,6 +851,26 @@ function AssetForm({
               onChange={(e) => update({ database: e.target.value })}
             />
           </label>
+          <div className="form-row">
+            <label>
+              业务系统
+              <input
+                maxLength={48}
+                placeholder="如 订单中心"
+                value={form.business}
+                onChange={(e) => update({ business: e.target.value })}
+              />
+            </label>
+            <label>
+              所属项目
+              <input
+                maxLength={48}
+                placeholder="如 电商中台"
+                value={form.project}
+                onChange={(e) => update({ project: e.target.value })}
+              />
+            </label>
+          </div>
           <label>
             业务标签
             <TagInput tags={form.tags} set={(tags) => update({ tags })} />
@@ -766,10 +925,23 @@ function AssetForm({
             </div>
           )}
           {form.writable && (
-            <div className="warning">
+            <div className={form.environment === 'production' ? 'warning danger' : 'warning'}>
               已允许写入。每条写命令仍需二次确认；生产库建议保持只读，变更走工单。
             </div>
           )}
+          {form.writable && form.environment === 'production' && (
+            <label className="prod-confirm">
+              <input
+                type="checkbox"
+                checked={confirmWrite}
+                onChange={(e) => setConfirmWrite(e.target.checked)}
+              />
+              <span>
+                我确认这是一套<strong>生产库</strong>，开启写入后平台将允许直接执行变更语句。
+              </span>
+            </label>
+          )}
+          {warn && <div className="form-alert">{warn}</div>}
           <p className="hint">
             密码使用本地密钥加密后写入状态目录。能读取该目录的人可以解密，请配合整盘加密和文件权限使用。
           </p>
@@ -865,14 +1037,36 @@ function ImportDialog({
   const [error, setError] = useState('')
   const file = useRef<HTMLInputElement>(null)
   const template =
-    'name,kind,environment,host,port,user,database,tls,writable,tags,owner,note,autoConnect\n' +
-    '订单库-生产,postgres,production,10.0.0.10,5432,app,orders,true,false,核心|订单,张三,订单主库,true\n'
+    'name,kind,environment,host,port,user,database,tls,writable,tags,business,project,owner,note,autoConnect\n' +
+    '订单库-生产,postgres,production,10.0.0.10,5432,app,orders,true,false,核心|订单,订单中心,电商中台,张三,订单主库,true\n'
+  // Excel is uploaded as raw bytes rather than text: the workbook is a zip, so
+  // reading it with File.text() would corrupt it.
+  async function pick(f: File) {
+    setError('')
+    if (!/\.xlsx$/i.test(f.name)) {
+      setText(await f.text())
+      return
+    }
+    setBusy(true)
+    try {
+      const res = await apiText<{
+        created: number
+        updated: number
+        problems?: { row: string; error: string }[]
+      }>('assets/import/xlsx', await f.arrayBuffer(), 'application/octet-stream')
+      setResult(res)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
   return (
     <Modal title="批量导入资产" close={close} wide>
       <div className="modal-body form-body">
         <p className="hint">
-          支持 CSV 和 JSON。第一行为表头，列顺序不限。<b>environment</b> 取
-          production/staging/development；<b>tags</b> 用竖线分隔；密码不会从文件中导入，导入后请逐个补充。
+          支持 CSV、JSON 和 Excel(.xlsx)。第一行为表头，列顺序不限。<b>environment</b> 取
+          production/staging/testing/development；<b>tags</b> 用竖线分隔；密码不会从文件中导入，导入后请逐个补充。
           已存在的同名资产会被更新，不会重复创建。
         </p>
         <div style={{ display: 'flex', gap: 8 }}>
@@ -885,11 +1079,11 @@ function ImportDialog({
           <input
             ref={file}
             type="file"
-            accept=".csv,.json,text/csv,application/json"
+            accept=".csv,.json,.xlsx,text/csv,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             hidden
-            onChange={async (e) => {
+            onChange={(e) => {
               const f = e.target.files?.[0]
-              if (f) setText(await f.text())
+              if (f) void pick(f)
             }}
           />
         </div>

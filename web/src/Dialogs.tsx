@@ -7,7 +7,6 @@ import {
   EyeOff,
   LoaderCircle,
   LockKeyhole,
-  Plus,
   ShieldCheck,
   Trash2,
 } from 'lucide-react'
@@ -29,7 +28,8 @@ const initial: Config = {
 }
 const envOptions = [
   ['production', '生产'],
-  ['staging', '测试'],
+  ['staging', '预发'],
+  ['testing', '测试'],
   ['development', '开发'],
 ] as const
 export function Connection({
@@ -41,6 +41,7 @@ export function Connection({
   const [show, setShow] = useState(false)
   const [environment, setEnvironment] = useState<string>('development')
   const [saveAsset, setSaveAsset] = useState(false)
+  const [confirmWrite, setConfirmWrite] = useState(false)
   const [feedback, setFeedback] = useState({ ok: false, message: '' })
   const [busy, setBusy] = useState('')
   const request = useRef<AbortController>()
@@ -56,9 +57,13 @@ export function Connection({
       if (!test && saveAsset) {
         // Saving an asset stores the password and opens the connection, so the
         // next restart reconnects without another prompt.
+        if (environment === 'production' && cfg.writable && !confirmWrite) {
+          setFeedback({ ok: false, message: '生产环境开启写入需要先勾选确认' })
+          return
+        }
         const res = await api<{ asset?: { name: string }; source?: Source; error?: string }>(
           'assets',
-          { ...cfg, environment, autoConnect: true },
+          { ...cfg, environment, autoConnect: true, confirmWrite },
           request.current.signal,
         )
         if (res.error || !res.source) throw new Error(res.error || '连接失败')
@@ -220,6 +225,18 @@ export function Connection({
               ? '密码会加密保存在服务端，服务重启后自动重连并恢复告警规则。建议为生产库单独使用只读账号。'
               : '本次连接仅保留在服务内存中，重启后需重新输入密码。勾选「保存为资产」可持久化。'}
           </p>
+          {saveAsset && environment === 'production' && cfg.writable && (
+            <label className="prod-confirm">
+              <input
+                type="checkbox"
+                checked={confirmWrite}
+                onChange={(e) => setConfirmWrite(e.target.checked)}
+              />
+              <span>
+                我把这套库标为<strong>生产环境</strong>并开启写入，已确认这是有意的。
+              </span>
+            </label>
+          )}
           {feedback.message && (
             <div className={feedback.ok ? 'query-success' : 'query-error'}>
               {feedback.ok ? <CircleCheck /> : <CircleAlert />}
@@ -381,78 +398,6 @@ export function Library({ history, items, open, remove, clear }: LibraryProps) {
           proceed={() => {
             clear()
             setConfirm(false)
-          }}
-        />
-      )}
-    </div>
-  )
-}
-export function Sources({
-  sources,
-  connect,
-  open,
-  monitor,
-  remove,
-}: {
-  sources: Source[]
-  connect: () => void
-  open: (s: Source) => void
-  monitor: (s: Source) => void
-  remove: (s: Source) => void
-}) {
-  const [item, setItem] = useState<Source>()
-  return (
-    <div className="page-inner">
-      <div className="page-title">
-        <div>
-          <h1>数据源</h1>
-          <p>本地服务停止后，外部连接及凭据会自动清除。</p>
-        </div>
-        <button className="primary" onClick={connect}>
-          <Plus size={17} />
-          新建连接
-        </button>
-      </div>
-      <div className="list">
-        {sources.map((s) => (
-          <div className="record source-record" key={s.id}>
-            <div className="db-box">
-              <DbIcon kind={s.kind} size={23} />
-            </div>
-            <div>
-              <strong>{s.name}</strong>
-              <p>
-                {engines[s.kind]} · {s.kind === 'redis' ? 'DB ' : ''}
-                {s.database} ·{' '}
-                {s.syncOnly ? '同步专用示例' : s.demo ? '本地示例' : s.tls ? 'TLS' : '未启用 TLS'}
-              </p>
-            </div>
-            <span className={'status ' + (s.writable ? 'orange' : 'green')}>
-              {s.writable ? '可写' : '只读'}
-            </span>
-            <div className="grow" />
-            {!s.demo && (
-              <button className="plain danger" onClick={() => setItem(s)}>
-                断开
-              </button>
-            )}
-            <button className="outline" onClick={() => monitor(s)}>
-              实时监控
-            </button>
-            <button className="outline" onClick={() => open(s)}>
-              打开工作台
-            </button>
-          </div>
-        ))}
-      </div>
-      {item && (
-        <Confirm
-          title="断开连接"
-          text={'确认断开 ' + item.name + '？关联的定时同步将暂停，相关标签及未保存的编辑内容将被关闭。'}
-          close={() => setItem(undefined)}
-          proceed={() => {
-            remove(item)
-            setItem(undefined)
           }}
         />
       )}

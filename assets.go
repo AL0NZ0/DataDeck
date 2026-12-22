@@ -23,6 +23,7 @@ import (
 const (
 	envProduction = "production"
 	envStaging    = "staging"
+	envTesting    = "testing"
 	envDev        = "development"
 
 	maxAssets   = 200
@@ -30,11 +31,17 @@ const (
 	maxTagRunes = 20
 )
 
+// Order is deliberate: production first so the riskiest assets are never
+// buried under development ones. Colour is a UI concern, kept next to the key.
 var environments = []groupInfo{
 	{envProduction, "生产", 0},
-	{envStaging, "测试", 1},
-	{envDev, "开发", 2},
+	{envStaging, "预发", 1},
+	{envTesting, "测试", 2},
+	{envDev, "开发", 3},
 }
+
+// Production defaults to read-only: writing there is an explicit decision.
+func (a asset) readOnlyByDefault() bool { return a.Environment == envProduction && !a.Writable }
 
 func validEnvironment(key string) bool {
 	return slices.ContainsFunc(environments, func(g groupInfo) bool { return g.Key == key })
@@ -49,19 +56,26 @@ type groupInfo struct {
 // The asset is the persistent record. The runtime source is separate so that a
 // failed reconnect never invalidates what the operator saved.
 type asset struct {
-	ID            string     `json:"id"`
-	Name          string     `json:"name"`
-	Kind          string     `json:"kind"`
-	Environment   string     `json:"environment"`
-	Host          string     `json:"host"`
-	Port          int        `json:"port"`
-	User          string     `json:"user"`
-	Database      string     `json:"database"`
-	TLS           bool       `json:"tls"`
-	Writable      bool       `json:"writable"`
-	Tags          []string   `json:"tags"`
-	Owner         string     `json:"owner"`
-	Note          string     `json:"note"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Kind        string   `json:"kind"`
+	Environment string   `json:"environment"`
+	Host        string   `json:"host"`
+	Port        int      `json:"port"`
+	User        string   `json:"user"`
+	Database    string   `json:"database"`
+	TLS         bool     `json:"tls"`
+	Writable    bool     `json:"writable"`
+	Tags        []string `json:"tags"`
+	// Business and Project are free-form metadata that mirror how operators
+	// actually talk about a database, without turning grouping into a taxonomy.
+	Business string `json:"business"`
+	Project  string `json:"project"`
+	Owner    string `json:"owner"`
+	Note     string `json:"note"`
+	// Version is refreshed on every successful probe so the asset list can show
+	// what is actually running instead of what was configured years ago.
+	Version       string     `json:"version,omitempty"`
 	Secret        string     `json:"secret,omitempty"`        // sealed password
 	SecretChecked string     `json:"secretChecked,omitempty"` // fingerprint of last verified secret
 	AutoConnect   bool       `json:"autoConnect"`
@@ -76,6 +90,9 @@ type assetView struct {
 	asset
 	Connected bool   `json:"connected"`
 	SourceID  string `json:"sourceId,omitempty"`
+	// Health is derived, never stored: online while connected, error after a
+	// failed attempt, offline when nothing has been tried since startup.
+	Health    string `json:"health"`
 	HasSecret bool   `json:"hasSecret"`
 	// A stale secret means the stored password no longer matches what the asset
 	// was verified with, so an automatic reconnect may fail until it is reset.
@@ -213,10 +230,18 @@ func (s *assetService) views() []assetView {
 	}
 	out := make([]assetView, 0, len(s.book.Assets))
 	for _, a := range s.book.Assets {
-		v := assetView{asset: a, HasSecret: a.Secret != ""}
+		v := assetView{asset: a, HasSecret: a.Secret != "", Health: "offline"}
 		v.Secret = ""
 		if src := live[a.Kind+"\x00"+a.Name+"\x00"+identityFor(assetConfig(a, ""))]; src != nil {
 			v.Connected, v.SourceID = true, src.Info.ID
+			v.Health = "online"
+			// A live version is authoritative; the stored value is only a hint
+			// for assets that are currently offline.
+			if src.version != "" {
+				v.Version = src.version
+			}
+		} else if a.LastError != "" {
+			v.Health = "error"
 		}
 		if a.Secret != "" && a.SecretChecked != "" && a.SecretChecked != fingerprint(s.password(a)) {
 			v.SecretStale = true
@@ -262,10 +287,16 @@ func (s *assetService) connect(ctx context.Context, id, password string, keep bo
 		src.close()
 		return fail(err)
 	}
+	// A version probe is best effort: a restricted account may lack the
+	// privilege to read it, which must not block an otherwise usable connection.
+	src.version = probeVersion(ctx, src)
 	b := assetBook{Assets: slices.Clone(s.book.Assets), Groups: s.book.Groups}
 	b.Assets[i].LastCheck = &now
 	b.Assets[i].LastError = ""
 	b.Assets[i].LastLatencyMs = latency
+	if src.version != "" {
+		b.Assets[i].Version = src.version
+	}
 	if keep && password != "" {
 		if sealed, encErr := s.vault.seal("db:"+a.ID, password); encErr == nil {
 			b.Assets[i].Secret = sealed
@@ -345,6 +376,48 @@ func (s *assetService) retryAll(ctx context.Context) restoreReport {
 	return report
 }
 
+// checkMany probes several assets concurrently and reports per-asset results.
+// Probing is read-only, so running it in parallel is safe and keeps a bulk
+// check of a large inventory from taking minutes.
+func (s *assetService) checkMany(ctx context.Context, ids []string) map[string]string {
+	if len(ids) == 0 {
+		s.mu.Lock()
+		for _, a := range s.book.Assets {
+			ids = append(ids, a.ID)
+		}
+		s.mu.Unlock()
+	}
+	if len(ids) > maxAssets {
+		ids = ids[:maxAssets]
+	}
+	results := make(map[string]string, len(ids))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 6)
+	for _, id := range ids {
+		wg.Add(1)
+		go func(id string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+			defer cancel()
+			s.mu.Lock()
+			err := s.check(ctx, id, "")
+			s.mu.Unlock()
+			mu.Lock()
+			if err != nil {
+				results[id] = err.Error()
+			} else {
+				results[id] = ""
+			}
+			mu.Unlock()
+		}(id)
+	}
+	wg.Wait()
+	return results
+}
+
 // check probes an asset without registering it, so operators can validate a
 // stored credential or an unreachable host from the asset list.
 func (s *assetService) check(ctx context.Context, id, password string) error {
@@ -359,7 +432,9 @@ func (s *assetService) check(ctx context.Context, id, password string) error {
 	start := time.Now()
 	src, err := openSource(ctx, assetConfig(a, password))
 	latency := float64(time.Since(start).Microseconds()) / 1000
+	version := ""
 	if src != nil {
+		version = probeVersion(ctx, src)
 		src.close()
 	}
 	now := time.Now()
@@ -370,6 +445,9 @@ func (s *assetService) check(ctx context.Context, id, password string) error {
 		b.Assets[i].LastError = err.Error()
 	} else {
 		b.Assets[i].LastError = ""
+		if version != "" {
+			b.Assets[i].Version = version
+		}
 		if password != "" {
 			if sealed, encErr := s.vault.seal("db:"+a.ID, password); encErr == nil {
 				b.Assets[i].Secret = sealed
@@ -397,6 +475,8 @@ func (s *assetService) upsertLocked(in assetInput) (assetView, error) {
 	in.Name = strings.TrimSpace(in.Name)
 	in.Owner = strings.TrimSpace(in.Owner)
 	in.Note = strings.TrimSpace(in.Note)
+	in.Business = strings.TrimSpace(in.Business)
+	in.Project = strings.TrimSpace(in.Project)
 	if in.Name == "" || utf8.RuneCountInString(in.Name) > 48 {
 		return assetView{}, errors.New("资产名称需为 1 至 48 个字符")
 	}
@@ -414,6 +494,9 @@ func (s *assetService) upsertLocked(in assetInput) (assetView, error) {
 	if in.Kind != "redis" && (in.User == "" || in.Database == "") {
 		return assetView{}, errors.New("请输入用户名和数据库名")
 	}
+	if in.Environment == envProduction && in.Writable && !in.ConfirmWrite {
+		return assetView{}, errors.New("生产环境默认只读，开启写入需要显式确认")
+	}
 	if in.Kind == "redis" {
 		idx, convErr := strconv.Atoi(in.Database)
 		if convErr != nil || idx < 0 {
@@ -422,6 +505,9 @@ func (s *assetService) upsertLocked(in assetInput) (assetView, error) {
 	}
 	if utf8.RuneCountInString(in.Owner) > 48 {
 		return assetView{}, errors.New("负责人最多 48 个字符")
+	}
+	if utf8.RuneCountInString(in.Business) > 48 || utf8.RuneCountInString(in.Project) > 48 {
+		return assetView{}, errors.New("业务系统和所属项目各最多 48 个字符")
 	}
 	if utf8.RuneCountInString(in.Note) > 200 {
 		return assetView{}, errors.New("备注最多 200 个字符")
@@ -455,6 +541,7 @@ func (s *assetService) upsertLocked(in assetInput) (assetView, error) {
 	a.Host, a.Port, a.User, a.Database = in.Host, in.Port, in.User, in.Database
 	a.TLS, a.Writable = in.TLS, in.Writable
 	a.Tags, a.Owner, a.Note = tags, in.Owner, in.Note
+	a.Business, a.Project = in.Business, in.Project
 	a.AutoConnect = in.AutoConnect
 	a.UpdatedAt = now
 	if assetConfig(*a, "") != before && a.Secret != "" {

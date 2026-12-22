@@ -52,6 +52,9 @@ type source struct {
 	writer    *sql.DB // Separate write handle for the isolated sync demo.
 	endpoint  string
 	identity  string
+	// version is filled by probeVersion after a successful connect; empty means
+	// the account could not read it.
+	version   string
 	cache     *redis.Client
 	confirmMu sync.Mutex
 	pending   map[string]challenge

@@ -122,9 +122,11 @@ type Props = {
   sources: Source[]
   connect: () => void
   toast: (message: string) => void
+  initialSource?: string
 }
-export function InspectionPage({ sources, connect, toast }: Props) {
-  const [selected, choose] = useState('shop_demo')
+export function InspectionPage({ sources, connect, toast, initialSource }: Props) {
+  // A shortcut from the asset list passes the connection it was clicked on.
+  const [selected, choose] = useState(initialSource || 'shop_demo')
   const src = sources.find((s) => s.id === selected) || sources[0]
   return (
     <main className="page sync-page inspection-page">

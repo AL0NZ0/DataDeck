@@ -56,14 +56,18 @@ export function AlertForm({
   sources,
   save,
   close,
+  defaultSource,
 }: {
   data: Alerts
   rule?: Rule
   sources: Source[]
   save: (config: Config) => Promise<void>
   close: () => void
+  defaultSource?: string
 }) {
-  const [source, setSource] = useState(rule?.source ?? sources[0]?.id ?? '')
+  const [source, setSource] = useState(
+    rule?.source ?? (defaultSource || sources[0]?.id) ?? '',
+  )
   const [key, setKey] = useState(rule?.metric ?? 'unavailable')
   const [notify, setNotify] = useState(rule?.notify ?? false)
   const [error, setError] = useState('')

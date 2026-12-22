@@ -20,6 +20,9 @@ type assetInput struct {
 	// Connect asks the server to open the connection right after saving, so the
 	// connection dialog can save an asset and hand back a live source at once.
 	Connect bool `json:"connect"`
+	// ConfirmWrite is the second confirmation required to run a production
+	// asset as writable.
+	ConfirmWrite bool `json:"confirmWrite"`
 }
 
 type bulkInput struct {
@@ -31,7 +34,7 @@ type bulkInput struct {
 }
 
 // CSV columns are fixed so an export can be re-imported without guessing.
-var importColumns = []string{"name", "kind", "environment", "host", "port", "user", "database", "tls", "writable", "tags", "owner", "note", "autoConnect"}
+var importColumns = []string{"name", "kind", "environment", "host", "port", "user", "database", "tls", "writable", "tags", "business", "project", "owner", "note", "autoConnect"}
 
 func (s *assetService) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/assets", s.listAssets)
@@ -41,9 +44,11 @@ func (s *assetService) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/assets/{id}/connect", s.connectAsset)
 	mux.HandleFunc("POST /api/assets/{id}/check", s.checkAsset)
 	mux.HandleFunc("POST /api/assets/import", s.importAssets)
+	mux.HandleFunc("POST /api/assets/import/xlsx", s.importXLSX)
 	mux.HandleFunc("GET /api/assets/export", s.exportAssets)
 	mux.HandleFunc("POST /api/assets/bulk", s.bulkAssets)
 	mux.HandleFunc("POST /api/assets/reconnect", s.reconnectAssets)
+	mux.HandleFunc("POST /api/assets/check", s.checkAssets)
 	mux.HandleFunc("GET /api/assets/report", s.restoreStatus)
 }
 
@@ -167,6 +172,26 @@ func (s *assetService) bulkAssets(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, map[string]any{"changed": n})
 }
 
+// checkAssets probes a set of assets, or the whole inventory when ids is empty.
+func (s *assetService) checkAssets(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		IDs []string `json:"ids"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	results := s.checkMany(ctx, in.IDs)
+	ok := 0
+	for _, msg := range results {
+		if msg == "" {
+			ok++
+		}
+	}
+	respond(w, 200, map[string]any{"total": len(results), "ok": ok, "results": results})
+}
+
 func (s *assetService) reconnectAssets(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
@@ -219,6 +244,13 @@ func (s *assetService) importAssets(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	created, updated, problems := s.applyRows(inputs)
+	respond(w, 200, map[string]any{"created": created, "updated": updated, "problems": problems})
+}
+
+// applyRows is shared by the CSV/JSON and xlsx entry points so both paths get
+// the same duplicate handling and per-row error reporting. Caller holds s.mu.
+func (s *assetService) applyRows(inputs []assetInput) (int, int, []map[string]string) {
 	created, updated := 0, 0
 	problems := []map[string]string{}
 	for i, in := range inputs {
@@ -237,7 +269,7 @@ func (s *assetService) importAssets(w http.ResponseWriter, r *http.Request) {
 		if in.AutoConnect == false && existing < 0 {
 			in.AutoConnect = false
 		}
-		if _, err = s.upsertLocked(in); err != nil {
+		if _, err := s.upsertLocked(in); err != nil {
 			if existing >= 0 {
 				updated--
 			} else {
@@ -246,6 +278,38 @@ func (s *assetService) importAssets(w http.ResponseWriter, r *http.Request) {
 			problems = append(problems, map[string]string{"row": strconv.Itoa(i + 1), "error": err.Error()})
 		}
 	}
+	return created, updated, problems
+}
+
+// importXLSX accepts a raw .xlsx body. The first row must be the header row;
+// it is mapped through the same column names as the CSV import.
+func (s *assetService) importXLSX(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
+	if err != nil {
+		fail(w, 400, errors.New("Excel 文件超过 4 MiB"))
+		return
+	}
+	rows, err := readXLSX(body)
+	if err != nil {
+		fail(w, 400, err)
+		return
+	}
+	if len(rows) < 2 {
+		fail(w, 400, errors.New("工作表至少需要表头和一行数据"))
+		return
+	}
+	inputs, err := rowsToInputs(rows)
+	if err != nil {
+		fail(w, 400, err)
+		return
+	}
+	if len(inputs) > maxAssets {
+		fail(w, 400, errors.New("单次最多导入 200 条资产"))
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	created, updated, problems := s.applyRows(inputs)
 	respond(w, 200, map[string]any{"created": created, "updated": updated, "problems": problems})
 }
 
@@ -268,7 +332,7 @@ func (s *assetService) exportAssets(w http.ResponseWriter, r *http.Request) {
 		_ = cw.Write([]string{
 			a.Name, a.Kind, a.Environment, a.Host, strconv.Itoa(a.Port), a.User, a.Database,
 			strconv.FormatBool(a.TLS), strconv.FormatBool(a.Writable), strings.Join(a.Tags, "|"),
-			a.Owner, a.Note, strconv.FormatBool(a.AutoConnect),
+			a.Business, a.Project, a.Owner, a.Note, strconv.FormatBool(a.AutoConnect),
 		})
 	}
 	cw.Flush()
@@ -284,6 +348,12 @@ func parseAssetCSV(text string) ([]assetInput, error) {
 	if len(records) < 2 {
 		return nil, errors.New("CSV 至少需要表头和一行数据")
 	}
+	return rowsToInputs(records)
+}
+
+// rowsToInputs maps a header row plus data rows into assets. CSV and xlsx share
+// it so an Excel export of the CSV template imports identically.
+func rowsToInputs(records [][]string) ([]assetInput, error) {
 	head := make([]string, len(records[0]))
 	for i, h := range records[0] {
 		head[i] = strings.ToLower(strings.TrimSpace(h))
@@ -310,7 +380,7 @@ func parseAssetCSV(text string) ([]assetInput, error) {
 		}
 		var tags []string
 		if raw := col(row, "tags"); raw != "" {
-			for _, t := range strings.Split(raw, "|") {
+			for _, t := range strings.FieldsFunc(raw, func(r rune) bool { return r == '|' || r == ',' || r == '，' }) {
 				if t = strings.TrimSpace(t); t != "" {
 					tags = append(tags, t)
 				}
@@ -331,6 +401,8 @@ func parseAssetCSV(text string) ([]assetInput, error) {
 		in.Writable = parseBool(col(row, "writable"))
 		in.AutoConnect = parseBool(col(row, "autoconnect"))
 		in.Tags = tags
+		in.Business = col(row, "business")
+		in.Project = col(row, "project")
 		in.Owner = col(row, "owner")
 		in.Note = col(row, "note")
 		out = append(out, in)

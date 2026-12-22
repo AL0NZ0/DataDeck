@@ -1,14 +1,25 @@
 import { Kind } from './model'
 
-export type Environment = 'production' | 'staging' | 'development'
+export type Environment = 'production' | 'staging' | 'testing' | 'development'
 
 export const environmentLabel: Record<Environment, string> = {
   production: '生产',
-  staging: '测试',
+  staging: '预发',
+  testing: '测试',
   development: '开发',
 }
 
-export const environmentOrder: Environment[] = ['production', 'staging', 'development']
+// Order matches the server so grouping is stable everywhere.
+export const environmentOrder: Environment[] = ['production', 'staging', 'testing', 'development']
+
+// Production is red on purpose: it is the only group where a mistake is
+// customer visible, and the colour has to survive a quick scan.
+export const environmentColor: Record<Environment, string> = {
+  production: '#d44743',
+  staging: '#dd8f1c',
+  testing: '#2365ed',
+  development: '#14966f',
+}
 
 export type Asset = {
   id: string
@@ -22,8 +33,12 @@ export type Asset = {
   tls: boolean
   writable: boolean
   tags: string[]
+  business: string
+  project: string
   owner: string
   note: string
+  version?: string
+  health: 'online' | 'offline' | 'error'
   autoConnect: boolean
   createdAt: string
   updatedAt: string
@@ -63,6 +78,8 @@ export type AssetDraft = {
   tls: boolean
   writable: boolean
   tags: string[]
+  business: string
+  project: string
   owner: string
   note: string
   autoConnect: boolean
@@ -79,6 +96,8 @@ export const blankAsset: AssetDraft = {
   tls: true,
   writable: false,
   tags: [],
+  business: '',
+  project: '',
   owner: '',
   note: '',
   autoConnect: true,
@@ -97,6 +116,8 @@ export const assetToDraft = (a: Asset): AssetDraft => ({
   tls: a.tls,
   writable: a.writable,
   tags: a.tags ?? [],
+  business: a.business ?? '',
+  project: a.project ?? '',
   owner: a.owner,
   note: a.note,
   autoConnect: a.autoConnect,

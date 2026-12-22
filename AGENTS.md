@@ -23,7 +23,7 @@ git log --graph --oneline --decorate --all -25
 - 根目录为一个 Go main 包。入口、HTTP 防护和路由见 `main.go`，数据源、工作台和导出见 `sources.go`、`execute.go`、`redis.go`、`export.go`。
 - `sync_*.go` 负责计划、调度、进度、重试和通知，`ddl_*.go`、`compare_*.go`、`schema_diff.go` 处理结构、比对和修复。
 - `backup_*.go` 处理逻辑归档、恢复与对象存储，`inspection*.go` 是巡检，`live*.go` 是按需实时监控。`alert_*.go` 是后台数据库告警，复用实时监控的汇总采样和 `sync_alert.go` 的钉钉限流。
-- `assets.go`、`assets_http.go` 是数据库资产的持久层与接口，`vault.go` 负责密码的 AES-256-GCM 加解密。资产在启动时按 `autoConnect` 重连，`identityFor` 必须与 `openSource` 的指纹算法保持一致，否则同步、告警、巡检和备份无法自动重新绑定。告警的启用意图存于 `alertRule.Enabled`，`resumeAll` 在资产恢复后重新武装规则。改这两处时同步检查 `assets_test.go` 与 `web/tests/assets.mjs`。
+- `assets.go`、`assets_http.go` 是数据库资产的持久层与接口，`vault.go` 负责密码的 AES-256-GCM 加解密，`version.go` 探测服务端版本，`xlsx.go` 是零依赖的 `.xlsx` 读取器（只读第一个工作表，公式取缓存值）。环境分组固定为 production/staging/testing/development 四级，前后端各有一份映射（`assets.go` 的 `environments`、`web/src/assets.ts` 的 `environmentOrder`），改一处必须改另一处。生产环境开启写入由 `assetInput.ConfirmWrite` 二次确认，校验在 `upsertLocked` 里，不要只在前端拦。资产在启动时按 `autoConnect` 重连，`identityFor` 必须与 `openSource` 的指纹算法保持一致，否则同步、告警、巡检和备份无法自动重新绑定。告警的启用意图存于 `alertRule.Enabled`，`resumeAll` 在资产恢复后重新武装规则。改这两处时同步检查 `assets_test.go` 与 `web/tests/assets.mjs`。
 - `web/src/main.tsx` 管理导航、连接和工作台状态，`model.ts` 是通用类型及 API 客户端。功能页按名称与后端对应。`web/src/commands.json` 同时被前端和 Go 测试读取。
 - `web/static/logo.svg` 是源码。Vite 输出到 `web/static/app/` 后由 Go 内嵌，修改前端后必须重建二进制。浏览器回归在 `web/tests/`。
 - 镜像依赖 Dockerfile 和 .dockerignore 的输入白名单。新增源码目录或构建输入时同步更新，并在干净检出上验证。

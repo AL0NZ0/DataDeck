@@ -19,13 +19,15 @@ export function BackupForm({
   state,
   busy,
   submit,
+  initialSource,
 }: {
   sources: Source[]
   state: BackupState
   busy: boolean
   submit: (spec: BackupSpec) => void
+  initialSource?: string
 }) {
-  const [source, setSource] = useState('')
+  const [source, setSource] = useState(initialSource && sources.some((s) => s.id === initialSource) ? initialSource : '')
   const from =
     sources.find((s) => s.id === source) ||
     (!source ? sources.find((s) => s.id === 'shop_demo') || sources[0] : undefined)

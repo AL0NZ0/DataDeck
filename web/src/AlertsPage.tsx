@@ -59,10 +59,12 @@ export function AlertsPage({
   sources,
   monitor,
   connect,
+  initialSource,
 }: {
   sources: Source[]
   monitor: (id: string) => void
   connect: () => void
+  initialSource?: string
 }) {
   const [data, set] = useState<Alerts>()
   const [error, setError] = useState('')
@@ -396,6 +398,7 @@ export function AlertsPage({
                 data={data}
                 rule={editing ?? undefined}
                 sources={sources}
+                defaultSource={initialSource}
                 close={() => edit(undefined)}
                 save={async (config) => {
                   await api(

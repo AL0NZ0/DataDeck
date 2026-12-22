@@ -178,7 +178,7 @@ export function exportRows(format: 'csv' | 'json', title: string, fields: Field[
 }
 
 // Imports arrive as raw CSV or JSON text, so they bypass the JSON-only api().
-export async function apiText<T>(path: string, body: string, contentType: string): Promise<T> {
+export async function apiText<T>(path: string, body: string | ArrayBuffer, contentType: string): Promise<T> {
   const response = await fetch('/api/' + path, {
     method: 'POST',
     headers: { 'X-DataDeck': '1', 'Content-Type': contentType },

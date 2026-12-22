@@ -3,7 +3,6 @@ import { createRoot } from 'react-dom/client'
 import {
   Bell,
   AlignLeft,
-  Boxes,
   Archive,
   Activity,
   ArrowRightLeft,
@@ -40,7 +39,6 @@ import {
   Library,
   NameDialog,
   Settings,
-  Sources,
   TableExport,
   WriteConfirm,
 } from './Dialogs'
@@ -78,7 +76,6 @@ import './style.css'
 
 const navigation = [
   ['work', '工作台', SquareTerminal],
-  ['assets', '资产', Boxes],
   ['sources', '数据源', Database],
   ['live', '实时监控', RadioTower],
   ['alerts', '告警中心', Bell],
@@ -94,7 +91,7 @@ type Dialog = 'settings' | 'keys' | 'connect' | 'rename' | 'favorite' | 'clear' 
 type Confirmation = { tab: Tab; src: Source; text: string; token: string }
 
 function hashPage(): Page {
-  if (location.hash === '#assets') return 'assets'
+  if (location.hash === '#sources') return 'sources'
   if (location.hash === '#alerts') return 'alerts'
   if (location.hash === '#live') return 'live'
   if (location.hash === '#backup') return 'backup'
@@ -106,6 +103,9 @@ function hashPage(): Page {
 function App() {
   const [page, setPage] = useState<Page>(hashPage)
   const [liveSource, setLiveSource] = useState('')
+  const [alertSource, setAlertSource] = useState('')
+  const [backupSource, setBackupSource] = useState('')
+  const [inspectSource, setInspectSource] = useState('')
   const [comparison, setComparison] = useState<CompareSelection>()
   useEffect(() => {
     const change = () => setPage(hashPage())
@@ -124,7 +124,7 @@ function App() {
       page === 'inspection' ||
       page === 'backup' ||
       page === 'alerts' ||
-      page === 'assets' ||
+      page === 'sources' ||
       page === 'live'
     ) {
       if (hashPage() !== page) window.history.replaceState(null, '', '#' + page)
@@ -342,6 +342,8 @@ function App() {
       setDialog('close')
     } else removeTabs([t.id])
   }
+  // Dropping a one-off connection also drops every tab bound to it, otherwise
+  // those tabs keep rendering against a source the server no longer has.
   async function disconnect(s: Source) {
     try {
       await api('sources/' + s.id, undefined, undefined, 'DELETE')
@@ -672,15 +674,22 @@ function App() {
           refreshSchema={(id) => refresh(id, true)}
           connect={() => setDialog('connect')}
           toast={toast}
+          initialSource={backupSource}
         />
       )}
       {page === 'inspection' && (
-        <InspectionPage sources={sources} connect={() => setDialog('connect')} toast={toast} />
+        <InspectionPage
+          sources={sources}
+          connect={() => setDialog('connect')}
+          toast={toast}
+          initialSource={inspectSource}
+        />
       )}
       {page === 'alerts' && (
         <AlertsPage
           sources={sources}
           connect={() => setDialog('connect')}
+          initialSource={alertSource}
           monitor={(id) => {
             setLiveSource(id)
             setPage('live')
@@ -695,31 +704,27 @@ function App() {
           connect={() => setDialog('connect')}
         />
       )}
-      {page === 'assets' && (
+      {page === 'sources' && (
         <AssetsPage
           sources={sources}
           toast={toast}
           refreshSources={refreshSources}
+          disconnect={disconnect}
+          newConnection={() => setDialog('connect')}
           open={newQuery}
           monitor={(s) => {
             setLiveSource(s.id)
             setPage('live')
           }}
+          goTo={(target, sourceId) => {
+            // Shortcuts carry the connection across so the target page opens on
+            // the asset the operator clicked, not on its own default source.
+            if (target === 'alerts') setAlertSource(sourceId)
+            if (target === 'backup') setBackupSource(sourceId)
+            if (target === 'inspection') setInspectSource(sourceId)
+            setPage(target)
+          }}
         />
-      )}
-      {page === 'sources' && (
-        <main className="page">
-          <Sources
-            sources={sources}
-            connect={() => setDialog('connect')}
-            open={newQuery}
-            monitor={(s) => {
-              setLiveSource(s.id)
-              setPage('live')
-            }}
-            remove={disconnect}
-          />
-        </main>
       )}
       {(page === 'history' || page === 'favorites') && (
         <main className="page">

@@ -170,6 +170,35 @@
   border-color: var(--blue);
   box-shadow: 0 0 0 3px var(--pale);
 }
+/* Production assets are marked on the card edge and in the title, because the
+   grouping colour alone is easy to lose once the list scrolls. */
+.asset-card.production {
+  border-left: 3px solid var(--red);
+  background: linear-gradient(90deg, #fdf4f3 0, white 68px);
+}
+.asset-card.production:hover {
+  border-color: #e6b9b6;
+  border-left-color: var(--red);
+}
+.prod-badge {
+  display: inline-block;
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 3px 5px;
+  margin-left: 6px;
+  border-radius: 4px;
+  background: var(--red);
+  color: white;
+  vertical-align: 1px;
+  flex: none;
+}
+.offline-hint {
+  font-size: 12px;
+  color: var(--muted);
+  align-self: center;
+}
 .asset-card-top {
   display: flex;
   align-items: center;
@@ -456,6 +485,48 @@
   font-size: 12.5px;
   max-height: 160px;
   overflow: auto;
+}
+
+/* The production write switch is the one place a click can widen the blast
+   radius of the whole platform, so it gets its own red-bordered acknowledgement
+   instead of another inline hint. */
+.warning.danger {
+  background: #fdeeed;
+  color: #a92f2b;
+  border-left: 3px solid var(--red);
+}
+.form-alert {
+  padding: 9px 12px;
+  border-radius: 6px;
+  background: #fdeeed;
+  border-left: 3px solid var(--red);
+  color: #a92f2b;
+  font-size: 13px;
+}
+.prod-confirm {
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border: 1px solid #eec4c1;
+  border-radius: 7px;
+  background: #fdf7f6;
+  font-size: 12.8px;
+  line-height: 1.6;
+  color: #8c3a36;
+  cursor: pointer;
+  margin-top: 10px;
+}
+.prod-confirm input {
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  accent-color: var(--red);
+  flex: none;
+  cursor: pointer;
+}
+.prod-confirm strong {
+  color: #a92f2b;
 }
 
 @media (max-width: 760px) {
