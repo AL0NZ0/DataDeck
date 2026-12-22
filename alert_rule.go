@@ -98,6 +98,7 @@ func (c alertConfig) matches(v float64) bool {
 }
 
 type alertRule struct {
+	ResumeProfile string `json:"resumeProfile,omitempty"`
 	alertConfig
 	ID         string     `json:"id"`
 	Identity   string     `json:"identity,omitempty"`

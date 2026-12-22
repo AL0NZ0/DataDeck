@@ -321,3 +321,20 @@ func (s *alertService) dispatch(job alertDispatch) {
 	_ = s.save(s.book)
 	s.mu.Unlock()
 }
+
+// Only an explicitly opted-in profile may restore rules that were active on
+// that exact saved connection. A pause or a changed endpoint breaks the match.
+func (s *alertService) resumeProfile(src *source) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if src.Info.ProfileID == "" || s.h.get(src.Info.ID) != src {
+		return
+	}
+	key := inspectionKey(src)
+	for _, rule := range s.book.Rules {
+		if rule.ResumeProfile != src.Info.ProfileID || rule.Identity != key || s.runs[rule.ID] != nil || rule.Notify && s.bot == nil {
+			continue
+		}
+		s.runs[rule.ID] = &alertRuntime{Source: src.Info.ID}
+	}
+}

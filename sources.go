@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,14 +23,16 @@ import (
 )
 
 type info struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Kind     string `json:"kind"`
-	Database string `json:"database"`
-	Writable bool   `json:"writable"`
-	Demo     bool   `json:"demo"`
-	TLS      bool   `json:"tls"`
-	SyncOnly bool   `json:"syncOnly,omitempty"`
+	ProfileID   string `json:"profileId,omitempty"`
+	Environment string `json:"environment,omitempty"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Kind        string `json:"kind"`
+	Database    string `json:"database"`
+	Writable    bool   `json:"writable"`
+	Demo        bool   `json:"demo"`
+	TLS         bool   `json:"tls"`
+	SyncOnly    bool   `json:"syncOnly,omitempty"`
 }
 
 type config struct {
@@ -38,7 +41,7 @@ type config struct {
 	Host     string `json:"host"`
 	Port     int    `json:"port"`
 	User     string `json:"user"`
-	Password string `json:"password"`
+	Password string `json:"password,omitempty"`
 	Database string `json:"database"`
 	TLS      bool   `json:"tls"`
 	Writable bool   `json:"writable"`
@@ -70,6 +73,7 @@ func (s *source) close() {
 }
 
 type hub struct {
+	profiles   *profileRegistry
 	mu         sync.RWMutex
 	sources    []*source
 	jobs       *syncService
@@ -116,6 +120,9 @@ func (h *hub) get(id string) *source {
 	return nil
 }
 func (h *hub) close() {
+	if h.profiles != nil {
+		h.profiles.stop()
+	}
 	if h.alerts != nil {
 		h.alerts.stop()
 	}
@@ -163,17 +170,35 @@ func (h *hub) remove(id string) error {
 	return errors.New("连接不存在或为内置示例")
 }
 
-func openSource(ctx context.Context, c config) (*source, error) {
+func (c *config) normalize() error {
 	c.Name = strings.TrimSpace(c.Name)
 	c.Host = strings.TrimSpace(c.Host)
 	if c.Name == "" || len([]rune(c.Name)) > 48 {
-		return nil, errors.New("连接名需为 1–48 个字符")
+		return errors.New("连接名需为 1–48 个字符")
 	}
 	if c.Host == "" || len(c.Host) > 253 || strings.ContainsAny(c.Host, "/\\@?#, \t\n\r%") || (strings.Contains(c.Host, ":") && net.ParseIP(c.Host) == nil) || c.Port < 1 || c.Port > 65535 {
-		return nil, errors.New("请检查主机名和端口")
+		return errors.New("请检查主机名和端口")
 	}
 	if c.Kind != "redis" && (c.User == "" || c.Database == "") {
-		return nil, errors.New("请输入用户名和数据库名")
+		return errors.New("请输入用户名和数据库名")
+	}
+	if !slices.Contains([]string{"mysql", "postgres", "redis"}, c.Kind) {
+		return errors.New("不支持的数据库类型")
+	}
+	if len(c.User) > 256 || len(c.Database) > 256 || len(c.Password) > 8192 || strings.ContainsAny(c.Name+c.User+c.Database, "\r\n\x00") {
+		return errors.New("连接参数长度或格式无效")
+	}
+	if c.Kind == "redis" {
+		index, err := strconv.Atoi(c.Database)
+		if err != nil || index < 0 {
+			return errors.New("Redis DB 必须为非负整数")
+		}
+	}
+	return nil
+}
+func openSource(ctx context.Context, c config) (*source, error) {
+	if err := c.normalize(); err != nil {
+		return nil, err
 	}
 	addr := net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
 	s := &source{Info: info{ID: rand.Text(), Name: c.Name, Kind: c.Kind, Database: c.Database, Writable: c.Writable, TLS: c.TLS}}
@@ -209,10 +234,7 @@ func openSource(ctx context.Context, c config) (*source, error) {
 		cfg.DefaultQueryExecMode = pgx.QueryExecModeExec
 		s.db = stdlib.OpenDB(*cfg)
 	case "redis":
-		index, err := strconv.Atoi(c.Database)
-		if err != nil || index < 0 {
-			return nil, errors.New("Redis DB 必须为非负整数")
-		}
+		index, _ := strconv.Atoi(c.Database)
 		opts := &redis.Options{Addr: addr, Username: c.User, Password: c.Password, DB: index, Protocol: 2, MaxRetries: -1, DialTimeout: 5 * time.Second, ReadTimeout: 60 * time.Second, ContextTimeoutEnabled: true, PoolSize: 4, DisableIdentity: true}
 		if c.TLS {
 			opts.TLSConfig = &tls.Config{ServerName: c.Host, MinVersion: tls.VersionTLS12}

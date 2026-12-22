@@ -28,3 +28,4 @@ coverage.out
 *.backups/
 *.inspection/
 *.alerts.json
+*.profiles.json

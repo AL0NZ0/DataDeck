@@ -91,6 +91,7 @@ func TestAdapters(t *testing.T) {
 			if err != nil || s == nil {
 				t.Fatalf("connection failed: %v", err)
 			}
+			testProfileRestart(t, cfg)
 			h := &hub{}
 			defer h.close()
 			if err = h.add(s); err != nil {
@@ -457,5 +458,70 @@ func testComparison(t *testing.T, ctx context.Context, a, b *source) {
 	}
 	if _, err = s.previewRepair(ctx, repairRequest{req, "data"}); err == nil {
 		t.Fatal("read-only repair allowed")
+	}
+}
+
+// Reuse the adapter fixtures to exercise a real restart for every engine.
+func testProfileRestart(t *testing.T, c config) {
+	t.Helper()
+	base := t.TempDir() + "/state"
+	start := func() *hub {
+		h := &hub{}
+		var err error
+		h.alerts, err = newAlertService(h, base+".alerts.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = startProfiles(h, base); err != nil {
+			t.Fatal(err)
+		}
+		h.profiles.wg.Wait()
+		return h
+	}
+	first := start()
+	p := profile{config: c, Environment: "test", Startup: true, RestoreAlerts: true}
+	p.Writable = false
+	view, err := first.profiles.edit("", profileEdit{profile: p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = first.profiles.run(t.Context(), view.ID, "", false); err != nil || len(first.list()) != 0 {
+		t.Fatal("check registered a session")
+	}
+	src, err := first.profiles.run(t.Context(), view.ID, "", true)
+	if err != nil || src.Writable || first.profiles.list()[0].Check.Version == "" {
+		t.Fatal("no version or connection")
+	}
+	if first.profiles.remove(view.ID) == nil {
+		t.Fatal("deleted connected profile")
+	}
+	in := alertInput{alertConfig: testAlertRule().alertConfig, Enabled: true, Source: src.ID}
+	in.Notify = false
+	first.alerts.mu.Lock()
+	id, err := first.alerts.update("", "create", in, 0)
+	first.alerts.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.close()
+	second := start()
+	restored := second.list()
+	if len(restored) != 1 || restored[0].ID == src.ID || restored[0].ProfileID != view.ID {
+		t.Fatal("startup did not reconstruct session")
+	}
+	second.alerts.mu.Lock()
+	run := second.alerts.runs[id]
+	_, err = second.alerts.update(id, "pause", alertInput{}, 0)
+	second.alerts.mu.Unlock()
+	if run == nil || run.Source != restored[0].ID || err != nil {
+		t.Fatal("rule restoration failed")
+	}
+	second.close()
+	third := start()
+	defer third.close()
+	third.alerts.mu.Lock()
+	defer third.alerts.mu.Unlock()
+	if len(third.alerts.runs) > 0 {
+		t.Fatal("manually paused alert resumed")
 	}
 }

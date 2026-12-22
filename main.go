@@ -72,6 +72,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	if err = startProfiles(hub, *state); err != nil {
+		log.Fatal(err)
+	}
 	srv.Handler = handler(hub)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -148,6 +151,11 @@ func handler(h *hub) http.Handler {
 	if h.inspection != nil {
 		h.inspection.routes(mux)
 	}
+	add := h.add
+	if h.profiles != nil {
+		h.profiles.routes(mux)
+		add = h.profiles.registerTemporary
+	}
 	remove := h.remove
 	if h.jobs != nil {
 		h.jobs.routes(mux)
@@ -170,7 +178,7 @@ func handler(h *hub) http.Handler {
 		}
 		if r.URL.Path == "/api/test" {
 			s.close()
-		} else if err = h.add(s); err != nil {
+		} else if err = add(s); err != nil {
 			s.close()
 			fail(w, 409, err)
 			return

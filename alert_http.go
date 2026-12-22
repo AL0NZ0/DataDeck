@@ -155,6 +155,16 @@ func (s *alertService) update(id, action string, in alertInput, minutes int) (st
 	default:
 		return "", errors.New("未知告警操作")
 	}
+	if action == "create" || action == "edit" || action == "pause" || action == "enable" {
+		rule.ResumeProfile = ""
+		if run != nil {
+			src := s.h.get(run.Source)
+			if src == nil {
+				return "", errors.New("连接已断开")
+			}
+			rule.ResumeProfile = src.Info.ProfileID
+		}
+	}
 	if run != nil && rule.Notify && s.bot == nil {
 		return "", errors.New("请先配置钉钉机器人，或关闭钉钉推送")
 	}
