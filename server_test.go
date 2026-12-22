@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -211,5 +212,26 @@ func TestValuesAndLimits(t *testing.T) {
 	}
 	if out.add([]any{strings.Repeat("a", 8<<20)}, 2) || !out.Truncated || len(out.Rows) != 1 {
 		t.Fatal("invalid size limit")
+	}
+}
+
+func TestLocalHealthProbe(t *testing.T) {
+	srv := httptest.NewServer(handler(&hub{}))
+	defer srv.Close()
+	if err := checkHealth(srv.Listener.Addr().(*net.TCPAddr).Port); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "http://example.org:7788/healthz", nil)
+	w := httptest.NewRecorder()
+	srv.Config.Handler.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatal("health endpoint must retain Host checks")
+	}
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, srv.URL+"/healthz", http.StatusTemporaryRedirect)
+	}))
+	defer other.Close()
+	if err := checkHealth(other.Listener.Addr().(*net.TCPAddr).Port); err == nil {
+		t.Fatal("redirect unexpectedly accepted")
 	}
 }

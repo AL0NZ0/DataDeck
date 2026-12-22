@@ -25,9 +25,17 @@ var assets embed.FS
 
 func main() {
 	port := flag.Int("port", 7788, "local HTTP port")
+	bridge := flag.Bool("container-network", false, "listen on the container network (publish to host loopback only)")
+	check := flag.Bool("healthcheck", false, "check a running local instance and exit")
 	backupDir := flag.String("backup-dir", "", "private archive and catalog directory")
 	state := flag.String("sync-state", "", "sync state path (default .datadeck/sync-PORT.json)")
 	flag.Parse()
+	if *check {
+		if err := checkHealth(*port); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if _, err := assets.Open("web/static/app/index.html"); err != nil {
 		log.Fatal("请先执行 make build 构建前端")
 	}
@@ -36,7 +44,12 @@ func main() {
 		log.Fatal(err)
 	}
 	defer hub.close()
-	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(*port))
+	host := "127.0.0.1"
+	if *bridge {
+		host = "0.0.0.0"
+		log.Print("容器网络监听已开启。服务没有登录鉴权，端口只可发布到宿主机回环地址。")
+	}
+	addr := net.JoinHostPort(host, strconv.Itoa(*port))
 	srv := &http.Server{Addr: addr, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 75 * time.Second, IdleTimeout: 60 * time.Second}
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -73,6 +86,22 @@ func main() {
 	<-done
 }
 
+func checkHealth(port int) error {
+	client := &http.Client{
+		Timeout:       3 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Get("http://127.0.0.1:" + strconv.Itoa(port) + "/healthz")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		return errors.New("DataDeck 健康检查失败")
+	}
+	return nil
+}
+
 func respond(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
@@ -102,6 +131,9 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 
 func handler(h *hub) http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("GET /api/live/{source}", liveHandler(h))
 	if h.backups != nil {
 		h.backups.routes(mux)

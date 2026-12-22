@@ -1,0 +1,29 @@
+[Unit]
+Description=DataDeck local database workbench
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=datadeck
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/datadeck
+Environment=TZ=Asia/Shanghai
+EnvironmentFile=-/etc/datadeck/datadeck.env
+ExecStart=/usr/local/bin/datadeck -sync-state /var/lib/datadeck/sync.json -backup-dir /var/lib/datadeck/backups
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=45
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
