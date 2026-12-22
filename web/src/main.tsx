@@ -13,6 +13,7 @@ import {
   ChevronDown,
   CircleAlert,
   ClipboardCheck,
+  CalendarClock,
   Database,
   Eraser,
   FileCode2,
@@ -54,6 +55,7 @@ import { Sources } from './Sources'
 import { LivePage } from './LivePage'
 import { ComparePage, CompareSelection } from './ComparePage'
 import { Results } from './Results'
+import { AutomationPage } from './AutomationPage'
 import { Changes, Draft } from './Changes'
 import { QueryPlan } from './QueryPlan'
 import { DbIcon, Menu, Modal } from './ui'
@@ -83,6 +85,7 @@ const navigation = [
   ['sources', '数据源', Database],
   ['live', '实时监控', RadioTower],
   ['alerts', '告警中心', Bell],
+  ['automation', '自动化', CalendarClock],
   ['changes', '变更工单', ClipboardCheck],
   ['sync', '数据同步', ArrowRightLeft],
   ['compare', '数据比对', SplitSquareHorizontal],
@@ -96,6 +99,7 @@ type Dialog = 'settings' | 'keys' | 'connect' | 'rename' | 'favorite' | 'clear' 
 type Confirmation = { tab: Tab; src: Source; text: string; token: string }
 
 function hashPage(): Page {
+  if (location.hash === '#automation') return 'automation'
   if (location.hash === '#changes') return 'changes'
   if (location.hash === '#sources') return 'sources'
   if (location.hash === '#alerts') return 'alerts'
@@ -130,6 +134,7 @@ function App() {
     if (
       page === 'sources' ||
       page === 'changes' ||
+      page === 'automation' ||
       page === 'sync' ||
       page === 'compare' ||
       page === 'inspection' ||
@@ -712,6 +717,7 @@ function App() {
         </div>
       </main>
       {page === 'changes' && <Changes sources={sources} initial={draft} clear={() => setDraft(undefined)} />}
+      {page === 'automation' && <AutomationPage sources={sources} navigate={setPage} />}
       {page === 'sync' && (
         <SyncPage
           refreshSchema={(id) => refresh(id, true)}

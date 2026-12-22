@@ -1,0 +1,247 @@
+.page-inner.auto-page {
+  max-width: 1160px;
+  padding-top: 32px;
+}
+.auto-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.auto-create,
+.auto-pair,
+.auto-triple {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.auto-pair {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.auto-create .sync-card {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 14px;
+  padding: 20px;
+  color: var(--ink);
+  height: auto;
+  white-space: normal;
+}
+.auto-create .sync-card:hover {
+  border-color: var(--blue);
+  background: var(--soft);
+}
+.auto-create svg,
+.auto-job > .auto-line:first-child > svg {
+  color: var(--blue);
+  flex-shrink: 0;
+}
+.auto-create span {
+  flex: 1;
+  display: grid;
+  gap: 6px;
+  font-size: 15px;
+}
+.auto-page small,
+.auto-form small,
+.auto-meta,
+.auto-empty {
+  color: var(--secondary);
+  font-size: 12px;
+  line-height: 1.6;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.auto-tools {
+  margin: 28px 0 14px;
+}
+.auto-page h2 {
+  font-size: 16px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.auto-page select {
+  max-width: 100%;
+  height: 34px;
+}
+.auto-job {
+  padding: 18px 20px;
+  margin-bottom: 14px;
+  overflow-wrap: anywhere;
+}
+.auto-meta {
+  gap: 16px;
+  margin: 10px 0 14px;
+}
+.auto-latest {
+  background: var(--soft);
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+.auto-tag {
+  font-size: 12px;
+  line-height: 22px;
+  padding: 0 9px;
+  border-radius: 6px;
+  color: var(--secondary);
+  background: #eef1f6;
+}
+.auto-tag.ok {
+  background: #dff6ef;
+  color: #087554;
+}
+.auto-tag.on {
+  background: #e7efff;
+  color: var(--blue);
+}
+.auto-tag.issue {
+  background: #fff0cf;
+  color: #904d00;
+}
+.auto-tag.failed {
+  background: #ffebea;
+  color: #b22b2b;
+}
+.auto-empty {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 55px 15px;
+}
+.auto-empty b {
+  font-size: 15px;
+  color: var(--ink);
+}
+.auto-empty p {
+  margin: 0;
+}
+.auto-result {
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+  padding-top: 14px;
+  font-size: 13px;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.auto-scroll {
+  overflow: auto;
+}
+.auto-scroll table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  white-space: nowrap;
+}
+.auto-scroll th,
+.auto-scroll td {
+  padding: 9px;
+  border-bottom: 1px solid var(--line);
+}
+.auto-scroll th {
+  background: var(--soft);
+  color: var(--secondary);
+  font-size: 12px;
+}
+.auto-form {
+  border: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 15px;
+  margin: 0;
+}
+.auto-form label {
+  display: grid;
+  font-size: 13px;
+  font-weight: 500;
+  gap: 7px;
+  min-width: 0;
+}
+.auto-form input,
+.auto-form select,
+.auto-form textarea {
+  min-width: 0;
+  width: 100%;
+  height: 36px;
+  font-size: 14px;
+  font-weight: 400;
+}
+.auto-form textarea {
+  height: 115px;
+  resize: vertical;
+  font-family: var(--mono);
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+.auto-form .auto-check,
+.auto-tables label {
+  display: flex;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+.auto-form input[type='checkbox'] {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  accent-color: var(--blue);
+}
+.auto-tables {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  max-height: 185px;
+  overflow: auto;
+  padding: 6px 12px;
+}
+.auto-tables label {
+  padding: 6px 0;
+}
+@media (max-width: 830px) {
+  .auto-create {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .auto-create .sync-card {
+    padding: 13px;
+  }
+  .auto-create span {
+    gap: 2px;
+  }
+  .auto-job {
+    padding: 14px;
+  }
+  .auto-meta {
+    gap: 8px;
+  }
+  .auto-tools .search {
+    order: 3;
+    width: 100%;
+  }
+}
+@media (max-width: 560px) {
+  .auto-pair,
+  .auto-triple {
+    grid-template-columns: 1fr;
+  }
+  .auto-job .grow {
+    display: none;
+  }
+  .sync-page .auto-page .page-title > div:first-child {
+    flex: 0 0 100%;
+    width: 100%;
+  }
+  .auto-job h2 {
+    max-width: 80%;
+  }
+  .auto-job .auto-line:first-child .auto-tag {
+    margin-right: auto;
+  }
+  .auto-page .auto-line {
+    gap: 8px;
+  }
+}

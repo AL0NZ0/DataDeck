@@ -7,6 +7,7 @@ import './changes.css'
 const labels: Record<string, string> = {
   pending: '待审批',
   approved: '待执行',
+  scheduled: '已预约',
   running: '执行中',
   success: '已执行',
   failed: '执行失败',
@@ -34,6 +35,7 @@ type Order = Risk & {
   name: string
   status: string
   expires: string
+  runAt?: string
   events: { at: string; status: string; actor: string; note: string }[]
   backup?: string
   affected: number
@@ -216,12 +218,14 @@ function Detail({
   const [plan, preview] = useState<Rollback>()
   const [error, fail] = useState('')
   const [busy, block] = useState(false)
+  const [when, setWhen] = useState('')
   const path = 'changes/' + v.id
   const pending = v.status === 'pending',
     approved = v.status === 'approved',
+    scheduled = v.status === 'scheduled',
     success = v.status === 'success'
   useEffect(() => {
-    if (!pending && !approved) return
+    if (!pending && !approved && !scheduled) return
     const ctrl = new AbortController()
     api<{ sql: string }>(path, undefined, ctrl.signal)
       .then((data) => {
@@ -231,7 +235,7 @@ function Detail({
         if (!ctrl.signal.aborted) fail(e.message)
       })
     return () => ctrl.abort()
-  }, [path, pending, approved])
+  }, [path, pending, approved, scheduled])
   async function act(action: string) {
     block(true)
     fail('')
@@ -244,6 +248,7 @@ function Detail({
         source: source?.id,
         key: action === 'approve' || action === 'reject' ? key : undefined,
         token: plan?.token,
+        runAt: action === 'schedule' ? new Date(when).toISOString() : undefined,
       }
       if (action === 'rollbackPreview') {
         preview(await api<Rollback>(path, body))
@@ -277,8 +282,8 @@ function Detail({
         {engines[v.kind]} · 工单 {v.id}
       </small>
       <RiskView v={v} />
-      <h3>{pending || approved ? '待执行原文' : '参数化语句'}</h3>
-      <pre>{pending || approved ? sql || '正在读取…' : v.shape}</pre>
+      <h3>{pending || approved || scheduled ? '待执行原文' : '参数化语句'}</h3>
+      <pre>{pending || approved || scheduled ? sql || '正在读取…' : v.shape}</pre>
       {v.backup && (
         <p>
           保护备份 <code>{v.backup}</code>
@@ -329,6 +334,19 @@ function Detail({
           <pre>{plan.tables[0].statements.join('\n')}</pre>
         </div>
       )}
+      {scheduled && v.runAt && (
+        <div className="cr-form">
+          <strong>预计执行 {date(v.runAt)}</strong>
+          <small>仅执行一次，超时不补跑。断开、重启或数据变化时不写入。</small>
+          <label>
+            操作人
+            <input value={actor} maxLength={40} onChange={(e) => sign(e.target.value)} />
+          </label>
+          <button className="outline" disabled={submit} onClick={() => act('cancel')}>
+            撤销预约及工单
+          </button>
+        </div>
+      )}
       {(pending || approved || plan) && (
         <fieldset className="cr-form" disabled={busy}>
           <div className="cr-pair">
@@ -364,7 +382,22 @@ function Detail({
               />
             </label>
           )}
-          {approved && <small>确认后自动备份并提交事务。数据变化、备份失败或授权过期时停止。</small>}
+          {approved && (
+            <>
+              <label>
+                预约执行时间（可选，本地时间）
+                <input
+                  type="datetime-local"
+                  step="1"
+                  value={when}
+                  onChange={(e) => setWhen(e.target.value)}
+                />
+              </label>
+              <small>
+                留空立即执行。预约时间须早于工单失效时间，仅执行一次。自动备份，数据变化或备份失败时停止。
+              </small>
+            </>
+          )}
           <div className="cr-line">
             {plan ? (
               <button className="plain" onClick={() => preview(undefined)}>
@@ -389,9 +422,9 @@ function Detail({
               <button
                 className={'primary' + (plan ? ' danger-bg' : '')}
                 disabled={submit || !source || confirm !== v.name || (approved && !sql)}
-                onClick={() => act(plan ? 'rollback' : 'execute')}
+                onClick={() => act(plan ? 'rollback' : when ? 'schedule' : 'execute')}
               >
-                {busy ? '处理中…' : plan ? '确认回滚' : '备份并执行'}
+                {busy ? '处理中…' : plan ? '确认回滚' : when ? '确认预约执行' : '备份并执行'}
               </button>
             )}
           </div>

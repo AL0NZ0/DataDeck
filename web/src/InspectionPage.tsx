@@ -33,8 +33,13 @@ type Report = {
   started: string
   duration: number
   items: Item[]
+  health: { score: number; critical: number; warning: number; missing: number }
+  delivery?: string
 }
 interface HistoryState {
+  notify: boolean
+  configured: boolean
+  code: string
   at: string
   enabled: boolean
   next?: string
@@ -50,6 +55,14 @@ function reportName(r: Report) {
 function exportReport(r: Report) {
   const lines = [
     'DataDeck · ' + engines[r.kind] + ' 巡检报告',
+    '健康分 ' +
+      r.health.score +
+      '/100 · 异常 ' +
+      r.health.critical +
+      ' · 关注 ' +
+      r.health.warning +
+      ' · 未采集 ' +
+      r.health.missing,
     reportName(r) + ' · 耗时 ' + duration(r.duration),
     '',
     ...r.items.map((i) =>
@@ -67,11 +80,39 @@ function exportReport(r: Report) {
   setTimeout(() => URL.revokeObjectURL(url), 2000)
 }
 
-function Findings({ report: r }: { report: Report }) {
+function Findings({ report: r, previous }: { report: Report; previous?: Report }) {
   const [filter, setFilter] = useState<Level | 'all'>('all')
+  const delta = previous ? r.health.score - previous.health.score : undefined
   const items = r.items.filter((i) => filter === 'all' || i.status === filter)
   return (
     <>
+      <div className="inspect-score">
+        <div
+          className={
+            'inspect-grade ' +
+            (r.health.critical ? 'bad' : r.health.warning || r.health.missing ? 'warn' : '')
+          }
+        >
+          <strong>{r.health.score}</strong> / 100
+        </div>
+        <div>
+          <b>健康评分</b>{' '}
+          {delta !== undefined && (
+            <span>
+              较上次同类报告 {delta > 0 ? '+' : ''}
+              {delta} 分
+            </span>
+          )}
+          <p>
+            连接失败为 0 分。每项异常扣 30 分，需关注扣 10 分，未采集扣 5 分。
+            {r.delivery === 'sent'
+              ? '钉钉日报已发送。'
+              : r.delivery === 'failed'
+                ? '钉钉日报发送失败，请检查机器人配置和限流。'
+                : ''}
+          </p>
+        </div>
+      </div>
       <div className="inspect-summary" role="group" aria-label="筛选巡检结果">
         {(['all', ...Object.keys(levels)] as (Level | 'all')[]).map((k) => {
           const n = k === 'all' ? r.items.length : r.items.filter((i) => i.status === k).length
@@ -158,6 +199,7 @@ function InspectConnection({
   toast: Props['toast']
 }) {
   const [history, setHistory] = useState<HistoryState>()
+  const [notify, send] = useState(false)
   const [at, setAt] = useState('')
   const [selected, setSelected] = useState('')
   const [busy, setBusy] = useState<'run' | 'schedule'>()
@@ -203,7 +245,11 @@ function InspectConnection({
         setSelected('')
         await refresh()
       } else {
-        const next = await api<HistoryState>(path + '/schedule', { enabled: !enabled, at: time })
+        const next = await api<HistoryState>(path + '/schedule', {
+          enabled: !enabled,
+          at: time,
+          notify: !enabled && notify,
+        })
         if (n !== seq.current) return
         setHistory(next)
         setAt('')
@@ -247,6 +293,21 @@ function InspectConnection({
             {enabled ? <Pause size={15} /> : <Play size={15} />}
             {enabled ? '暂停每日巡检' : '启用每日巡检'}
           </button>
+        </div>
+        <div className="inspect-delivery">
+          <label>
+            <input
+              type="checkbox"
+              checked={enabled ? history.notify : notify}
+              disabled={enabled || !!busy || !history?.configured}
+              onChange={(e) => send(e.target.checked)}
+            />
+            钉钉巡检日报
+          </label>
+          <span>
+            {history?.configured ? '仅定时巡检发送评分与计数。' : '未配置钉钉机器人。'}连接编号{' '}
+            {history?.code}
+          </span>
         </div>
         <div className="db-note">
           <CalendarClock size={15} />
@@ -301,7 +362,13 @@ function InspectConnection({
           </button>
         </div>
         {report ? (
-          <Findings key={report.started} report={report} />
+          <Findings
+            key={report.started}
+            report={report}
+            previous={history?.reports.find(
+              (r) => r.trigger === report.trigger && Date.parse(r.started) < Date.parse(report.started),
+            )}
+          />
         ) : (
           <div className="inspection-empty">
             <div>{running ? <LoaderCircle className="spin" size={28} /> : <ClipboardCheck size={28} />}</div>

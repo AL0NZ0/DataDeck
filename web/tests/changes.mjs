@@ -78,6 +78,7 @@ try {
   await input('审批口令').fill(key)
   await btn('审批通过').click()
   await input('操作人').fill('执行值班')
+  await page.locator('input[type="datetime-local"]').waitFor()
   await input('确认连接名称').fill('wrong')
   assert(await btn('备份并执行').isDisabled())
   assert.equal(await value(), before)
@@ -128,9 +129,32 @@ try {
     ['rejected', 'rolledback'],
   )
   assert(!JSON.stringify(report).includes(key))
+  await btn('新建工单').click()
+  await btn('填入演练 SQL').click()
+  await input('申请人').fill('运维')
+  await input('变更原因').fill('预约演练')
+  await btn('评估风险').click()
+  await btn('提交审批').click()
+  await input('审批人').fill('复核')
+  await input('审批意见').fill('已核对')
+  await input('审批口令').fill(key)
+  await btn('审批通过').click()
+  await input('操作人').fill('值班')
+  await input('确认连接名称').fill('sync_demo')
+  const at = new Date(Date.now() + 5000)
+  const stamp = new Date(at.getTime() - at.getTimezoneOffset() * 60000).toISOString().slice(0, 19)
+  await page.locator('input[type="datetime-local"]').fill(stamp)
+  await btn('确认预约执行').click()
+  await btn('撤销预约及工单').waitFor()
+  assert.equal(await value(), before)
+  const deadline = Date.now() + 14000
+  while (Date.now() < deadline && (await value()) !== '199') await page.waitForTimeout(350)
+  assert.equal(await value(), '199')
+  await btn('刷新').click()
+  await btn('预览回滚').waitFor()
   assert.deepEqual(errors, [])
   console.log(
-    'OK: SQL blocking, preview, approval key, confirmation, backup, rollback, rejection, filters and mobile',
+    'OK: SQL blocking, preview, approval key, confirmation, backup, rollback, rejection, scheduled execution, filters and mobile',
   )
 } finally {
   await browser?.close()
