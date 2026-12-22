@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import {
   Bell,
   AlignLeft,
+  GitBranch,
   Archive,
   Activity,
   ArrowRightLeft,
@@ -52,7 +53,8 @@ import { Sources } from './Sources'
 import { LivePage } from './LivePage'
 import { ComparePage, CompareSelection } from './ComparePage'
 import { Results } from './Results'
-import { DbIcon, Menu } from './ui'
+import { QueryPlan } from './QueryPlan'
+import { DbIcon, Menu, Modal } from './ui'
 import {
   api,
   defaults,
@@ -174,6 +176,7 @@ function App() {
   const [zoom, setZoom] = useState<'editor' | 'result' | null>(null)
   const [split, setSplit] = useState<number>()
   const [closing, setClosing] = useState('')
+  const [plan, showPlan] = useState<{ source: Source; sql: string }>()
   const [exporting, setExporting] = useState<{ src: Source; table: Table }>()
   const [write, setWrite] = useState<Confirmation>()
   const current = tabs.find((t) => t.id === active) || tabs[0]
@@ -579,6 +582,19 @@ function App() {
                   </button>
                 )}
                 {!isRedis && (
+                  <button
+                    className="tool plan-button"
+                    title="分析执行计划"
+                    aria-label="分析执行计划"
+                    disabled={!current.text || !!current.running}
+                    onClick={() =>
+                      showPlan({ source: src, sql: editor.current?.selection() || current.text })
+                    }
+                  >
+                    <GitBranch size={16} />
+                  </button>
+                )}
+                {!isRedis && (
                   <button className="tool" title="格式化 SQL" disabled={!current.text} onClick={format}>
                     <AlignLeft size={17} />
                     <span>格式化</span>
@@ -780,6 +796,13 @@ function App() {
             toast('已连接 ' + s.name)
           }}
         />
+      )}
+      {plan && (
+        <Modal title="分析选中或当前 SQL" wide close={() => showPlan(undefined)}>
+          <div className="modal-body">
+            <QueryPlan source={plan.source} initial={plan.sql} />
+          </div>
+        </Modal>
       )}
       {dialog === 'settings' && (
         <Settings

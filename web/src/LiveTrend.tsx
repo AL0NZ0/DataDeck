@@ -8,11 +8,29 @@ interface Props {
   metric: string
   change: (key: string) => void
   points: Point[]
+  step?: number
   color: string
 }
-export function LiveTrend({ side, kind, metric, change, points, color }: Props) {
+export function LiveTrend({ side, kind, metric, change, points, color, step }: Props) {
   const [hover, setHover] = useState<number>()
   const gradient = useId().replaceAll(':', '')
+  const labelTime = (value: string) =>
+    step
+      ? new Date(value).toLocaleString('zh-CN', {
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        })
+      : clock(value)
+  const options = step
+    ? [
+        ...metrics[kind],
+        ...(kind === 'redis' ? [] : ['capacity']),
+        ...(['mysql', 'postgres'].includes(kind) ? ['deadlockDelta', 'longTx', 'oldestTx'] : []),
+      ]
+    : metrics[kind]
   const times = points.map((p) => Date.parse(p.at))
   const first = times[0]
   const last = times[times.length - 1]
@@ -25,7 +43,7 @@ export function LiveTrend({ side, kind, metric, change, points, color }: Props) 
   const groups: number[][] = []
   data.forEach((value, i) => {
     if (value == null) return
-    if (!i || data[i - 1] == null || times[i] - times[i - 1] > 75000) groups.push([])
+    if (!i || data[i - 1] == null || times[i] - times[i - 1] > (step ? step * 1500 : 75000)) groups.push([])
     groups[groups.length - 1].push(i)
   })
   const current = hover === undefined ? points.length - 1 : Math.min(hover, points.length - 1)
@@ -44,7 +62,7 @@ export function LiveTrend({ side, kind, metric, change, points, color }: Props) 
             setHover(undefined)
           }}
         >
-          {metrics[kind].map((key) => (
+          {options.map((key) => (
             <option key={key} value={key}>
               {nameFor(key, kind)}
             </option>
@@ -121,7 +139,7 @@ export function LiveTrend({ side, kind, metric, change, points, color }: Props) 
         {hover !== undefined ? (
           <div className="live-pointer" style={{ left: x(current) + '%' }}>
             <span className={x(current) > 55 ? 'left' : ''}>
-              {clock(points[current].at)}
+              {labelTime(points[current].at)}
               <strong>
                 {valueFor(metric, data[current])} {unit}
               </strong>
@@ -135,8 +153,8 @@ export function LiveTrend({ side, kind, metric, change, points, color }: Props) 
           )
         )}
         <div className="live-times">
-          <span>{first === last ? '' : clock(points[0].at)}</span>
-          <span>{clock(points[points.length - 1].at)}</span>
+          <span>{first === last ? '' : labelTime(points[0].at)}</span>
+          <span>{labelTime(points[points.length - 1].at)}</span>
         </div>
       </div>
     </article>

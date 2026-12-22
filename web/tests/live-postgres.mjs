@@ -217,6 +217,16 @@ try {
   assert.equal(await slow.first().locator('td').nth(1).textContent(), '2')
   assert(parseFloat(await slow.first().locator('td').nth(2).innerText()) >= 100)
   await shot('slow')
+  await button('锁与事务').click()
+  await page.getByLabel('长事务阈值（秒）').fill('0')
+  const rows = page.locator('.perf-block tbody tr')
+  const tx = (pid) => rows.filter({ has: page.getByText('#' + pid, { exact: true }) })
+  await tx(root).waitFor()
+  assert.match(await tx(root).innerText(), /阻塞方/)
+  assert.match(await tx(blocked).innerText(), /阻塞方 \/ 等待方/)
+  assert.match(await tx(tail).innerText(), /等待方/)
+  safe(await rows.allInnerTexts().then((v) => v.join(' ')))
+  await shot('transactions')
   assert.deepEqual(errors, [])
   console.log(
     'OK: isolated PostgreSQL 16, real three-PID lock chain, idle blocker, two active slow queries, masked SQL and statement timings',

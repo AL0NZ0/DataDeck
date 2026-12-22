@@ -23,6 +23,7 @@ git log --graph --oneline --decorate --all -25
 - 根目录为一个 Go main 包。入口、HTTP 防护和路由见 `main.go`，数据源、工作台和导出见 `sources.go`、`execute.go`、`redis.go`、`export.go`。
 - `sync_*.go` 负责计划、调度、进度、重试和通知，`ddl_*.go`、`compare_*.go`、`schema_diff.go` 处理结构、比对和修复。
 - `backup_*.go` 处理逻辑归档、恢复与对象存储，`inspection*.go` 是巡检，`live*.go` 是按需实时监控。`alert_*.go` 是后台数据库告警，复用实时监控的汇总采样和 `sync_alert.go` 的钉钉限流。告警仅在资产显式开启恢复、资产 ID 和连接指纹均匹配时自动恢复。
+- `performance*.go` 负责可选历史采样、SQLite 存储、区间统计、事务与执行计划，页面入口在 `web/src/LivePage.tsx` 和工作台。采样模式与告警、实时概览共用引擎适配层，修改后运行 `make performance-smoke live-smoke alerts-smoke live-postgres-smoke integration`。
 - `profiles.go` 管理已保存连接及启动重连，`profile_*.go` 处理加密存储、HTTP 和清单导入。资产入口在 `web/src/Sources.tsx`，与临时连接共用 `Dialogs.tsx`。修改后运行 `make profiles-smoke`。
 - `web/src/main.tsx` 管理导航、连接和工作台状态，`model.ts` 是通用类型及 API 客户端。功能页按名称与后端对应。`web/src/commands.json` 同时被前端和 Go 测试读取。
 - `web/static/logo.svg` 是源码。Vite 输出到 `web/static/app/` 后由 Go 内嵌，修改前端后必须重建二进制。浏览器回归在 `web/tests/`。

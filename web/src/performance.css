@@ -1,0 +1,213 @@
+.perf-tabs,
+.perf-line,
+.perf-line h2,
+.perf-line label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.perf-tabs {
+  border-bottom: 1px solid var(--line);
+  margin: -6px 0 15px;
+  gap: 20px;
+}
+.perf-tabs button {
+  padding: 10px 4px;
+  font-weight: 550;
+  color: var(--secondary);
+  border-bottom: 2px solid transparent;
+}
+.perf-tabs button[aria-pressed='true'] {
+  border-color: var(--blue);
+  color: var(--blue);
+}
+.live-controls.perf-controls {
+  grid-template-columns: minmax(200px, 1fr) auto;
+  align-items: center;
+  color: var(--secondary);
+  font-size: 13px;
+}
+.perf-block + .live-charts {
+  margin-top: 16px;
+}
+.perf-block {
+  margin-top: 16px;
+  padding: 19px 22px;
+}
+.perf-line h2 {
+  font-size: 15px;
+  color: var(--ink);
+  gap: 7px;
+}
+.perf-line h2 svg {
+  color: var(--blue);
+}
+.perf-line label,
+.perf-line small,
+.perf-scroll small,
+.perf-plan p,
+.perf-empty {
+  font-size: 12.5px;
+  color: var(--secondary);
+}
+.perf-line small {
+  overflow-wrap: anywhere;
+}
+.perf-line input,
+.perf-line select {
+  height: 33px;
+  font-size: 13px;
+  max-width: 100%;
+}
+.perf-line input[type='number'] {
+  width: 108px;
+}
+.perf-line .search {
+  width: 180px;
+  max-width: 100%;
+}
+.perf-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 16px 0 10px;
+}
+.perf-metrics > span {
+  font-size: 12px;
+  color: var(--secondary);
+  padding: 14px 16px;
+  background: var(--soft);
+  border-radius: 9px;
+}
+.perf-metrics b {
+  display: block;
+  font-size: 19px;
+  color: var(--ink);
+  margin-top: 7px;
+  overflow-wrap: anywhere;
+}
+.perf-empty {
+  padding: 28px 0 14px;
+  text-align: center;
+}
+.perf-scroll {
+  overflow: auto;
+  margin-top: 14px;
+  max-height: 450px;
+}
+.perf-scroll table {
+  border-collapse: collapse;
+  min-width: 100%;
+  font-size: 13px;
+}
+.perf-scroll th,
+.perf-scroll td {
+  padding: 12px;
+  text-align: left;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--line);
+}
+.perf-scroll th {
+  position: sticky;
+  top: 0;
+  background: var(--soft);
+  color: var(--secondary);
+  font-weight: 500;
+}
+.perf-scroll code {
+  display: block;
+  font-family: var(--mono);
+  min-width: 185px;
+  max-width: 470px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+  font-size: 12.5px;
+}
+.perf-scroll progress {
+  width: 74px;
+  height: 7px;
+  accent-color: var(--blue);
+  margin-right: 4px;
+}
+.perf-warning,
+.perf-metrics b.perf-warning {
+  color: #bc5914;
+}
+.perf-plan p {
+  margin: 8px 0;
+  line-height: 1.7;
+}
+.perf-plan textarea {
+  display: block;
+  width: 100%;
+  resize: vertical;
+  min-height: 120px;
+  padding: 13px;
+  font: 13px/1.6 var(--mono);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  margin: 14px 0;
+  background: var(--soft);
+}
+.perf-plan textarea:focus {
+  outline: 1px solid var(--blue);
+}
+.perf-summary {
+  margin-top: 17px;
+  font-size: 13px;
+}
+dialog:has(.perf-plan) {
+  width: 830px;
+}
+@media (max-width: 820px) {
+  .perf-block {
+    padding: 15px;
+  }
+  .perf-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .live-controls.perf-controls {
+    grid-template-columns: 1fr;
+  }
+  .perf-line .grow {
+    display: none;
+  }
+  .perf-line h2 {
+    flex-basis: 100%;
+  }
+  .perf-metrics > span {
+    padding: 10px;
+  }
+  .perf-metrics b {
+    font-size: 16px;
+  }
+}
+@media (max-width: 550px) {
+  .perf-tabs {
+    gap: 8px;
+    justify-content: space-between;
+  }
+  .perf-tabs button {
+    font-size: 12px;
+    padding: 9px 1px;
+  }
+  .perf-line .search {
+    width: 100%;
+  }
+  .perf-line {
+    gap: 8px;
+  }
+  .perf-line .primary,
+  .perf-line .outline {
+    padding: 0 10px;
+  }
+  .perf-block,
+  .live-page .live-charts {
+    padding: 13px;
+  }
+  .perf-line .live-period button {
+    padding: 6px 8px;
+  }
+}

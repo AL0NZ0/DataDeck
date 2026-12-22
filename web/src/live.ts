@@ -32,6 +32,10 @@ export interface Snapshot extends Point {
   issues: Record<string, string>
 }
 export const metricNames: Record<string, string> = {
+  capacity: '空间占用',
+  deadlockDelta: '新增死锁',
+  longTx: '长事务（≥60 秒）',
+  oldestTx: '最长事务',
   qps: 'QPS',
   tps: 'TPS',
   latency: '探测延迟',
@@ -66,7 +70,8 @@ export function nameFor(key: string, kind: Kind) {
 export function metricUnit(key: string) {
   if (key === 'latency' || key === 'avgMs') return 'ms'
   if (key === 'qps' || key === 'tps') return '/s'
-  if (key === 'memory') return 'MiB'
+  if (key === 'oldestTx') return 's'
+  if (key === 'memory' || key === 'capacity') return 'MiB'
   if (key === 'cacheHit') return '%'
   return ''
 }
@@ -76,7 +81,7 @@ export function number(n?: number) {
   return n.toLocaleString('zh-CN', { maximumFractionDigits: n < 1 ? 3 : 2 })
 }
 export function valueFor(key: string, n?: number) {
-  return number(key === 'memory' && n !== undefined ? n / 1048576 : n)
+  return number((key === 'memory' || key === 'capacity') && n !== undefined ? n / 1048576 : n)
 }
 export function clock(at: string) {
   return new Date(at).toLocaleTimeString('zh-CN', { hour12: false })

@@ -22,7 +22,11 @@ import { Picker } from './SyncForm'
 import { LiveTrend } from './LiveTrend'
 import { LiveDetails } from './LiveDetails'
 import { clock, metrics, metricUnit, nameFor, Snapshot, valueFor } from './live'
+import { PerformanceHistory } from './PerformanceHistory'
+import { Transactions } from './Transactions'
+import { QueryPlan } from './QueryPlan'
 import './live.css'
+import './performance.css'
 
 const notes: Record<Kind, string> = {
   mysql:
@@ -131,6 +135,8 @@ function LiveMonitor({
   setIntervalSec,
 }: Props & { interval: number; setIntervalSec: (n: number) => void }) {
   const { kind, id } = source
+  const [mode, choose] = useState('live')
+  const current = mode === 'live' || mode === 'tx'
   const [data, setData] = useState<Snapshot>()
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -149,7 +155,7 @@ function LiveMonitor({
   useEffect(() => {
     const once = previous.current !== manual
     previous.current = manual
-    if (hidden || (paused && !once)) {
+    if (!current || hidden || (paused && !once)) {
       setLoading(false)
       return
     }
@@ -180,7 +186,7 @@ function LiveMonitor({
       ctrl.abort()
       window.clearTimeout(timer)
     }
-  }, [id, manual, hidden, paused, interval])
+  }, [id, manual, hidden, paused, interval, current])
   const points = data?.history.filter((p) => Date.parse(data.at) - Date.parse(p.at) <= minutes * 60000) ?? []
   const notice = error || data?.issues.connection || data?.issues.timeout || data?.issues.metrics
   const partial = notice || (data && Object.keys(data.issues).length > 0)
@@ -201,108 +207,153 @@ function LiveMonitor({
         <div>
           <div className="live-line">
             <h1>实时监控</h1>
-            <span className={'live-state ' + (paused || hidden ? 'paused' : partial ? 'alert' : '')}>
-              <i />
-              {status}
-            </span>
+            {current && (
+              <span className={'live-state ' + (paused || hidden ? 'paused' : partial ? 'alert' : '')}>
+                <i />
+                {status}
+              </span>
+            )}
           </div>
-          <p>只读采样，查看最近 15 分钟内的性能趋势和当前会话。</p>
+          <p>查看实时负载、历史趋势和容量预测，按需诊断数据库性能。</p>
         </div>
-        <button
-          className="outline"
-          onClick={() => data && download(data, kind)}
-          disabled={!data}
-          title="导出当前指标、趋势和脱敏明细，可能含表名"
-        >
-          <Download size={15} />
-          导出快照
-        </button>
+        {current && (
+          <button
+            className="outline"
+            onClick={() => data && download(data, kind)}
+            disabled={!data}
+            title="导出当前指标、趋势和脱敏明细，可能含表名"
+          >
+            <Download size={15} />
+            导出快照
+          </button>
+        )}
         <button className="outline" onClick={connect}>
           <Plus size={16} />
           新建连接
         </button>
       </div>
-      <div className="live-controls">
-        <Picker title="监控连接" options={sources} value={id} change={change} disabled={false} />
-        <label className="sync-field">
-          刷新间隔
-          <select value={interval} aria-label="刷新间隔" onChange={(e) => setIntervalSec(+e.target.value)}>
-            {[5, 10, 30, 60].map((sec) => (
-              <option key={sec} value={sec}>
-                {sec} 秒
-              </option>
-            ))}
-          </select>
-        </label>
-        <button className="outline" onClick={() => setPaused((v) => !v)}>
-          {paused ? <Play size={15} /> : <Pause size={15} />}
-          {paused ? '恢复刷新' : '暂停刷新'}
-        </button>
-        <button className="primary" disabled={loading} onClick={() => setManual((v) => v + 1)}>
-          <RefreshCw className={loading ? 'spin' : ''} size={15} />
-          立即刷新
-        </button>
+      <div className="perf-tabs">
+        {[
+          ['live', '实时概览'],
+          ['history', '历史与容量'],
+          ...(['postgres', 'mysql'].includes(kind) ? [['tx', '锁与事务']] : []),
+          ...(kind !== 'redis' ? [['plan', '执行计划']] : []),
+        ].map(([key, title]) => (
+          <button key={key} aria-pressed={mode === key} onClick={() => choose(key)}>
+            {title}
+          </button>
+        ))}
       </div>
-      {notice && (
-        <div className="live-message" role="status">
-          <CircleAlert size={16} />
-          {notice}
+      <div className={'live-controls ' + (current ? '' : 'perf-controls')}>
+        <Picker title="监控连接" options={sources} value={id} change={change} disabled={false} />
+        {current ? (
+          <>
+            <label className="sync-field">
+              刷新间隔
+              <select
+                value={interval}
+                aria-label="刷新间隔"
+                onChange={(e) => setIntervalSec(+e.target.value)}
+              >
+                {[5, 10, 30, 60].map((sec) => (
+                  <option key={sec} value={sec}>
+                    {sec} 秒
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button className="outline" onClick={() => setPaused((v) => !v)}>
+              {paused ? <Play size={15} /> : <Pause size={15} />}
+              {paused ? '恢复刷新' : '暂停刷新'}
+            </button>
+            <button className="primary" disabled={loading} onClick={() => setManual((v) => v + 1)}>
+              <RefreshCw className={loading ? 'spin' : ''} size={15} />
+              立即刷新
+            </button>
+          </>
+        ) : (
+          <span>{mode === 'plan' ? '只读计划 · 不保存输入' : '服务端独立采样 · 默认关闭'}</span>
+        )}
+      </div>
+      {mode === 'history' && <PerformanceHistory src={source} />}
+      {mode === 'plan' && (
+        <div className="perf-block sync-card">
+          <QueryPlan source={source} />
         </div>
       )}
-      {!data && !error && (
-        <div className="live-empty">{paused ? '已暂停，点击立即刷新可采样一次' : '正在采集监控数据…'}</div>
-      )}
-      {data && (
+      {current && (
         <>
-          <Metrics data={data} kind={kind} />
-          <section className="sync-card live-charts">
-            <div className="live-chart-head">
-              <h2>
-                <Activity size={17} />
-                性能趋势
-              </h2>
-              <span>{points.length} 个采样点</span>
-              <span className="grow" />
-              <div className="live-period">
-                {[1, 5, 15].map((m) => (
-                  <button key={m} aria-pressed={m === minutes} onClick={() => setMinutes(m)}>
-                    {m} 分钟
-                  </button>
-                ))}
-              </div>
+          {notice && (
+            <div className="live-message" role="status">
+              <CircleAlert size={16} />
+              {notice}
             </div>
-            {points.length > 0 && (
-              <div className="live-chart-grid">
-                <LiveTrend
-                  side="左"
-                  kind={kind}
-                  points={points}
-                  metric={left}
-                  change={setLeft}
-                  color={colors[0]}
-                />
-                <LiveTrend
-                  side="右"
-                  kind={kind}
-                  points={points}
-                  metric={right}
-                  change={setRight}
-                  color={colors[1]}
-                />
-              </div>
-            )}
-            <div className="live-note">
-              <Info size={14} />
-              {notes[kind]}
+          )}
+          {!data && !error && (
+            <div className="live-empty">
+              {paused ? '已暂停，点击立即刷新可采样一次' : '正在采集监控数据…'}
             </div>
-          </section>
-          <LiveDetails data={data} kind={kind} />
+          )}
+          {data && (
+            <>
+              {mode === 'tx' ? (
+                <Transactions src={source} data={data} />
+              ) : (
+                <>
+                  <Metrics data={data} kind={kind} />
+                  <section className="sync-card live-charts">
+                    <div className="live-chart-head">
+                      <h2>
+                        <Activity size={17} />
+                        性能趋势
+                      </h2>
+                      <span>{points.length} 个采样点</span>
+                      <span className="grow" />
+                      <div className="live-period">
+                        {[1, 5, 15].map((m) => (
+                          <button key={m} aria-pressed={m === minutes} onClick={() => setMinutes(m)}>
+                            {m} 分钟
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    {points.length > 0 && (
+                      <div className="live-chart-grid">
+                        <LiveTrend
+                          side="左"
+                          kind={kind}
+                          points={points}
+                          metric={left}
+                          change={setLeft}
+                          color={colors[0]}
+                        />
+                        <LiveTrend
+                          side="右"
+                          kind={kind}
+                          points={points}
+                          metric={right}
+                          change={setRight}
+                          color={colors[1]}
+                        />
+                      </div>
+                    )}
+                    <div className="live-note">
+                      <Info size={14} />
+                      {notes[kind]}
+                    </div>
+                  </section>
+                </>
+              )}
+              <LiveDetails key={mode} data={data} kind={kind} locksFirst={mode === 'tx'} />
+            </>
+          )}
+          <div className="live-note live-foot">
+            <Clock3 size={14} />
+            离开此页后停止实时刷新。实时趋势在内存中保留 15
+            分钟，历史采样在「历史与容量」独立控制。快照可能包含表名和字段名。
+          </div>
         </>
       )}
-      <div className="live-note live-foot">
-        <Clock3 size={14} />
-        切换到后台或离开页面时停止自动采样。趋势仅保留在服务内存，速率需要连续两次采样。快照可能包含表名和字段名。
-      </div>
     </div>
   )
 }

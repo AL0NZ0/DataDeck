@@ -102,9 +102,17 @@ function sessionMatches(row: Session, q: string) {
   if (/^#\d+$/.test(q)) return '#' + row.id === q
   return ['#' + row.id, row.state, row.wait, row.sql].join(' ').toLowerCase().includes(q)
 }
-export function LiveDetails({ kind, data }: { kind: Kind; data: Snapshot }) {
+export function LiveDetails({
+  kind,
+  data,
+  locksFirst,
+}: {
+  kind: Kind
+  data: Snapshot
+  locksFirst?: boolean
+}) {
   const relational = kind === 'mysql' || kind === 'postgres'
-  const [tab, setTab] = useState<View>(kind === 'sqlite' ? 'slow' : 'sessions')
+  const [tab, setTab] = useState<View>(locksFirst ? 'locks' : kind === 'sqlite' ? 'slow' : 'sessions')
   const [search, setSearch] = useState('')
   const [sort, setSort] = useState<Sort>('avgMs')
   const [threshold, setThreshold] = useState(0)

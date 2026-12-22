@@ -1,0 +1,376 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Activity, ChartNoAxesColumn, Database, History, Pause, Play, RefreshCw } from 'lucide-react'
+import { api, Kind, Source } from './model'
+import { Point, number } from './live'
+import { LiveTrend } from './LiveTrend'
+import { Modal, SearchBox } from './ui'
+
+type Cost = { shape: string; calls: number; ms: number }
+type Forecast = {
+  hours: number
+  spanHours: number
+  at: string
+  latest: number
+  daily?: number
+  in30Days?: number
+}
+type Report = {
+  enabled: boolean
+  busy: boolean
+  warning?: string
+  step: number
+  samples: number
+  valid: number
+  points: (Point & { peaks: Point['values'] })[]
+  top: Cost[]
+  capacity?: Forecast
+  last?: Point & { issues?: Record<string, string> }
+  deadlocks?: number
+  lastDeadlock?: string
+}
+const periods = [
+  ['24h', '24 小时'],
+  ['7d', '7 天'],
+  ['30d', '30 天'],
+]
+const units: Record<Kind, string> = {
+  mysql: '当前库可见基础表的数据与索引估算量',
+  postgres: '当前数据库磁盘占用',
+  redis: '实例 used_memory 内存用量',
+  sqlite: '示例库已分配页大小',
+}
+const formatTime = (value: string) => new Date(value).toLocaleString('zh-CN', { hour12: false })
+function space(bytes?: number) {
+  if (bytes == null) return '—'
+  const size = Math.abs(bytes)
+  const k = size >= 2 ** 30 ? 30 : size >= 2 ** 20 ? 20 : size >= 1024 ? 10 : 0
+  return (bytes < 0 ? '−' : '') + number(size / 2 ** k) + ' ' + { 30: 'GiB', 20: 'MiB', 10: 'KiB', 0: 'B' }[k]
+}
+function Capacity({ kind, item }: { kind: Kind; item?: Forecast }) {
+  const [limit, change] = useState('')
+  const budget = Number(limit) * 2 ** 30
+  const days = item?.daily && item.daily > 0 ? (budget - item.latest) / item.daily : undefined
+  return (
+    <section className="sync-card perf-block">
+      <div className="perf-line">
+        <h2>
+          <Database size={16} />
+          容量增长预测
+        </h2>
+        <small>{units[kind]}</small>
+        <span className="grow" />
+        <label>
+          容量预算（GiB）{' '}
+          <input
+            type="number"
+            aria-label="容量预算（GiB）"
+            value={limit}
+            min={0}
+            step="any"
+            placeholder="可选"
+            onChange={(e) => change(e.target.value)}
+          />
+        </label>
+      </div>
+      <div className="perf-metrics">
+        <span>
+          最近用量<b>{space(item?.latest)}</b>
+        </span>
+        <span>
+          日均变化
+          <b>
+            {item?.daily && item.daily > 0 ? '+' : ''}
+            {space(item?.daily)}
+          </b>
+        </span>
+        <span>
+          30 天后预计用量<b>{space(item?.in30Days)}</b>
+        </span>
+        <span>
+          预计达到预算
+          <b>
+            {!item || !(budget > 0)
+              ? '—'
+              : item.latest >= budget
+                ? '已达到'
+                : days == null
+                  ? '—'
+                  : Math.ceil(days) + ' 天后'}
+          </b>
+        </span>
+      </div>
+      <p>
+        {item
+          ? '截至 ' +
+            formatTime(item.at) +
+            '，覆盖 ' +
+            item.hours +
+            ' 个小时，跨度 ' +
+            number(item.spanHours) +
+            ' 小时。'
+          : ''}
+        {item?.daily == null
+          ? '至少需要 3 个有数据的小时，且跨度达到 24 小时。建议选择 7 天或 30 天。'
+          : '按所选区间每小时最后一个读数线性估算，从最近采样时刻起算。预算仅用于本页测算，不代表磁盘可用空间。'}
+      </p>
+    </section>
+  )
+}
+function Workload({ kind, items }: { kind: Kind; items: Cost[] }) {
+  const [sort, order] = useState('total')
+  const [query, search] = useState('')
+  const [threshold, change] = useState('')
+  const avg = (v: Cost) => v.ms / v.calls
+  const measure = (v: Cost) => (sort === 'total' ? v.ms : sort === 'avg' ? avg(v) : v.calls)
+  const shown = items
+    .filter((v) => v.shape.toLowerCase().includes(query.trim().toLowerCase()) && avg(v) >= Number(threshold))
+    .sort((a, b) => measure(b) - measure(a))
+  const total = items.reduce((sum, v) => sum + v.ms, 0)
+  return (
+    <section className="sync-card perf-block">
+      <div className="perf-line">
+        <h2>
+          <ChartNoAxesColumn size={17} />
+          {kind === 'redis' ? '命令 CPU 耗时' : kind === 'sqlite' ? '工作台请求耗时' : '慢 SQL 聚合'}
+        </h2>
+        <span className="grow" />
+        <SearchBox label="筛选摘要" value={query} change={search} />
+        <input
+          type="number"
+          aria-label="平均耗时下限（毫秒）"
+          min={0}
+          step="any"
+          placeholder="均值 ≥ ms"
+          value={threshold}
+          onChange={(e) => change(e.target.value)}
+        />
+        <select aria-label="区间耗时排序" value={sort} onChange={(e) => order(e.target.value)}>
+          <option value="total">总耗时优先</option>
+          <option value="avg">平均耗时优先</option>
+          <option value="calls">调用次数优先</option>
+        </select>
+      </div>
+      <p>
+        仅统计相邻两次均在采样榜单内且计数连续的增量。按
+        {kind === 'redis' ? '命令名' : kind === 'sqlite' ? '请求类型' : '脱敏摘要'}合并，展示区间总耗时前 100
+        项。占比以这批记录为基数。
+      </p>
+      {shown.length ? (
+        <div className="perf-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>摘要</th>
+                <th>调用次数</th>
+                <th>平均耗时</th>
+                <th>总耗时</th>
+                <th>耗时占比</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((v) => (
+                <tr key={v.shape}>
+                  <td>
+                    <code>{v.shape}</code>
+                  </td>
+                  <td>{number(v.calls)}</td>
+                  <td>{number(avg(v))} ms</td>
+                  <td>{number(v.ms)} ms</td>
+                  <td>
+                    <progress value={v.ms} max={total || 1} /> {number(total ? (v.ms * 100) / total : 0)}%
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="perf-empty">
+          {items.length ? '没有匹配的摘要' : '暂无区间增量，需连续两次采样且期间有相同摘要的新增请求。'}
+        </div>
+      )}
+    </section>
+  )
+}
+
+export function PerformanceHistory({ src }: { src: Source }) {
+  const [period, select] = useState('24h')
+  const [data, set] = useState<Report>()
+  const [busy, block] = useState(false)
+  const [error, fail] = useState('')
+  const [actionError, denied] = useState('')
+  const [confirm, ask] = useState(false)
+  const [peak, toggle] = useState(false)
+  const [left, a] = useState('latency')
+  const [right, b] = useState(src.kind === 'redis' ? 'memory' : 'capacity')
+  const read = useRef<AbortController>()
+  const path = 'performance/' + src.id
+  const get = useCallback(async () => {
+    read.current?.abort()
+    const ctrl = (read.current = new AbortController())
+    try {
+      const report = await api<Report>(path + '?range=' + period, undefined, ctrl.signal)
+      if (!ctrl.signal.aborted) {
+        set(report)
+        fail('')
+      }
+    } catch (e) {
+      if (!ctrl.signal.aborted) fail((e as Error).message)
+    }
+  }, [path, period])
+  useEffect(() => {
+    set(undefined)
+    get()
+    return () => read.current?.abort()
+  }, [get])
+  useEffect(() => {
+    if (!data?.enabled && !data?.busy) return
+    const timer = setInterval(
+      () => {
+        if (!document.hidden) get()
+      },
+      data.busy || !data.last ? 2000 : 30000,
+    )
+    return () => clearInterval(timer)
+  }, [get, data?.enabled, data?.busy, !!data?.last])
+  async function request(action: string) {
+    block(true)
+    denied('')
+    ask(false)
+    try {
+      await api(path, { action })
+      await get()
+    } catch (e) {
+      denied((e as Error).message)
+    } finally {
+      block(false)
+    }
+  }
+  const points = data?.points.map((p) => ({ at: p.at, values: peak ? p.peaks : p.values })) ?? []
+  const relational = src.kind === 'postgres' || src.kind === 'mysql'
+  return (
+    <>
+      <section className="sync-card perf-block">
+        <div className="perf-line">
+          <h2>
+            <History size={17} />
+            历史采样
+          </h2>
+          {data && (
+            <span className={'live-state ' + (data.enabled ? '' : 'paused')}>
+              <i />
+              {data.busy ? '采样中' : data.enabled ? '每 5 分钟' : '已停用'}
+            </span>
+          )}
+          <span className="grow" />
+          <button className="icon" title="刷新历史" onClick={get}>
+            <RefreshCw size={16} />
+          </button>
+          <button className="outline" disabled={!data || data.busy || busy} onClick={() => request('sample')}>
+            采样一次
+          </button>
+          <button
+            className={data?.enabled ? 'outline' : 'primary'}
+            disabled={!data || busy}
+            onClick={() => (data?.enabled ? request('stop') : ask(true))}
+          >
+            {data?.enabled ? <Pause size={14} /> : <Play size={14} />}
+            {data?.enabled ? '停止记录' : '开启记录'}
+          </button>
+        </div>
+        <p>
+          保留最近 30 天的汇总指标和脱敏摘要。开启后关闭页面仍会采样，断开期间不补采。手动采样也会写入历史。
+        </p>
+        {[error, actionError, data?.warning, ...new Set(Object.values(data?.last?.issues ?? {}))].map(
+          (v, i) =>
+            v && (
+              <div key={i} role="status" className="live-message">
+                {v}
+              </div>
+            ),
+        )}
+      </section>
+      <section className="sync-card live-charts">
+        <div className="perf-line">
+          <h2>
+            <Activity size={17} />
+            历史趋势
+          </h2>
+          <div className="live-period">
+            {periods.map(([key, label]) => (
+              <button key={key} disabled={busy} aria-pressed={period === key} onClick={() => select(key)}>
+                {label}
+              </button>
+            ))}
+          </div>
+          <span className="grow" />
+          <div className="live-period">
+            <button aria-pressed={!peak} onClick={() => toggle(false)}>
+              均值
+            </button>
+            <button aria-pressed={peak} onClick={() => toggle(true)}>
+              峰值
+            </button>
+          </div>
+        </div>
+        {data && (
+          <p>
+            每 {data.step / 60} 分钟一组 · 探测成功 {data.valid} / {data.samples} 次
+            {data.last && ' · 最近采样 ' + formatTime(data.last.at)}
+          </p>
+        )}
+        {points.length ? (
+          <div className="live-chart-grid">
+            <LiveTrend
+              side="左"
+              kind={src.kind}
+              points={points}
+              metric={left}
+              change={a}
+              color="#296bf2"
+              step={data?.step}
+            />
+            <LiveTrend
+              side="右"
+              kind={src.kind}
+              points={points}
+              metric={right}
+              change={b}
+              color="#0f9884"
+              step={data?.step}
+            />
+          </div>
+        ) : (
+          <div className="perf-empty">
+            {data ? '此时段暂无记录，可先采样一次或开启后台记录。' : error ? '读取历史失败' : '读取中…'}
+          </div>
+        )}
+        {relational && (
+          <p>
+            观测到的新增死锁 {number(data?.deadlocks)} 次
+            {data?.lastDeadlock && ' · 最近发现 ' + formatTime(data.lastDeadlock)}
+            。死锁增量按组求和，峰值仅取最大单次增量。缺失和重置期间不计入。
+          </p>
+        )}
+      </section>
+      <Capacity kind={src.kind} item={data?.capacity} />
+      <Workload kind={src.kind} items={data?.top ?? []} />
+      {confirm && (
+        <Modal title="开启历史采样" close={() => ask(false)}>
+          <div className="modal-body">
+            每 5 分钟只读采集「{src.name}
+            」的性能、空间和语句统计。脱敏摘要仍可能包含表名、列名。匹配的连接重建后继续采集，随时可停止。
+          </div>
+          <div className="modal-footer">
+            <button className="outline" onClick={() => ask(false)}>
+              取消
+            </button>
+            <button className="primary" onClick={() => request('start')}>
+              确认开启
+            </button>
+          </div>
+        </Modal>
+      )}
+    </>
+  )
+}

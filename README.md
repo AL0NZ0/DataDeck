@@ -2,7 +2,7 @@
 
 在本机浏览器中连接 MySQL、PostgreSQL 和单机 Redis，也可以直接试用 SQLite 示例库和专用同步目标。Go 后端内嵌 React 页面，一个可执行文件即可启动。定位是单人、本机操作，暂无多人登录、权限分级和持久化审计。
 
-[部署与回滚](deploy/README.md) · [开发与协作](AGENTS.md) · [数据源](#数据源与资产) · [实时监控](#实时监控) · [告警中心](#告警中心) · [数据同步](#数据同步) · [备份恢复](#备份与恢复) · [DBA 巡检](#dba-巡检)
+[部署与回滚](deploy/README.md) · [开发与协作](AGENTS.md) · [数据源](#数据源与资产) · [实时监控](#实时监控) · [性能分析](#性能分析) · [告警中心](#告警中心) · [数据同步](#数据同步) · [备份恢复](#备份与恢复) · [DBA 巡检](#dba-巡检)
 
 ## 启动
 
@@ -52,6 +52,18 @@ make build
 - **PostgreSQL** 连接数为实例级，排除采样进程。活跃会话、锁等待、执行至少 5 秒的查询、累计缓冲区命中率和事务速率取自当前库的[统计视图](https://www.postgresql.org/docs/16/monitoring-stats.html)。TPS 计入提交、回滚和采样事务。事务内空闲会话展示闲置时长与上一条语句。锁链依据 [pg_blocking_pids](https://www.postgresql.org/docs/16/functions-info.html) 及 [pg_locks](https://www.postgresql.org/docs/16/view-pg-locks.html)。完整会话统计需要 `pg_read_all_stats` 等权限。累计排行需要已配置的 [pg_stat_statements](https://www.postgresql.org/docs/16/pgstatstatements.html)，平台不会安装扩展。
 - **Redis** 展示实例连接数、阻塞客户端、内存、命令速率、键空间命中率与慢日志条数。耗时排行用 [INFO commandstats](https://redis.io/docs/latest/commands/info/) 的 CPU 耗时聚合，排除常用采样命令。只取 [SLOWLOG LEN](https://redis.io/docs/latest/commands/slowlog-len/) 计数，不读慢日志原文。[CLIENT LIST](https://redis.io/docs/latest/commands/client-list/) 仅保留普通客户端 ID、阻塞标记、空闲时长和最近命令名。连接数未知或超过 1000 时跳过客户端列表。
 - **SQLite 示例** 显示工作台的真实请求速率、执行中和已完成的请求、失败数、耗时及读取连接池。以 5 秒为慢请求阈值。按语句类别统计，包含失败请求，不模拟服务端锁链。要查看真实锁链和语句摘要，请选择 MySQL 或 PostgreSQL 连接。
+
+## 性能分析
+
+在「实时监控」选中连接。进入「历史与容量」可先点「采样一次」检查权限，确认「开启记录」后，服务端每 5 分钟采一次，关闭页面后继续。「停止记录」保留已有数据。历史采样默认关闭，与实时概览、告警采样相互独立。
+
+- **历史趋势**　最近 24 小时、7 天和 30 天分别按 5 分钟、30 分钟和 2 小时分组，可切换均值和峰值。探测成功只表示 Ping 成功，个别统计视图仍可能无权限。缺失值不补零，断开期间不补采。重连、计数回退、检测到重启或间隔超过 10 分钟时重新建立基线。
+- **区间耗时**　MySQL 和 PostgreSQL 对相邻两次采样都在前 20 名的语句按引擎统计标识计算增量，按脱敏摘要合并后展示总耗时前 100 项。可按平均耗时过滤，按调用次数、均值或总耗时排序。首次出现、榜单淘汰和统计重置会造成漏计，相同摘要也可能合并多条语句。Redis 统计命令 CPU 时间，SQLite 统计工作台请求。
+- **容量预测**　MySQL 取当前库可见基础表的数据与索引估算量，PostgreSQL 取当前数据库大小，Redis 取 `used_memory`，SQLite 取已分配页大小。选择 7 天或 30 天，至少 3 个小时有数据且时间跨度达到 24 小时才显示预测。按每小时最后一个读数做线性回归，从最近读数推算未来 30 天和触及预算的时间。预算仅在页面测算，不读取宿主机剩余空间，也不触发告警或扩容。
+- **锁与事务**　MySQL 和 PostgreSQL 按事务开始时间列出最久的 100 条，标注持锁、等待及双重角色。页面可调整阈值，历史固定统计至少 60 秒的事务。MySQL 事务和死锁为 InnoDB 实例级，读取 `innodb_trx` 和备用计数器 `innodb_metrics.lock_deadlocks` 需要 PROCESS。PostgreSQL 取当前库，事务明细需要 `pg_read_all_stats` 和 `track_activities`。死锁增量按组求和，峰值是组内最大单次增量。当前锁链无法还原已经结束的死锁参与者。
+- **执行计划**　在工作台选择 SQL 后点「分析执行计划」，未选择时带入当前标签页。也可在监控页输入单条 SELECT 或只读 WITH。支持 MySQL、PostgreSQL 和 SQLite，最多 32 KiB、200 个计划节点。仅请求估算计划，不使用 ANALYZE。注意全表扫描、排序、临时表等提示，结合实际数据量判断。请使用最小权限账号，避免调用有副作用的函数。平台不保存输入和原始计划，数据库自身仍可能记录查询。
+
+历史文件 `<sync-state>.performance.sqlite` 在启动时创建，权限 0600。保存采样开关、汇总值和脱敏摘要，摘要仍可能含表名、列名。启动时及每小时清理超过 30 天的样本。采样设置按资产 ID、连接名和连接指纹匹配，重建相同临时连接也会继续采样。历史服务不会主动建立连接。若需永久停用，请在断开前点「停止记录」。
 
 ## 告警中心
 
@@ -180,7 +192,8 @@ Redis 采用单命令模式，支持引号和转义。可用 PING、INFO、GET�
 - `make profiles-smoke` 用临时 PostgreSQL 验证资产录入、批量检测、生产写确认、重启恢复、导入、移动端和跨页操作。`make integration` 在三个引擎上验证重启重连与暂停规则保持停用。
 - `make alerts-smoke` 使用隔离的示例库，关闭页面后验证后台触发和恢复，再检查静默、编辑、启停、跳转、删除、历史和移动端布局。钉钉仅在 Go 测试里模拟回执。
 - `make live-smoke` 在独立端口验证真实示例请求和速率、暂停恢复、切换、导出、图表和移动端布局，用浏览器内的固定数据复核三级锁链、耗时排序及权限提示。`make integration` 使用临时实例制造 InnoDB、PostgreSQL 锁等待和 Redis 客户端阻塞，检查脱敏与权限降级。
-- `make live-postgres-smoke` 用独立服务、无头浏览器和本机 OrbStack 缓存的 PostgreSQL 16 镜像验证真实三级锁链。只在临时容器中准备测试数据、只读监控账号和统计扩展，核对 PID 顺序、空闲持锁者、慢查询和脱敏结果。
+- `make performance-smoke` 使用独立示例服务验证关页后采样、区间统计、工作台与监控页的计划解析、写语句拦截及移动端布局。长期曲线和容量预算使用合成数据。Go 测试覆盖窗口边界、计数重置、保留期限和重启恢复。`make integration` 在临时 MySQL 和 PostgreSQL 中触发真实死锁并验证计数。
+- `make live-postgres-smoke` 用独立服务、无头浏览器和本机 OrbStack 缓存的 PostgreSQL 16 镜像验证真实三级锁链。只在临时容器中准备测试数据、只读监控账号和统计扩展，核对 PID 顺序、空闲持锁者、事务锁角色、慢查询和脱敏结果。
 - [live.go](live.go) 负责限频、数值历史与速率计算，[live_sql.go](live_sql.go) 生成展示用 SQL 摘要。各引擎采集逻辑见 [MySQL](live_mysql.go)、[PostgreSQL](live_postgres.go)、[Redis](live_redis.go) 和 [SQLite](live_sqlite.go)。
 - `make sync-smoke` 使用独立临时端口和临时任务文件，浏览器验证混选、预览、取消、确认建表、空表检查、全量、增量、定时启停、改计划与删除，包含一次实际的一分钟后台调度。需有本机 Edge 或设置 BROWSER_PATH。集成测试还会从 MySQL 和 PostgreSQL 目标库回读建表结果，验证默认值、数据复制与唯一键冲突回滚。
 - `make compare-smoke` 使用独立临时服务验证数据和结构差异、取消和确认、保留目标独有行、明细与修复上限、任务跳转及移动端布局。集成测试覆盖 MySQL 8.4 和 PostgreSQL 16 同引擎与双向跨库修复。
