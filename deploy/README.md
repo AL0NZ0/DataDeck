@@ -6,6 +6,22 @@
 
 **验证范围**　已在本机 OrbStack 用空配置验证 Compose 构建、非 root 运行、健康检查、浏览器操作以及重建容器后保留备份和巡检历史。systemd 通过 `systemd-analyze verify`。Kubernetes 通过本地 Kustomize 渲染与 Kubernetes 1.31 严格 schema 检查。以下 Linux 安装、集群发布、远程访问和生产回滚命令未在目标环境执行。
 
+## 目标主机一键脚本
+
+`deploy/host.sh` 封装了 Linux 主机上的完整流程：补齐基础镜像、按需 fast-forward 拉取、构建带提交号的镜像、写入 `.env`、重启并等待健康检查。适用于没有 Go 和 Node 的主机，构建全部在容器内完成。
+
+```sh
+git clone git@github.com:AL0NZ0/DataDeck.git /opt/datadeck && cd /opt/datadeck
+./deploy/host.sh              # 拉取远端最新提交后构建重启
+./deploy/host.sh --no-pull    # 用当前工作区代码构建，便于 rsync 后验证
+```
+
+- 基础镜像默认从 `docker.m.daocloud.io/library` 拉取后打成本地同名标签，可用 `DATADECK_BASE_MIRROR` 覆盖。Docker Hub 不可达时这一点是必需的。
+- 镜像标签为 `datadeck:<短提交号>`，工作区有未提交改动时追加 `-dirty`，旧镜像保留可用于回滚。
+- `NPM_REGISTRY` 和 `GOPROXY` 默认指向国内镜像，可覆盖。
+- 脚本不创建 `.env` 以外的配置，端口仍由 `DATADECK_PORT` 控制，默认只发布到宿主机回环。
+- 没有 `docker compose` 插件的主机需要独立 `docker-compose`，脚本会两种都尝试。
+
 ## Docker Compose
 
 安装 Docker Engine 和支持 `--wait` 的 Compose 插件。本机已验证 Compose v5。检查 Docker context 指向预期本机后执行。示例用固定项目名保持卷名稳定，macOS OrbStack 可在每条 docker 命令上加 `--context orbstack`。
