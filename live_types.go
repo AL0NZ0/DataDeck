@@ -2,19 +2,29 @@ package main
 
 import "time"
 
+// Background modes skip session and lock details. Alerts also skip digests.
+type sampleMode uint8
+
+const (
+	sampleInteractive sampleMode = iota
+	sampleHistory
+	sampleSummary
+	sampleProbe
+)
+
 // Only the current sample includes diagnostics. Trend points retain numbers
 // alone. Counters stay on the server to avoid loss of precision in JS.
 type liveSnapshot struct {
-	metricsOnly bool
-	At          time.Time          `json:"at"`
-	Values      map[string]float64 `json:"values"`
-	Counters    map[string]uint64  `json:"-"`
-	Epoch       string             `json:"-"`
-	Uptime      uint64             `json:"-"`
-	Sessions    []liveSession      `json:"sessions"`
-	Locks       []liveLock         `json:"locks"`
-	Slow        []liveStatement    `json:"slow"`
-	Issues      map[string]string  `json:"issues"`
+	mode     sampleMode
+	At       time.Time          `json:"at"`
+	Values   map[string]float64 `json:"values"`
+	Counters map[string]uint64  `json:"-"`
+	Epoch    string             `json:"-"`
+	Uptime   uint64             `json:"-"`
+	Sessions []liveSession      `json:"sessions"`
+	Locks    []liveLock         `json:"locks"`
+	Slow     []liveStatement    `json:"slow"`
+	Issues   map[string]string  `json:"issues"`
 }
 
 type liveSession struct {
@@ -33,6 +43,7 @@ type liveLock struct {
 }
 
 type liveStatement struct {
+	key     string  // Database digest, never returned to the client.
 	SQL     string  `json:"sql"`
 	Calls   uint64  `json:"calls"`
 	AvgMs   float64 `json:"avgMs"`

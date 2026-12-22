@@ -24,7 +24,7 @@ func samplePostgres(ctx context.Context, src *source, r *liveSnapshot) {
 	defer tx.Commit()
 	var stats, counts, activities, hidden, lockAccess bool
 	var connections, capacity, active, waiting, slow, hit, read float64
-	var commit, rollback uint64
+	var commit, rollback, deadlocks uint64
 	var schema sql.NullString
 	err = tx.QueryRowContext(ctx, `/*datadeck:live*/ SELECT
 		pg_catalog.pg_has_role(current_user,'pg_read_all_stats','USAGE'),
@@ -34,7 +34,7 @@ func samplePostgres(ctx context.Context, src *source, r *liveSnapshot) {
 			pg_catalog.has_function_privilege('pg_catalog.pg_blocking_pids(integer)','EXECUTE'),
 		pg_catalog.current_setting('max_connections')::int,
 		a.connections, a.active, a.waiting, a.slow, a.hidden,
-		d.xact_commit, d.xact_rollback, d.blks_hit, d.blks_read,
+		d.xact_commit, d.xact_rollback, d.deadlocks, d.blks_hit, d.blks_read,
 		pg_catalog.pg_postmaster_start_time()::text || '/' || COALESCE(d.stats_reset::text,''),
 		(SELECT n.nspname FROM pg_catalog.pg_extension e
 		 JOIN pg_catalog.pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='pg_stat_statements')
@@ -50,7 +50,7 @@ func samplePostgres(ctx context.Context, src *source, r *liveSnapshot) {
 		WHERE backend_type='client backend' AND pid<>pg_catalog.pg_backend_pid()
 	) a WHERE d.datname=pg_catalog.current_database()`).Scan(
 		&stats, &counts, &activities, &lockAccess, &capacity, &connections, &active, &waiting, &slow, &hidden,
-		&commit, &rollback, &hit, &read, &r.Epoch, &schema)
+		&commit, &rollback, &deadlocks, &hit, &read, &r.Epoch, &schema)
 	if err != nil {
 		unavailable("无法读取 PostgreSQL 统计视图，请检查权限、版本或采集超时")
 		return
@@ -58,6 +58,7 @@ func samplePostgres(ctx context.Context, src *source, r *liveSnapshot) {
 	r.Values["maxConnections"] = capacity
 	if counts {
 		r.Counters["tps"] = commit + rollback
+		r.Values["deadlocks"] = float64(deadlocks)
 		if hit+read > 0 {
 			r.Values["cacheHit"] = 100 * hit / (hit + read)
 		}
@@ -77,19 +78,21 @@ func samplePostgres(ctx context.Context, src *source, r *liveSnapshot) {
 		r.Issues["sessions"], r.Issues["locks"] = issue, issue
 	} else {
 		r.Values["active"], r.Values["waiting"], r.Values["slowActive"] = active, waiting, slow
-		if r.metricsOnly {
+		if r.mode == sampleSummary {
 			return
 		}
-		pgLiveSessions(ctx, tx, r)
-		// pg_blocking_pids briefly acquires exclusive access to lock manager
-		// state. Query only known waiters and skip pg_locks when idle.
-		if !lockAccess {
-			r.Issues["locks"] = "读取锁链需要 pg_locks 和 pg_blocking_pids 权限。"
-		} else if waiting > 0 {
-			pgLiveLocks(ctx, tx, r, waiting)
+		if r.mode == sampleInteractive {
+			pgLiveSessions(ctx, tx, r)
+			// pg_blocking_pids briefly acquires exclusive access to lock manager
+			// state. Query only known waiters and skip pg_locks when idle.
+			if !lockAccess {
+				r.Issues["locks"] = "读取锁链需要 pg_locks 和 pg_blocking_pids 权限。"
+			} else if waiting > 0 {
+				pgLiveLocks(ctx, tx, r, waiting)
+			}
 		}
 	}
-	if r.metricsOnly {
+	if r.mode == sampleSummary {
 		return
 	}
 	if !schema.Valid {
@@ -192,7 +195,7 @@ func pgLiveStatements(ctx context.Context, tx *sql.Tx, r *liveSnapshot, schema s
 	// Calls in an evicting top list cannot be used as a monotonic QPS counter.
 	const unavailable = "无法读取 pg_stat_statements，请检查扩展预加载、版本、权限或超时"
 	rows, err := tx.QueryContext(ctx, `/*datadeck:live*/ SELECT pg_catalog.left(query,2048),
-		calls, mean_exec_time, max_exec_time, total_exec_time
+		calls, mean_exec_time, max_exec_time, total_exec_time, userid::text || '/' || COALESCE(queryid::text,'')
 	FROM `+identifier("postgres", schema)+`.pg_stat_statements
 	WHERE dbid=(SELECT oid FROM pg_catalog.pg_database WHERE datname=pg_catalog.current_database())
 		AND toplevel AND calls>0 AND query IS NOT NULL AND query NOT LIKE '/*datadeck:live*/%'
@@ -209,7 +212,7 @@ func pgLiveStatements(ctx context.Context, tx *sql.Tx, r *liveSnapshot, schema s
 			return
 		}
 		var s liveStatement
-		if rows.Scan(&s.SQL, &s.Calls, &s.AvgMs, &s.MaxMs, &s.TotalMs) != nil {
+		if rows.Scan(&s.SQL, &s.Calls, &s.AvgMs, &s.MaxMs, &s.TotalMs, &s.key) != nil {
 			r.Issues["slow"] = unavailable
 			return
 		}

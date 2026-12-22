@@ -48,6 +48,7 @@ func TestLiveMySQL(t *testing.T) {
 	}
 	exec("CREATE TABLE locks_fixture (id INT PRIMARY KEY, val INT) ENGINE=InnoDB")
 	exec("INSERT INTO locks_fixture VALUES (12345678,0)")
+	checkPerformanceAdapter(t, ctx, src, "SELECT val FROM locks_fixture WHERE id=1", true)
 	exec("SELECT SLEEP(0.06), 'private_literal'")
 	initial := src.sampleLive(ctx)
 	if len(initial.Issues) > 0 {
@@ -113,6 +114,7 @@ func TestLiveMySQL(t *testing.T) {
 	if len(r.Issues) > 0 {
 		t.Fatal(r.Issues)
 	}
+	checkOpenTransaction(t, ctx, src, holderID, "12345678")
 	if len(r.Locks) != 1 || r.Locks[0].Waiting != waiterID || r.Locks[0].Blocking != holderID || r.Locks[0].Seconds < 1 || r.Values["waiting"] < 1 {
 		t.Fatalf("wrong lock or wait time: %+v wait count %v", r.Locks, r.Values["waiting"])
 	}

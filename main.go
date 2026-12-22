@@ -72,6 +72,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	hub.performance, err = newPerformance(hub, *state+".performance.sqlite")
+	if err != nil {
+		log.Fatal(err)
+	}
 	if err = startProfiles(hub, *state); err != nil {
 		log.Fatal(err)
 	}
@@ -142,6 +146,9 @@ func handler(h *hub) http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /api/live/{source}", liveHandler(h))
+	if h.performance != nil {
+		h.performance.routes(mux)
+	}
 	if h.backups != nil {
 		h.backups.routes(mux)
 	}

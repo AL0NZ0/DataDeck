@@ -13,7 +13,7 @@ import (
 // aggregate timings by command name, not arguments or client addresses.
 func sampleRedis(ctx context.Context, src *source, r *liveSnapshot) {
 	sections := []string{"server", "clients", "stats", "memory"}
-	if !r.metricsOnly {
+	if r.mode == sampleInteractive || r.mode == sampleHistory {
 		sections = append(sections, "commandstats")
 	}
 	raw, err := src.cache.Info(ctx, sections...).Result()
@@ -28,7 +28,7 @@ func sampleRedis(ctx context.Context, src *source, r *liveSnapshot) {
 	} else {
 		r.Issues["metrics"] += " 慢日志条数不可用，请检查 SLOWLOG LEN 权限"
 	}
-	if r.metricsOnly {
+	if r.mode != sampleInteractive {
 		return
 	}
 	n, ok := r.Values["connections"]

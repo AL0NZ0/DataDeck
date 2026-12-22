@@ -13,11 +13,11 @@ import (
 
 func checkAlertSample(t *testing.T, src *source) {
 	t.Helper()
-	s := src.sampleMetrics(t.Context(), true, true)
+	s := src.collectLive(t.Context(), sampleProbe)
 	if _, ok := s.Values["latency"]; !ok || len(s.Values) != 1 {
 		t.Fatal("expected only latency")
 	}
-	s = src.sampleMetrics(t.Context(), true, false)
+	s = src.collectLive(t.Context(), sampleSummary)
 	alertValues(src.Info.Kind, liveSnapshot{}, &s)
 	if len(s.Sessions)+len(s.Locks)+len(s.Slow) != 0 {
 		t.Fatal("alert sample included diagnostics")

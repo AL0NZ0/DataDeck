@@ -22,8 +22,17 @@ func sampleMySQL(ctx context.Context, src *source, r *liveSnapshot) {
 	if !mysqlLiveStatus(ctx, db, r) {
 		r.Issues["metrics"] = "部分实例指标不可用，请检查全局状态变量和采集超时"
 	}
-	if r.metricsOnly {
+	if r.mode == sampleSummary {
 		return
+	}
+	if _, ok := r.Values["deadlocks"]; !ok {
+		var events uint64
+		err := db.QueryRowContext(ctx, "SELECT COUNT AS dd_live_deadlocks FROM information_schema.innodb_metrics WHERE NAME='lock_deadlocks' AND STATUS='enabled'").Scan(&events)
+		if err != nil {
+			r.Issues["deadlocks"] = "未取得 lock_deadlocks，请检查 PROCESS 权限和 InnoDB 统计开关"
+		} else {
+			r.Values["deadlocks"] = float64(events)
+		}
 	}
 	if !enabled {
 		for _, section := range []string{"sessions", "locks", "slow"} {
@@ -31,10 +40,10 @@ func sampleMySQL(ctx context.Context, src *source, r *liveSnapshot) {
 		}
 		return
 	}
-	if !mysqlLiveLocks(ctx, db, r) {
+	if r.mode == sampleInteractive && !mysqlLiveLocks(ctx, db, r) {
 		r.Issues["locks"] = "未能读取 InnoDB 锁等待，请检查 data_lock_waits、data_locks 和 threads 读权限"
 	}
-	if !mysqlLiveSessions(ctx, db, r) {
+	if r.mode == sampleInteractive && !mysqlLiveSessions(ctx, db, r) {
 		r.Issues["sessions"] = "未能读取会话，请检查 performance_schema.threads 读权限"
 	}
 	if !mysqlLiveDigests(ctx, db, r) {
@@ -47,7 +56,7 @@ func mysqlLiveStatus(ctx context.Context, db *sql.DB, r *liveSnapshot) bool {
 	// counts explicit COMMIT and ROLLBACK only, not autocommit transactions.
 	rows, err := db.QueryContext(ctx, `SHOW GLOBAL STATUS WHERE Variable_name IN (
 		'Questions','Com_commit','Com_rollback','Threads_connected','Threads_running',
-		'Slow_queries','Innodb_row_lock_current_waits','Uptime','Innodb_buffer_pool_read_requests','Innodb_buffer_pool_reads')`)
+		'Innodb_deadlocks','Slow_queries','Innodb_row_lock_current_waits','Uptime','Innodb_buffer_pool_read_requests','Innodb_buffer_pool_reads')`)
 	if err != nil {
 		return false
 	}
@@ -84,6 +93,10 @@ func mysqlLiveStatus(ctx context.Context, db *sql.DB, r *liveSnapshot) bool {
 	reads, ok := status["innodb_buffer_pool_reads"]
 	if requests := status["innodb_buffer_pool_read_requests"]; ok && requests > 0 && reads <= requests {
 		r.Values["cacheHit"] = 100 * float64(requests-reads) / float64(requests)
+	}
+	if n, ok := status["innodb_deadlocks"]; ok {
+		r.Values["deadlocks"] = float64(n)
+		delete(status, "innodb_deadlocks")
 	}
 	return len(status) == 10
 }
@@ -203,7 +216,7 @@ func mysqlLiveDigests(ctx context.Context, db *sql.DB, r *liveSnapshot) bool {
 	// Use normalized DIGEST_TEXT, never QUERY_SAMPLE_TEXT. Every monitor
 	// SELECT has a dd_live_ alias so it can be excluded from the ranking.
 	rows, err := db.QueryContext(ctx, `SELECT LEFT(DIGEST_TEXT,2048) AS dd_live_digest, COUNT_STAR, AVG_TIMER_WAIT/1e9,
-		MAX_TIMER_WAIT/1e9, SUM_TIMER_WAIT/1e9 FROM performance_schema.events_statements_summary_by_digest
+		MAX_TIMER_WAIT/1e9, SUM_TIMER_WAIT/1e9, DIGEST FROM performance_schema.events_statements_summary_by_digest
 		WHERE CAST(SCHEMA_NAME AS BINARY)=CAST(DATABASE() AS BINARY) AND DIGEST IS NOT NULL AND DIGEST_TEXT IS NOT NULL
 		AND COUNT_STAR>0 AND SUM_TIMER_WAIT>0 AND LOCATE('dd_live_',LOWER(DIGEST_TEXT))=0
 		AND DIGEST_TEXT NOT LIKE 'SHOW GLOBAL STATUS%'
@@ -214,7 +227,7 @@ func mysqlLiveDigests(ctx context.Context, db *sql.DB, r *liveSnapshot) bool {
 	defer rows.Close()
 	for rows.Next() {
 		var d liveStatement
-		if rows.Scan(&d.SQL, &d.Calls, &d.AvgMs, &d.MaxMs, &d.TotalMs) != nil {
+		if rows.Scan(&d.SQL, &d.Calls, &d.AvgMs, &d.MaxMs, &d.TotalMs, &d.key) != nil {
 			return false
 		}
 		r.Slow = append(r.Slow, d)

@@ -121,6 +121,7 @@ func TestAdapters(t *testing.T) {
 					t.Fatal("replay accepted")
 				}
 			}
+			checkPerformanceAdapter(t, ctx, s, read, kind == "postgres")
 			tables, err := s.schema(ctx)
 			if err != nil {
 				t.Fatal(err)

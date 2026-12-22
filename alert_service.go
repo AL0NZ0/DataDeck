@@ -158,17 +158,17 @@ func (s *alertService) schedule(now time.Time) {
 		if src == nil {
 			continue
 		}
-		probeOnly := true
+		mode := sampleProbe
 		for _, r := range s.book.Rules {
 			if runs[r.ID] != nil && r.Metric != "unavailable" && r.Metric != "latency" {
-				probeOnly = false
+				mode = sampleSummary
 				break
 			}
 		}
 		s.busy[id] = true
 		s.next[id] = now.Add(alertPeriod)
 		s.wg.Go(func() {
-			sample := src.sampleMetrics(s.ctx, true, probeOnly)
+			sample := src.collectLive(s.ctx, mode)
 			// A few milliseconds of goroutine jitter should not turn a
 			// 30-second hold into a 40-second hold.
 			sample.At = sample.At.Truncate(time.Second)

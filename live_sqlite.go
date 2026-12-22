@@ -64,7 +64,7 @@ func (s *liveWorkbench) sample(src *source, r *liveSnapshot) {
 	r.Values["failed"] = float64(s.failed)
 	r.Values["slowTotal"] = float64(s.slow)
 	r.Counters["qps"] = s.completed
-	if !r.metricsOnly {
+	if r.mode == sampleInteractive {
 		for id, req := range s.active {
 			r.Sessions = append(r.Sessions, liveSession{ID: strconv.FormatUint(id, 10), State: "执行中", Seconds: time.Since(req.at).Seconds(), SQL: req.command})
 		}
@@ -76,7 +76,7 @@ func (s *liveWorkbench) sample(src *source, r *liveSnapshot) {
 	}
 	var total float64
 	for _, v := range s.stats {
-		if !r.metricsOnly {
+		if r.mode == sampleInteractive || r.mode == sampleHistory {
 			r.Slow = append(r.Slow, v)
 		}
 		total += v.TotalMs

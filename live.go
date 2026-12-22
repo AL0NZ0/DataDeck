@@ -85,8 +85,18 @@ func (s *liveSampler) record(next liveSnapshot) *liveReport {
 }
 
 func measureRates(prev liveSnapshot, next *liveSnapshot) liveSnapshot {
+	return ratesWithin(prev, next, 75*time.Second)
+}
+
+func consecutive(prev, next liveSnapshot, window time.Duration) bool {
 	elapsed := next.At.Sub(prev.At)
-	if elapsed >= time.Second && elapsed <= 75*time.Second && next.Epoch == prev.Epoch && next.Uptime >= prev.Uptime {
+	return elapsed >= time.Second && elapsed <= window && next.Epoch == prev.Epoch && next.Uptime >= prev.Uptime
+}
+
+func ratesWithin(prev liveSnapshot, next *liveSnapshot, window time.Duration) liveSnapshot {
+	elapsed := next.At.Sub(prev.At)
+	continuous := consecutive(prev, *next, window)
+	if continuous {
 		for name, total := range next.Counters {
 			if before, ok := prev.Counters[name]; ok && total >= before {
 				next.Values[name] = float64(total-before) / elapsed.Seconds()
@@ -98,18 +108,25 @@ func measureRates(prev liveSnapshot, next *liveSnapshot) liveSnapshot {
 			delete(next.Values, name)
 		}
 	}
-	return liveSnapshot{At: next.At, Counters: next.Counters, Epoch: next.Epoch, Uptime: next.Uptime}
+	baseline := liveSnapshot{At: next.At, Counters: next.Counters, Epoch: next.Epoch, Uptime: next.Uptime}
+	if count, ok := next.Values["deadlocks"]; ok {
+		baseline.Values = map[string]float64{"deadlocks": count}
+		if before, valid := prev.Values["deadlocks"]; valid && continuous && count >= before {
+			next.Values["deadlockDelta"] = count - before
+		}
+	}
+	return baseline
 }
 
 func (src *source) sampleLive(parent context.Context) liveSnapshot {
-	return src.sampleMetrics(parent, false, false)
+	return src.collectLive(parent, sampleInteractive)
 }
 
-func (src *source) sampleMetrics(parent context.Context, metricsOnly, probeOnly bool) liveSnapshot {
+func (src *source) collectLive(parent context.Context, mode sampleMode) liveSnapshot {
 	ctx, cancel := context.WithTimeout(parent, 6*time.Second)
 	defer cancel()
 	r := newLiveSnapshot()
-	r.metricsOnly = metricsOnly
+	r.mode = mode
 	started := time.Now()
 	probe, stop := context.WithTimeout(ctx, 2*time.Second)
 	var err error
@@ -129,7 +146,7 @@ func (src *source) sampleMetrics(parent context.Context, metricsOnly, probeOnly 
 		return r
 	}
 	r.Values["latency"] = float64(time.Since(started)) / float64(time.Millisecond)
-	if probeOnly {
+	if mode == sampleProbe {
 		return r
 	}
 	switch src.Info.Kind {

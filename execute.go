@@ -74,21 +74,29 @@ var firstWord = regexp.MustCompile(`^[a-zA-Z]+\b`)
 var forbiddenSQL = regexp.MustCompile(`(?i)/\*(!|M!)|\b(OUTFILE|DUMPFILE|LOAD_FILE|LOAD_EXTENSION|SLEEP|BENCHMARK|PG_SLEEP|PG_TERMINATE_BACKEND|PG_CANCEL_BACKEND|PG_READ_FILE|PG_READ_BINARY_FILE|PG_LS_DIR|PG_RELOAD_CONF|PG_ADVISORY_LOCK|GET_LOCK|RELEASE_LOCK|LO_IMPORT|LO_EXPORT|DBLINK|DBLINK_EXEC)\b`)
 var mutatingSQL = regexp.MustCompile(`(?i)\b(INSERT|UPDATE|DELETE|REPLACE|MERGE|CREATE|DROP|ALTER|TRUNCATE|CALL|GRANT|REVOKE|COPY|INTO)\b`)
 
-// This gate narrows the console's command set. The database role remains the permission boundary.
-func classifySQL(stmt string) (bool, error) {
-	stmt = strings.TrimSpace(stmt)
-	if forbiddenSQL.MatchString(stmt) {
-		return false, errors.New("命令包含被限制的文件、会话或管理操作")
-	}
+func trimSQLComments(stmt string) (string, error) {
 	for {
 		m := leadingComment.FindString(stmt)
 		if m == "" {
 			break
 		}
 		if strings.HasPrefix(m, "--") && len(m) > 2 && m[2] > ' ' {
-			return false, errors.New("请在 -- 注释后加空格")
+			return "", errors.New("请在 -- 注释后加空格")
 		}
 		stmt = strings.TrimSpace(stmt[len(m):])
+	}
+	return stmt, nil
+}
+
+// This gate narrows the console's command set. The database role remains the permission boundary.
+func classifySQL(stmt string) (bool, error) {
+	stmt = strings.TrimSpace(stmt)
+	if forbiddenSQL.MatchString(stmt) {
+		return false, errors.New("命令包含被限制的文件、会话或管理操作")
+	}
+	var err error
+	if stmt, err = trimSQLComments(stmt); err != nil {
+		return false, err
 	}
 	stmt = strings.TrimSpace(strings.TrimSuffix(stmt, ";"))
 	if strings.Contains(stmt, ";") || strings.ContainsRune(stmt, 0) {

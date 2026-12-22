@@ -73,13 +73,14 @@ func (s *source) close() {
 }
 
 type hub struct {
-	profiles   *profileRegistry
-	mu         sync.RWMutex
-	sources    []*source
-	jobs       *syncService
-	backups    *backupService
-	inspection *inspectionService
-	alerts     *alertService
+	performance *performanceService
+	profiles    *profileRegistry
+	mu          sync.RWMutex
+	sources     []*source
+	jobs        *syncService
+	backups     *backupService
+	inspection  *inspectionService
+	alerts      *alertService
 }
 
 func newHub() (*hub, error) {
@@ -122,6 +123,9 @@ func (h *hub) get(id string) *source {
 func (h *hub) close() {
 	if h.profiles != nil {
 		h.profiles.stop()
+	}
+	if h.performance != nil {
+		h.performance.stop()
 	}
 	if h.alerts != nil {
 		h.alerts.stop()

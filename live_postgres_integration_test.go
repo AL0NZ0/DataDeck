@@ -117,6 +117,7 @@ func TestLivePostgres(t *testing.T) {
 					sessions[longPID].State != "active" || sessions[longPID].Seconds < 5 {
 					t.Fatal("incorrect session state or duration")
 				}
+				checkOpenTransaction(t, ctx, src, aPID, "hidden-")
 				raw, err := json.Marshal(r)
 				if err != nil {
 					t.Fatal(err)
