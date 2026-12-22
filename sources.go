@@ -48,16 +48,17 @@ type config struct {
 }
 
 type source struct {
-	Info      info
-	live      liveSampler
-	workbench liveWorkbench
-	db        *sql.DB
-	writer    *sql.DB // Separate write handle for the isolated sync demo.
-	endpoint  string
-	identity  string
-	cache     *redis.Client
-	confirmMu sync.Mutex
-	pending   map[string]challenge
+	memberMetrics liveSampler
+	Info          info
+	live          liveSampler
+	workbench     liveWorkbench
+	db            *sql.DB
+	writer        *sql.DB // Separate write handle for the isolated sync demo.
+	endpoint      string
+	identity      string
+	cache         *redis.Client
+	confirmMu     sync.Mutex
+	pending       map[string]challenge
 }
 
 func (s *source) close() {
@@ -73,6 +74,7 @@ func (s *source) close() {
 }
 
 type hub struct {
+	team        *teamService
 	automation  *automationService
 	changes     *changeService
 	performance *performanceService
@@ -123,6 +125,9 @@ func (h *hub) get(id string) *source {
 	return nil
 }
 func (h *hub) close() {
+	if h.team != nil {
+		defer h.team.db.Close()
+	}
 	if h.automation != nil {
 		h.automation.stop()
 	}
@@ -213,6 +218,9 @@ func endpointKey(c config) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(c.Kind+"\x00"+strings.ToLower(addr)+"\x00"+c.Database)))
 }
 
+func connectionIdentity(c config) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(endpointKey(c)+"\x00"+c.User+"\x00"+strconv.FormatBool(c.TLS))))
+}
 func openSource(ctx context.Context, c config) (*source, error) {
 	if err := c.normalize(); err != nil {
 		return nil, err
@@ -220,7 +228,7 @@ func openSource(ctx context.Context, c config) (*source, error) {
 	addr := net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
 	s := &source{Info: info{ID: rand.Text(), Name: c.Name, Kind: c.Kind, Database: c.Database, Writable: c.Writable, TLS: c.TLS}}
 	s.endpoint = endpointKey(c)
-	s.identity = fmt.Sprintf("%x", sha256.Sum256([]byte(s.endpoint+"\x00"+c.User+"\x00"+strconv.FormatBool(c.TLS))))
+	s.identity = connectionIdentity(c)
 	switch c.Kind {
 	case "mysql":
 		cfg := mysql.NewConfig()

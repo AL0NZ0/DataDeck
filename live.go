@@ -178,6 +178,19 @@ func liveHandler(h *hub) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("source")
 		src := h.get(id)
+		if u := teamIdentity(r); u.scoped() {
+			if !u.allows(src) {
+				fail(w, 403, teamDenied)
+				return
+			}
+			report, err := src.memberMetrics.load(r.Context(), func(ctx context.Context) liveSnapshot { return src.collectLive(ctx, sampleSummary) })
+			if err != nil || h.get(id) != src {
+				fail(w, 409, errors.New("监控连接不可用"))
+				return
+			}
+			respond(w, 200, map[string]any{"at": report.At, "values": report.Values, "issues": report.Issues})
+			return
+		}
 		if src == nil {
 			fail(w, 404, errors.New("找不到监控连接，请重新选择"))
 			return

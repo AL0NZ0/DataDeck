@@ -35,6 +35,9 @@ func exportHandler(h *hub) http.HandlerFunc {
 			return
 		}
 		s := h.get(req.Source)
+		if s != nil {
+			teamTarget(r, grantKey(s)[:12])
+		}
 		if s == nil || s.db == nil {
 			fail(w, 400, errors.New("请选择已连接的 SQL 数据源"))
 			return

@@ -143,8 +143,8 @@ func (s *changeService) save(r changeRecord) error {
 }
 func (s *changeService) expire() error {
 	for _, r := range s.records {
-		if (r.Status == "pending" || r.Status == "approved" || r.Status == "scheduled") && (!time.Now().Before(r.Expires) || s.h.get(r.Source) == nil) {
-			r.mark("expired", "系统", "授权已超时或连接已断开")
+		if (r.Status == "pending" || r.Status == "approved" || r.Status == "scheduled") && (!time.Now().Before(r.Expires) || s.h.get(r.Source) == nil || !s.h.team.validSigners(r.Events)) {
+			r.mark("expired", "系统", "授权已过期、连接已断开或参与账号权限已变化")
 			if err := s.save(r); err != nil {
 				return err
 			}
@@ -462,6 +462,9 @@ func (s *changeService) routes(mux *http.ServeMux) {
 		if !decode(w, req, &in) {
 			return
 		}
+		if u := teamIdentity(req); u.Name != "" {
+			in.Actor = u.Name
+		}
 		in.Actor = strings.TrimSpace(in.Actor)
 		in.Note = strings.TrimSpace(in.Note)
 		if (in.Actor == "" && in.Action != "rollbackPreview") || utf8.RuneCountInString(in.Actor) > 40 || utf8.RuneCountInString(in.Note) > 240 || strings.ContainsAny(in.Actor+in.Note, "\x00\r\n") {
@@ -471,6 +474,9 @@ func (s *changeService) routes(mux *http.ServeMux) {
 		ctx, cancel := context.WithTimeout(req.Context(), 60*time.Second)
 		defer cancel()
 		id := req.PathValue("id")
+		if dingMessageID.MatchString(id) && slices.Contains([]string{"approve", "reject", "cancel", "rollbackPreview", "execute", "schedule", "rollback"}, in.Action) {
+			teamTarget(req, in.Action+" · "+id)
+		}
 		var out any
 		var err error
 		switch {

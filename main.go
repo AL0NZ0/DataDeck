@@ -47,7 +47,7 @@ func main() {
 	host := "127.0.0.1"
 	if *bridge {
 		host = "0.0.0.0"
-		log.Print("容器网络监听已开启。服务没有登录鉴权，端口只可发布到宿主机回环地址。")
+		log.Print("容器网络监听已开启。端口只可发布到宿主机回环地址。")
 	}
 	addr := net.JoinHostPort(host, strconv.Itoa(*port))
 	srv := &http.Server{Addr: addr, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 75 * time.Second, IdleTimeout: 60 * time.Second}
@@ -57,6 +57,18 @@ func main() {
 	}
 	if *state == "" {
 		*state = fmt.Sprintf(".datadeck/sync-%d.json", *port)
+	}
+	mode := os.Getenv("DATADECK_TEAM_REQUIRED")
+	if mode == "" {
+		mode = "false"
+	}
+	required, err := strconv.ParseBool(mode)
+	if err != nil {
+		log.Fatal("DATADECK_TEAM_REQUIRED 应为 true 或 false")
+	}
+	hub.team, err = newTeam(*state+".team.sqlite", os.Getenv("DATADECK_ADMIN_PASSWORD"), required)
+	if err != nil {
+		log.Fatal(err)
 	}
 	if _, err = newSyncService(hub, *state); err != nil {
 		log.Fatal(err)
@@ -150,6 +162,7 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 
 func handler(h *hub) http.Handler {
 	mux := http.NewServeMux()
+	h.team.routes(h, mux)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -183,7 +196,17 @@ func handler(h *hub) http.Handler {
 		remove = h.jobs.disconnect
 	}
 	mux.HandleFunc("GET /api/sources", func(w http.ResponseWriter, r *http.Request) {
-		respond(w, 200, h.list())
+		list := h.list()
+		if u := teamIdentity(r); u.scoped() {
+			filtered := []info{}
+			for _, i := range list {
+				if u.allows(h.get(i.ID)) {
+					filtered = append(filtered, i)
+				}
+			}
+			list = filtered
+		}
+		respond(w, 200, list)
 	})
 	connect := func(w http.ResponseWriter, r *http.Request) {
 		var cfg config
@@ -217,6 +240,13 @@ func handler(h *hub) http.Handler {
 	})
 	mux.HandleFunc("GET /api/sources/{id}/schema", func(w http.ResponseWriter, r *http.Request) {
 		s := h.get(r.PathValue("id"))
+		if u := teamIdentity(r); u.scoped() && !u.allows(s) {
+			fail(w, 403, teamDenied)
+			return
+		}
+		if s != nil {
+			teamTarget(r, grantKey(s)[:12])
+		}
 		if s == nil {
 			fail(w, 404, errors.New("连接已断开，请重新连接"))
 			return
@@ -237,6 +267,13 @@ func handler(h *hub) http.Handler {
 			return
 		}
 		s := h.get(q.Source)
+		if !teamIdentity(r).canQuery(s, q) {
+			fail(w, 403, teamDenied)
+			return
+		}
+		if s != nil {
+			teamTarget(r, grantKey(s)[:12])
+		}
 		if s == nil {
 			fail(w, 404, errors.New("找不到数据源，请重新连接"))
 			return
@@ -287,6 +324,6 @@ func handler(h *hub) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Cache-Control", "no-store")
-		mux.ServeHTTP(w, r)
+		h.team.serve(mux, w, r)
 	})
 }
