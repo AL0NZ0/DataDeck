@@ -1,0 +1,491 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sync"
+	"time"
+)
+
+type backupRequest struct {
+	Source string      `json:"source"`
+	Scope  string      `json:"scope"`
+	Tables []selection `json:"tables"`
+	Remote bool        `json:"remote"`
+}
+type backupSchedule struct {
+	backupRequest
+	At   string `json:"at"`
+	Keep int    `json:"keep"`
+}
+type backupPlan struct {
+	backupSchedule
+	ID         string     `json:"id"`
+	SourceName string     `json:"sourceName"`
+	Identity   string     `json:"identity,omitempty"`
+	Last       *time.Time `json:"last,omitempty"`
+	Error      string     `json:"error,omitempty"`
+	Enabled    bool       `json:"enabled"`
+	Connected  bool       `json:"connected"`
+	Next       *time.Time `json:"next,omitempty"`
+}
+type backupOperation struct {
+	Kind       string `json:"kind"`
+	SourceName string `json:"sourceName"`
+	Table      string `json:"table,omitempty"`
+	Rows       int64  `json:"rows"`
+	sourceID   string
+	planID     string
+}
+type backupOutcome struct {
+	Kind    string    `json:"kind"`
+	At      time.Time `json:"at"`
+	Message string    `json:"message,omitempty"`
+	Error   string    `json:"error,omitempty"`
+}
+type backupCatalog struct {
+	Backups       []backupEntry  `json:"backups"`
+	Plans         []backupPlan   `json:"plans"`
+	ProtectWrites bool           `json:"protectWrites"`
+	Last          *backupOutcome `json:"last,omitempty"`
+}
+type backupService struct {
+	mu         sync.Mutex
+	h          *hub
+	dir        string
+	store      backupStore
+	storeIssue string
+	backupCatalog
+	active  *backupOperation
+	tickets map[string]restoreTicket
+	ctx     context.Context
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
+}
+
+var archiveID = regexp.MustCompile(`^[A-Z2-7]{26,64}$`)
+var errBackupBusy = errors.New("备份或恢复正在执行，请稍后重试")
+var errBackupState = errors.New("备份清单未能落盘，请检查存储目录")
+
+func newBackupService(h *hub, dir string) (*backupService, error) {
+	b := &backupService{h: h, dir: dir, tickets: make(map[string]restoreTicket)}
+	b.store, b.storeIssue = newBackupStore()
+	b.Backups = []backupEntry{}
+	b.Plans = []backupPlan{}
+	raw, err := os.ReadFile(filepath.Join(dir, "catalog.json"))
+	if err == nil {
+		if json.Unmarshal(raw, &b.backupCatalog) != nil {
+			return nil, errors.New("备份清单损坏，未覆盖原文件")
+		}
+		for i, e := range b.Backups {
+			if !archiveID.MatchString(e.ID) || len(e.SHA256) != 64 || e.Bytes < 1 {
+				return nil, errors.New("备份清单含无效文件记录")
+			}
+			_, err := os.Stat(b.path(e.ID))
+			if os.IsNotExist(err) && e.Remote {
+				b.Backups[i].Local = false
+			}
+		}
+		for i := range b.Plans {
+			p := &b.Plans[i]
+			_, err := (schedule{Type: "daily", At: p.At}).next(time.Now())
+			if err != nil || !archiveID.MatchString(p.ID) || p.Keep < 1 || p.Keep > 100 {
+				return nil, errors.New("备份计划或保留策略损坏，未覆盖原文件")
+			}
+			p.Enabled = false
+			p.Next = nil
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, errBackupState
+	}
+	b.ctx, b.cancel = context.WithCancel(context.Background())
+	h.backups = b
+	b.wg.Add(1)
+	go func() {
+		defer b.wg.Done()
+		t := time.NewTicker(5 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-b.ctx.Done():
+				return
+			case now := <-t.C:
+				b.tick(now)
+			}
+		}
+	}()
+	return b, nil
+}
+func (b *backupService) stop() {
+	b.mu.Lock()
+	b.cancel()
+	b.mu.Unlock()
+	b.wg.Wait()
+}
+func (b *backupService) save() error {
+	if savePrivateJSON(filepath.Join(b.dir, "catalog.json"), b.backupCatalog) != nil {
+		return errBackupState
+	}
+	return nil
+}
+func (b *backupService) progress(table string, n int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.active != nil {
+		b.active.Table = table
+		b.active.Rows = n
+	}
+}
+func (b *backupService) entry(id string) (int, backupEntry) {
+	for i, e := range b.Backups {
+		if e.ID == id {
+			return i, e
+		}
+	}
+	return -1, backupEntry{}
+}
+func (b *backupService) sourceFor(plan backupPlan) *source {
+	for _, v := range b.h.list() {
+		if v.Name != plan.SourceName {
+			continue
+		}
+		if s := b.h.get(v.ID); isSQL(s) && s.identity == plan.Identity {
+			return s
+		}
+	}
+	return nil
+}
+
+// Keep the disconnect and schedule pause atomic with respect to tick and
+// beginBackup. A new connection, even to the same database, needs opt-in.
+func (b *backupService) disconnect(id string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.active != nil && b.active.sourceID == id {
+		return errBackupBusy
+	}
+	if err := b.h.remove(id); err != nil {
+		return err
+	}
+	for i := range b.Plans {
+		p := &b.Plans[i]
+		if p.Source == id && p.Enabled {
+			p.Enabled = false
+			p.Next = nil
+			p.Error = "连接已断开，需重新启用计划"
+		}
+	}
+	// Every plan starts paused on process restart.
+	return nil
+}
+func (b *backupService) snapshot() any {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	catalog := b.backupCatalog
+	catalog.Backups = slices.Clone(b.Backups)
+	catalog.Plans = slices.Clone(b.Plans)
+	for i, p := range b.Plans {
+		catalog.Plans[i].Identity = ""
+		if s := b.sourceFor(p); s != nil {
+			catalog.Plans[i].Source = s.Info.ID
+			catalog.Plans[i].Connected = true
+		}
+	}
+	var active *backupOperation
+	if b.active != nil {
+		a := *b.active
+		active = &a
+	}
+	return struct {
+		backupCatalog
+		Active     *backupOperation `json:"active,omitempty"`
+		Store      map[string]any   `json:"store"`
+		ServerTime time.Time        `json:"serverTime"`
+	}{catalog, active, map[string]any{"configured": b.store != nil, "error": b.storeIssue}, time.Now()}
+}
+
+func (b *backupService) reserve(op backupOperation) error {
+	if b.active != nil || b.ctx.Err() != nil {
+		return errBackupBusy
+	}
+	b.active = &op
+	b.wg.Add(1)
+	return nil
+}
+
+func (b *backupService) finish(msg string, err error) {
+	defer b.wg.Done()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := time.Now()
+	last := &backupOutcome{Kind: b.active.Kind, At: now, Message: msg}
+	if err != nil {
+		last.Error = err.Error()
+	}
+	for i := range b.Plans {
+		p := &b.Plans[i]
+		if p.ID != b.active.planID {
+			continue
+		}
+		p.Last = &now
+		p.Error = last.Error
+		if p.Enabled {
+			next, _ := (schedule{Type: "daily", At: p.At}).next(now)
+			p.Next = &next
+		}
+	}
+	b.Last = last
+	b.active = nil
+	if b.save() != nil {
+		last.Error = errBackupState.Error()
+	}
+}
+
+func (b *backupService) launchLocked(op backupOperation, fn func(context.Context) (string, error)) error {
+	if err := b.reserve(op); err != nil {
+		return err
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(b.ctx, 2*time.Hour)
+		defer cancel()
+		msg, err := fn(ctx)
+		b.finish(msg, err)
+	}()
+	return nil
+}
+
+func (b *backupService) capture(ctx context.Context, src *source, req backupRequest, trigger, planID string) (backupEntry, error) {
+	entry, err := b.archive(ctx, src, req, trigger, planID)
+	if err != nil {
+		return backupEntry{}, err
+	}
+	b.mu.Lock()
+	b.Backups = append([]backupEntry{entry}, b.Backups...)
+	err = b.save()
+	if err != nil {
+		b.Backups = b.Backups[1:]
+	}
+	b.mu.Unlock()
+	if err != nil {
+		_ = os.Remove(b.path(entry.ID))
+		return backupEntry{}, err
+	}
+	if req.Remote {
+		if err = b.transfer(ctx, entry, "upload"); err != nil {
+			return entry, err
+		}
+	}
+	return entry, nil
+}
+
+func (b *backupService) runBackup(ctx context.Context, src *source, req backupRequest, planID string, keep int) (string, error) {
+	trigger := "manual"
+	if planID != "" {
+		if keep < 1 || keep > 100 {
+			return "", errors.New("保留份数需为 1 至 100")
+		}
+		trigger = "scheduled"
+	}
+	entry, err := b.capture(ctx, src, req, trigger, planID)
+	if err != nil {
+		return "", err
+	}
+	if planID != "" {
+		b.mu.Lock()
+		var prune []string
+		for _, e := range b.Backups {
+			if e.PlanID == planID && e.Local {
+				if keep > 0 {
+					keep--
+				} else {
+					prune = append(prune, e.ID)
+				}
+			}
+		}
+		for _, id := range prune {
+			if err = b.eraseLocal(id); err != nil {
+				break
+			}
+		}
+		b.mu.Unlock()
+	}
+	return fmt.Sprintf("备份完成，共 %d 张表、%d 行", len(entry.Tables), entry.Rows), err
+}
+
+// The catalog change is durable before removing a local file. Remote objects
+// are never removed by retention or the local delete action.
+func (b *backupService) eraseLocal(id string) error {
+	i, e := b.entry(id)
+	if i < 0 || !e.Local {
+		return errors.New("未找到本地备份")
+	}
+	old := slices.Clone(b.Backups)
+	if e.Remote {
+		b.Backups[i].Local = false
+	} else {
+		b.Backups = slices.Delete(b.Backups, i, i+1)
+	}
+	if err := b.save(); err != nil {
+		b.Backups = old
+		return err
+	}
+	if err := os.Remove(b.path(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		b.Backups = old
+		_ = b.save()
+		return errors.New("本地文件清理失败，请检查权限")
+	}
+	return nil
+}
+
+func (b *backupService) transfer(ctx context.Context, e backupEntry, kind string) error {
+	if b.store == nil {
+		return errors.New("对象存储未配置")
+	}
+	var err error
+	if kind == "upload" {
+		f, check := verifyBackup(ctx, b.path(e.ID), e)
+		if check != nil {
+			return check
+		}
+		f.Close()
+		if putErr := b.store.Put(ctx, e.ID, b.path(e.ID)); putErr != nil {
+			err = fmt.Errorf("%w，已保留本地备份", putErr)
+		}
+	} else {
+		temp, er := os.CreateTemp(b.dir, ".fetch-*")
+		if er != nil {
+			return errBackupDisk
+		}
+		temp.Close()
+		defer os.Remove(temp.Name())
+		if getErr := b.store.Get(ctx, e.ID, temp.Name()); getErr != nil {
+			err = getErr
+		} else {
+			f, check := verifyBackup(ctx, temp.Name(), e)
+			if check != nil {
+				err = check
+			} else {
+				f.Close()
+				if os.Chmod(temp.Name(), 0600) != nil || os.Rename(temp.Name(), b.path(e.ID)) != nil {
+					err = errBackupDisk
+				}
+			}
+		}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	i, _ := b.entry(e.ID)
+	if i < 0 {
+		return errArchive
+	}
+	if err != nil {
+		b.Backups[i].RemoteError = err.Error()
+	} else {
+		b.Backups[i].Local = true
+		b.Backups[i].Remote = true
+		b.Backups[i].RemoteError = ""
+	}
+	if b.save() != nil {
+		return errBackupState
+	}
+	return err
+}
+
+func (b *backupService) tick(now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.active != nil || b.ctx.Err() != nil {
+		return
+	}
+	for i := range b.Plans {
+		p := &b.Plans[i]
+		if !p.Enabled || p.Next == nil || p.Next.After(now) {
+			continue
+		}
+		src := b.sourceFor(*p)
+		if src == nil || src.Info.ID != p.Source || p.Remote && b.store == nil {
+			p.Enabled = false
+			p.Next = nil
+			p.Error = "连接或对象存储不可用，计划已暂停"
+			_ = b.save()
+			continue
+		}
+		plan := *p
+		_ = b.launchLocked(backupOperation{Kind: "backup", SourceName: p.SourceName, sourceID: src.Info.ID, planID: p.ID}, func(ctx context.Context) (string, error) {
+			return b.runBackup(ctx, src, plan.backupRequest, plan.ID, plan.Keep)
+		})
+		return
+	}
+}
+
+func (b *backupService) addPlan(ctx context.Context, req backupSchedule) error {
+	src := b.h.get(req.Source)
+	if req.Remote && b.store == nil {
+		return errors.New("对象存储未配置")
+	}
+	if req.Keep < 1 || req.Keep > 100 {
+		return errors.New("保留份数需为 1 至 100")
+	}
+	next, err := (schedule{Type: "daily", At: req.At}).next(time.Now())
+	if err != nil {
+		return err
+	}
+	if _, err = chooseTables(ctx, src, req.Scope, req.Tables); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.h.get(req.Source) != src {
+		return errors.New("源连接已变化")
+	}
+	p := backupPlan{backupSchedule: req, ID: rand.Text(), SourceName: src.Info.Name, Identity: src.identity, Enabled: true, Next: &next}
+	b.Plans = append(b.Plans, p)
+	if err = b.save(); err != nil {
+		b.Plans = b.Plans[:len(b.Plans)-1]
+	}
+	return err
+}
+func (b *backupService) planAction(id, action string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	old := slices.Clone(b.Plans)
+	i := slices.IndexFunc(b.Plans, func(p backupPlan) bool { return p.ID == id })
+	if i < 0 {
+		return errors.New("计划不存在")
+	}
+	p := &b.Plans[i]
+	switch action {
+	case "delete":
+		if b.active != nil && b.active.planID == id {
+			return errBackupBusy
+		}
+		b.Plans = slices.Delete(b.Plans, i, i+1)
+	case "enable":
+		src := b.sourceFor(*p)
+		if src == nil || p.Remote && b.store == nil {
+			return errors.New("请恢复连接和对象存储配置")
+		}
+		next, err := (schedule{Type: "daily", At: p.At}).next(time.Now())
+		if err != nil {
+			return err
+		}
+		p.Source, p.Enabled, p.Next, p.Error = src.Info.ID, true, &next, ""
+	case "pause":
+		p.Enabled = false
+		p.Next = nil
+	default:
+		return errors.New("无效操作")
+	}
+	if err := b.save(); err != nil {
+		b.Plans = old
+		return err
+	}
+	return nil
+}

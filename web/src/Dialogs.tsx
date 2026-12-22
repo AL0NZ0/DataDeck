@@ -1,0 +1,558 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  Check,
+  CircleAlert,
+  CircleCheck,
+  Eye,
+  EyeOff,
+  LoaderCircle,
+  LockKeyhole,
+  Plus,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react'
+import { api, Config, defaults, duration, engines, Prefs, RecordItem, Source } from './model'
+import { DbIcon, Modal, SearchBox, Toggle } from './ui'
+
+type Close = { close: () => void }
+const ports = { mysql: 3306, postgres: 5432, redis: 6379 }
+const initial: Config = {
+  kind: 'mysql',
+  name: '',
+  host: '',
+  port: 3306,
+  user: '',
+  database: '',
+  password: '',
+  writable: false,
+  tls: true,
+}
+export function Connection({ close, connected }: Close & { connected: (src: Source) => void }) {
+  const [cfg, setCfg] = useState(initial)
+  const [show, setShow] = useState(false)
+  const [feedback, setFeedback] = useState({ ok: false, message: '' })
+  const [busy, setBusy] = useState('')
+  const request = useRef<AbortController>()
+  useEffect(() => () => request.current?.abort(), [])
+  function update(p: Partial<Config>) {
+    setCfg({ ...cfg, ...p })
+    setFeedback({ ok: false, message: '' })
+  }
+  async function submit(test: boolean) {
+    setBusy(test ? 'test' : 'save')
+    request.current = new AbortController()
+    try {
+      const src = await api<Source>(test ? 'test' : 'sources', cfg, request.current.signal)
+      if (test) setFeedback({ ok: true, message: '连接测试成功' })
+      else connected(src)
+    } catch (e) {
+      setFeedback({ ok: false, message: (e as Error).message })
+    } finally {
+      setBusy('')
+    }
+  }
+  const redis = cfg.kind === 'redis'
+  return (
+    <Modal title="新建连接" close={close} wide>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          submit((e.nativeEvent as SubmitEvent).submitter?.id === 'test')
+        }}
+        autoComplete="off"
+      >
+        <fieldset disabled={!!busy} className="modal-body form-body">
+          <div className="engine-options">
+            {(Object.keys(ports) as Config['kind'][]).map((kind) => (
+              <button
+                key={kind}
+                type="button"
+                className={cfg.kind === kind ? 'selected' : ''}
+                onClick={() =>
+                  update({ ...initial, kind, port: ports[kind], database: kind === 'redis' ? '0' : '' })
+                }
+              >
+                <DbIcon kind={kind} size={20} />
+                {engines[kind]}
+                {kind === cfg.kind && <Check size={15} />}
+              </button>
+            ))}
+          </div>
+          <label>
+            连接名称
+            <input
+              autoFocus
+              required
+              maxLength={48}
+              placeholder="如 开发环境"
+              value={cfg.name}
+              onChange={(e) => update({ name: e.target.value })}
+            />
+          </label>
+          <div className="form-row address">
+            <label>
+              主机地址
+              <input
+                required
+                placeholder="主机名或 IP"
+                autoCapitalize="none"
+                value={cfg.host}
+                onChange={(e) => update({ host: e.target.value.trim() })}
+              />
+            </label>
+            <label>
+              端口
+              <input
+                type="number"
+                min="1"
+                max="65535"
+                required
+                value={cfg.port || ''}
+                onChange={(e) => update({ port: +e.target.value })}
+              />
+            </label>
+          </div>
+          <div className="form-row">
+            <label>
+              用户名
+              <input
+                required={!redis}
+                placeholder={redis ? '可选，默认 default' : '数据库用户'}
+                value={cfg.user}
+                onChange={(e) => update({ user: e.target.value })}
+              />
+            </label>
+            <label>
+              密码
+              <div className="password">
+                <input
+                  autoComplete="new-password"
+                  type={show ? 'text' : 'password'}
+                  value={cfg.password}
+                  placeholder="数据库密码"
+                  onChange={(e) => update({ password: e.target.value })}
+                />
+                <button
+                  type="button"
+                  className="icon"
+                  title={show ? '隐藏密码' : '显示密码'}
+                  onClick={() => setShow(!show)}
+                >
+                  {show ? <EyeOff /> : <Eye />}
+                </button>
+              </div>
+            </label>
+          </div>
+          <label>
+            {redis ? 'DB 编号' : '数据库名'}
+            <input
+              required
+              type={redis ? 'number' : 'text'}
+              min={0}
+              placeholder="要连接的数据库"
+              value={cfg.database}
+              onChange={(e) => update({ database: e.target.value })}
+            />
+          </label>
+          <div className="switches">
+            <div>
+              <LockKeyhole size={15} />
+              TLS 验证
+              <Toggle label="TLS 验证" on={cfg.tls} set={(tls) => update({ tls })} />
+            </div>
+            <div>
+              <ShieldCheck size={16} />
+              只读模式
+              <Toggle label="只读模式" on={!cfg.writable} set={(on) => update({ writable: !on })} />
+            </div>
+          </div>
+          {cfg.writable && (
+            <div className="warning">已允许写入。每条写命令都需再次确认，执行后不会自动回滚。</div>
+          )}
+          {!cfg.tls && <div className="warning">未启用 TLS，请仅在可信网络中连接。</div>}
+          <p className="hint">连接信息仅保留在本地服务内存中。生产库请使用只读账号。</p>
+          {feedback.message && (
+            <div className={feedback.ok ? 'query-success' : 'query-error'}>
+              {feedback.ok ? <CircleCheck /> : <CircleAlert />}
+              {feedback.message}
+            </div>
+          )}
+        </fieldset>
+        <div className="modal-footer">
+          <button className="outline" type="submit" id="test" disabled={!!busy}>
+            {busy === 'test' && <LoaderCircle size={15} className="spin" />}测试连接
+          </button>
+          <div className="grow" />
+          <button className="outline" type="button" onClick={close}>
+            取消
+          </button>
+          <button className="primary" type="submit" disabled={!!busy}>
+            {busy === 'save' && <LoaderCircle size={15} className="spin" />}连接并打开
+          </button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+export function Settings({ prefs, save, close }: Close & { prefs: Prefs; save: (p: Prefs) => void }) {
+  const [p, set] = useState(prefs)
+  return (
+    <Modal title="工作台设置" close={close}>
+      <div className="modal-body">
+        {(
+          [
+            ['font', '编辑器字号', [13, 14, 15, 16, 17, 18, 20], ' px'],
+            ['limit', '单次返回上限', [100, 500, 1000, 2000, 5000], ' 行'],
+            ['timeout', '执行超时', [5, 10, 15, 30, 60], ' 秒'],
+            ['pageSize', '每页显示', [10, 20, 50, 100], ' 行'],
+          ] as const
+        ).map(([key, label, options, suffix]) => (
+          <label key={key} className="setting">
+            {label}
+            <select value={p[key]} onChange={(e) => set({ ...p, [key]: +e.target.value })}>
+              {options.map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                  {suffix}
+                </option>
+              ))}
+            </select>
+          </label>
+        ))}
+        <div className="setting">
+          编辑器自动换行
+          <Toggle label="编辑器自动换行" on={p.wrap} set={(wrap) => set({ ...p, wrap })} />
+        </div>
+        <p className="hint">返回数据另有 8 MiB 预算。设置仅保存在当前浏览器中。</p>
+      </div>
+      <div className="modal-footer">
+        <button className="plain" onClick={() => set(defaults)}>
+          恢复默认
+        </button>
+        <div className="grow" />
+        <button className="outline" onClick={close}>
+          取消
+        </button>
+        <button className="primary" onClick={() => save(p)}>
+          保存设置
+        </button>
+      </div>
+    </Modal>
+  )
+}
+export function Keys({ close }: Close) {
+  return (
+    <Modal title="快捷键" close={close}>
+      <div className="modal-body">
+        {[
+          ['运行选中内容或全部命令', '⌘ / Ctrl + Enter'],
+          ['格式化 SQL', '⌘ / Ctrl + Shift + F'],
+          ['收藏当前命令', '⌘ / Ctrl + S'],
+          ['代码补全', 'Ctrl + Space'],
+          ['搜索资源', '/'],
+          ['查看单元格详情', '双击 / Enter'],
+          ['复制选中单元格', '⌘ / Ctrl + C'],
+        ].map(([a, b]) => (
+          <div className="setting" key={a}>
+            {a}
+            <kbd>{b}</kbd>
+          </div>
+        ))}
+      </div>
+    </Modal>
+  )
+}
+interface LibraryProps {
+  history: boolean
+  items: RecordItem[]
+  open: (item: RecordItem) => void
+  remove: (id: string) => void
+  clear: () => void
+}
+export function Library({ history, items, open, remove, clear }: LibraryProps) {
+  const [q, set] = useState('')
+  const [confirm, setConfirm] = useState(false)
+  const filtered = items.filter((i) =>
+    (i.title + i.text + i.sourceName).toLowerCase().includes(q.toLowerCase()),
+  )
+  return (
+    <div className="page-inner">
+      <div className="page-title">
+        <div>
+          <h1>{history ? '执行历史' : '收藏夹'}</h1>
+          <p>
+            {history
+              ? '当前页面最近 100 次执行记录，刷新后清空。'
+              : '命令保存在当前浏览器中，打开时不会自动执行。'}
+          </p>
+        </div>
+        <SearchBox label="搜索名称、数据源或命令" value={q} change={set} />
+        {history && (
+          <button className="outline" disabled={!items.length} onClick={() => setConfirm(true)}>
+            <Trash2 size={15} />
+            清空记录
+          </button>
+        )}
+      </div>
+      <div className="list">
+        {filtered.map((i) => (
+          <div className="record" key={i.id}>
+            <div className="record-head">
+              <DbIcon kind={i.kind} />
+              <strong>{i.title}</strong>
+              <span>{i.sourceName}</span>
+              {history && (
+                <span className={i.success ? 'success' : 'error'}>
+                  {i.success ? '执行成功' : '执行失败'} {i.elapsed !== undefined ? duration(i.elapsed) : ''}
+                </span>
+              )}
+              <div className="grow" />
+              <small>{i.time}</small>
+              <button className="plain" onClick={() => open(i)}>
+                在工作台打开
+              </button>
+              <button className="icon" title="移除" onClick={() => remove(i.id)}>
+                <Trash2 />
+              </button>
+            </div>
+            <pre>{i.text}</pre>
+          </div>
+        ))}
+        {!filtered.length && (
+          <div className="nothing">
+            {q ? '未找到匹配的记录' : history ? '暂无执行历史' : '暂无收藏，在工作台点击星标即可添加'}
+          </div>
+        )}
+      </div>
+      {confirm && (
+        <Confirm
+          title="清空执行历史"
+          text="将清空当前页面的全部执行记录，无法恢复。"
+          close={() => setConfirm(false)}
+          proceed={() => {
+            clear()
+            setConfirm(false)
+          }}
+        />
+      )}
+    </div>
+  )
+}
+export function Sources({
+  sources,
+  connect,
+  open,
+  monitor,
+  remove,
+}: {
+  sources: Source[]
+  connect: () => void
+  open: (s: Source) => void
+  monitor: (s: Source) => void
+  remove: (s: Source) => void
+}) {
+  const [item, setItem] = useState<Source>()
+  return (
+    <div className="page-inner">
+      <div className="page-title">
+        <div>
+          <h1>数据源</h1>
+          <p>本地服务停止后，外部连接及凭据会自动清除。</p>
+        </div>
+        <button className="primary" onClick={connect}>
+          <Plus size={17} />
+          新建连接
+        </button>
+      </div>
+      <div className="list">
+        {sources.map((s) => (
+          <div className="record source-record" key={s.id}>
+            <div className="db-box">
+              <DbIcon kind={s.kind} size={23} />
+            </div>
+            <div>
+              <strong>{s.name}</strong>
+              <p>
+                {engines[s.kind]} · {s.kind === 'redis' ? 'DB ' : ''}
+                {s.database} ·{' '}
+                {s.syncOnly ? '同步专用示例' : s.demo ? '本地示例' : s.tls ? 'TLS' : '未启用 TLS'}
+              </p>
+            </div>
+            <span className={'status ' + (s.writable ? 'orange' : 'green')}>
+              {s.writable ? '可写' : '只读'}
+            </span>
+            <div className="grow" />
+            {!s.demo && (
+              <button className="plain danger" onClick={() => setItem(s)}>
+                断开
+              </button>
+            )}
+            <button className="outline" onClick={() => monitor(s)}>
+              实时监控
+            </button>
+            <button className="outline" onClick={() => open(s)}>
+              打开工作台
+            </button>
+          </div>
+        ))}
+      </div>
+      {item && (
+        <Confirm
+          title="断开连接"
+          text={'确认断开 ' + item.name + '？关联的定时同步将暂停，相关标签及未保存的编辑内容将被关闭。'}
+          close={() => setItem(undefined)}
+          proceed={() => {
+            remove(item)
+            setItem(undefined)
+          }}
+        />
+      )}
+    </div>
+  )
+}
+export function Confirm({
+  title,
+  text,
+  close,
+  proceed,
+}: Close & { title: string; text: string; proceed: () => void }) {
+  return (
+    <Modal title={title} close={close}>
+      <div className="modal-body">{text}</div>
+      <div className="modal-footer">
+        <button className="outline" onClick={close}>
+          取消
+        </button>
+        <button className="primary danger-bg" onClick={proceed}>
+          确认
+        </button>
+      </div>
+    </Modal>
+  )
+}
+export function NameDialog({
+  name,
+  close,
+  save,
+  favorite,
+}: Close & { name: string; save: (name: string) => void; favorite: boolean }) {
+  const [value, set] = useState(name)
+  return (
+    <Modal title={favorite ? '添加到收藏夹' : '重命名标签'} close={close}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (value.trim()) save(value.trim())
+        }}
+      >
+        <div className="modal-body form-body">
+          <label>
+            名称
+            <input
+              autoFocus
+              required
+              maxLength={64}
+              value={value}
+              onFocus={(e) => e.target.select()}
+              onChange={(e) => set(e.target.value)}
+            />
+          </label>
+          {favorite && <p className="hint">命令将明文保存在此浏览器中，请勿收藏含凭据的内容。</p>}
+        </div>
+        <div className="modal-footer">
+          <button className="outline" type="button" onClick={close}>
+            取消
+          </button>
+          <button className="primary" disabled={!value.trim()}>
+            保存
+          </button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+export function WriteConfirm({
+  src,
+  stmt,
+  close,
+  proceed,
+}: Close & { src: Source; stmt: string; proceed: () => void }) {
+  const [name, set] = useState('')
+  return (
+    <Modal title="确认执行写操作" close={close} wide>
+      <div className="modal-body form-body">
+        <div className="warning">
+          即将修改 {src.name} / {src.database}。命令会直接提交，无法自动回滚。请先核对备份和回滚方案。
+        </div>
+        <pre>{stmt}</pre>
+        <label>
+          请在 60 秒内输入连接名 {src.name} 以确认
+          <input autoFocus value={name} onChange={(e) => set(e.target.value)} />
+        </label>
+      </div>
+      <div className="modal-footer">
+        <button className="outline" onClick={close}>
+          取消
+        </button>
+        <button className="primary danger-bg" disabled={name !== src.name} onClick={proceed}>
+          确认执行
+        </button>
+      </div>
+    </Modal>
+  )
+}
+
+export function TableExport({
+  src,
+  table,
+  close,
+  done,
+}: Close & { src: Source; table: import('./model').Table; done: (n: number) => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const request = useRef<AbortController>()
+  useEffect(() => () => request.current?.abort(), [])
+  async function download() {
+    request.current = new AbortController()
+    setBusy(true)
+    setError('')
+    try {
+      const res = await fetch('/api/export', {
+        method: 'POST',
+        signal: request.current.signal,
+        headers: { 'Content-Type': 'application/json', 'X-DataDeck': '1' },
+        body: JSON.stringify({ source: src.id, namespace: table.namespace, table: table.name }),
+      })
+      if (!res.ok) throw new Error((await res.json()).error)
+      const csv = await res.blob()
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(csv)
+      link.download = [src.name, table.namespace, table.name, Date.now()].filter(Boolean).join('_') + '.csv'
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+      done(Number(res.headers.get('X-Export-Rows')))
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Modal title="导出整表" close={close}>
+      <div className="modal-body form-body">
+        <strong>{[src.name, table.namespace, table.name].filter(Boolean).join(' / ')}</strong>
+        <p>读取所有列并下载 UTF-8 CSV。超过 10 万行、32 MiB 或 60 秒将中止导出，不生成部分文件。</p>
+        <p className="hint">导出内容不脱敏，请确认有权保存该表的数据。</p>
+        {error && <div className="query-error">{error}</div>}
+      </div>
+      <div className="modal-footer">
+        <button className="outline" onClick={close}>
+          取消
+        </button>
+        <button className="primary" onClick={download} disabled={busy}>
+          {busy && <LoaderCircle size={16} className="spin" />}导出 CSV
+        </button>
+      </div>
+    </Modal>
+  )
+}

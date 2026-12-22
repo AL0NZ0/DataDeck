@@ -1,0 +1,219 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  Columns3,
+  Download,
+  Eye,
+  Folder,
+  FolderOpen,
+  Plus,
+  RefreshCw,
+  Table2,
+  Terminal,
+} from 'lucide-react'
+import { engines, quickRedis, Schema, Source, Tab, Table, tableLabel } from './model'
+import { DbIcon, SearchBox } from './ui'
+
+interface Props {
+  sources: Source[]
+  schemas: Record<string, Schema>
+  tab: Tab
+  visible: boolean
+  onRefresh: (id: string) => void
+  onPreview: (s: Source, t: Table) => void
+  onInsert: (v: string) => void
+  onExport: (s: Source, t: Table) => void
+  onCreate: () => void
+  onRedis: (src: Source, cmd: string) => void
+}
+export function Explorer({
+  sources,
+  schemas,
+  tab,
+  onRefresh,
+  onPreview,
+  onInsert,
+  onCreate,
+  onRedis,
+  onExport,
+  visible,
+}: Props) {
+  const [search, setSearch] = useState('')
+  const [open, setOpen] = useState<Record<string, boolean>>({ shop_demo: true, 'shop_demo:tables': true })
+  const input = useRef<HTMLInputElement>(null)
+  const term = search.trim().toLowerCase()
+  const matches = (s: string) => s.toLowerCase().includes(term)
+  useEffect(() => {
+    setOpen((old) => ({ ...old, [tab.source]: true, [tab.source + ':tables']: true }))
+    onRefresh(tab.source)
+  }, [tab.source])
+  useEffect(() => {
+    if (term) sources.forEach((s) => onRefresh(s.id))
+  }, [!!term, sources])
+  useEffect(() => {
+    const focus = (e: KeyboardEvent) => {
+      if (
+        visible &&
+        e.key === '/' &&
+        !document.querySelector('dialog[open]') &&
+        !(e.target as HTMLElement).closest('input,textarea,select,[contenteditable]')
+      ) {
+        e.preventDefault()
+        input.current?.focus()
+      }
+    }
+    document.addEventListener('keydown', focus)
+    return () => document.removeEventListener('keydown', focus)
+  }, [visible])
+  const toggle = (key: string) => setOpen((old) => ({ ...old, [key]: !old[key] }))
+  const Arrow = ({ active }: { active: boolean }) =>
+    active ? <ChevronDown className="tree-arrow" /> : <ChevronRight className="tree-arrow" />
+  const groups = sources.map((s) => {
+    const state = schemas[s.id]
+    const all = matches(s.name)
+    const tables = (state?.tables || []).filter(
+      (t) => all || matches(tableLabel(t)) || t.fields.some((f) => matches(f.name)),
+    )
+    const commands = s.kind === 'redis' ? quickRedis.filter((c) => all || matches(c)) : []
+    if (term && !all && !tables.length && !commands.length) return null
+    const expanded = !!term || open[s.id]
+    return (
+      <div className="db-group" key={s.id}>
+        <button
+          className="tree-row db-row"
+          aria-expanded={!!expanded}
+          onClick={() => {
+            toggle(s.id)
+            onRefresh(s.id)
+          }}
+        >
+          <Arrow active={expanded} />
+          <span className="source-symbol">
+            <DbIcon kind={s.kind} size={18} />
+            <i className={state?.error ? 'dot error' : 'dot'} />
+          </span>
+          <b className="ellipsis">{s.name}</b>
+          <span className="kind">{engines[s.kind]}</span>
+        </button>
+        {expanded && (
+          <div className="branch">
+            {s.kind === 'redis' ? (
+              commands.map((cmd) => (
+                <button className="tree-row command" key={cmd} onClick={() => onRedis(s, cmd)}>
+                  <Terminal size={15} />
+                  {cmd}
+                </button>
+              ))
+            ) : state?.error ? (
+              <div className="schema-state error">{state.error}</div>
+            ) : state?.loading || !state?.tables ? (
+              <div className="schema-state">正在读取结构…</div>
+            ) : !tables.length ? (
+              <div className="schema-state">未找到表或视图</div>
+            ) : (
+              [false, true].map((view) => {
+                const items = tables.filter((t) => t.view === view)
+                const key = s.id + (view ? ':views' : ':tables'),
+                  show = !!term || open[key]
+                if (term && !items.length) return null
+                const Icon = show ? FolderOpen : Folder
+                return (
+                  <div key={key}>
+                    <button className="tree-row folder" onClick={() => toggle(key)} aria-expanded={!!show}>
+                      <Arrow active={show} />
+                      <Icon size={17} />
+                      {view ? '视图' : '表'}
+                      <span className="count">{items.length}</span>
+                    </button>
+                    {show &&
+                      items.map((t) => {
+                        const name = tableLabel(t),
+                          full = key + ':' + name,
+                          selected = tab.source === s.id && tab.table === name
+                        const fields = open[full] || (!!term && !all && !matches(name))
+                        const Icon = view ? Eye : Table2
+                        return (
+                          <div className="table-wrap" key={full}>
+                            <div className={'tree-row table-row' + (selected ? ' selected' : '')}>
+                              <button
+                                className="reveal"
+                                title={(fields ? '收起' : '展开') + name + ' 字段'}
+                                aria-expanded={!!fields}
+                                onClick={() => toggle(full)}
+                              >
+                                <Arrow active={fields} />
+                              </button>
+                              <button
+                                className="table-name"
+                                title={'预览 ' + name + ' 前 100 行'}
+                                onClick={() => onPreview(s, t)}
+                              >
+                                <Icon size={16} />
+                                <span className="ellipsis">{name}</span>
+                              </button>
+                              <button
+                                className="table-export"
+                                title={'导出整表 ' + name}
+                                onClick={() => onExport(s, t)}
+                              >
+                                <Download size={14} />
+                              </button>
+                            </div>
+                            {fields &&
+                              t.fields.map((f) => (
+                                <button
+                                  className="tree-row field"
+                                  key={f.name}
+                                  title={'插入字段 ' + f.name}
+                                  onClick={() => onInsert(f.name)}
+                                >
+                                  <Columns3 size={13} />
+                                  <span className="ellipsis">{f.name}</span>
+                                  <small className="ellipsis">{f.type}</small>
+                                </button>
+                              ))}
+                          </div>
+                        )
+                      })}
+                  </div>
+                )
+              })
+            )}
+          </div>
+        )}
+      </div>
+    )
+  })
+  return (
+    <aside className={visible ? 'explorer' : 'explorer hidden'}>
+      <div className="explorer-top">
+        <h2>资源管理器</h2>
+        <button className="icon" title="刷新数据库结构" onClick={() => onRefresh('*')}>
+          <RefreshCw className={Object.values(schemas).some((v) => v.loading) ? 'spin' : ''} />
+        </button>
+        <button
+          className="icon"
+          title="全部折叠"
+          onClick={() => {
+            setSearch('')
+            setOpen({})
+          }}
+        >
+          <ChevronsDownUp />
+        </button>
+      </div>
+      <SearchBox label="搜索库、表或字段" value={search} change={setSearch} inputRef={input} />
+      <div className="tree">
+        {groups.some(Boolean) ? groups : <div className="nothing">没有匹配的资源</div>}
+      </div>
+      <div className="add-source">
+        <button className="outline" onClick={onCreate}>
+          <Plus size={17} />
+          新建连接
+        </button>
+      </div>
+    </aside>
+  )
+}

@@ -1,0 +1,32 @@
+{
+  "mysql": {
+    "当前连接": "SHOW FULL PROCESSLIST;",
+    "连接数与活跃线程": "SHOW GLOBAL STATUS WHERE Variable_name IN ('Threads_connected', 'Threads_running', 'Max_used_connections');",
+    "表容量排行": "SELECT table_name, table_rows,\n       ROUND((data_length + index_length) / 1048576, 2) AS size_mb\nFROM information_schema.tables\nWHERE table_schema = DATABASE()\nORDER BY size_mb DESC\nLIMIT 50;",
+    "数据库版本": "SELECT VERSION() AS version, DATABASE() AS db_name, CURRENT_USER() AS account;"
+  },
+  "postgres": {
+    "活跃会话": "SELECT pid, usename, state, wait_event_type, wait_event,\n       now() - query_start AS elapsed, left(query, 240) AS statement\nFROM pg_stat_activity\nWHERE datname = current_database() AND state <> 'idle'\nORDER BY query_start\nLIMIT 100;",
+    "锁等待": "SELECT pid, usename, wait_event, pg_blocking_pids(pid) AS blockers\nFROM pg_stat_activity\nWHERE datname = current_database() AND wait_event_type = 'Lock';",
+    "表容量排行": "SELECT schemaname, relname, n_live_tup, n_dead_tup,\n       pg_size_pretty(pg_total_relation_size(relid)) AS size\nFROM pg_stat_user_tables\nORDER BY pg_total_relation_size(relid) DESC\nLIMIT 50;",
+    "数据库版本": "SELECT version(), current_database(), current_user;"
+  },
+  "redis": {
+    "内存使用": "INFO memory",
+    "客户端连接": "INFO clients",
+    "复制状态": "INFO replication",
+    "命令统计": "INFO commandstats",
+    "键空间概览": "INFO keyspace",
+    "按游标浏览键": "SCAN 0 COUNT 50"
+  },
+  "shop_demo": {
+    "按天统计销售额": "SELECT day, total, revenue\nFROM daily_sales\nORDER BY day DESC;",
+    "按状态统计订单": "SELECT status, COUNT(*) AS orders, SUM(amount) AS total_amount\nFROM orders\nGROUP BY status\nORDER BY orders DESC;",
+    "检查订单索引": "EXPLAIN QUERY PLAN\nSELECT * FROM orders WHERE order_no = 'ORD0001';"
+  },
+  "ops_demo": {
+    "服务错误率": "SELECT service, requests, errors,\n       ROUND(100.0 * errors / requests, 2) AS error_percent, avg_ms\nFROM service_summary\nORDER BY error_percent DESC;",
+    "慢请求排行": "SELECT service, status_code, latency_ms, created_at\nFROM request_logs\nWHERE latency_ms > 1000\nORDER BY latency_ms DESC, created_at DESC\nLIMIT 100;",
+    "最近告警": "SELECT service, severity, message, created_at\nFROM alerts\nORDER BY created_at DESC\nLIMIT 50;"
+  }
+}

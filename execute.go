@@ -1,0 +1,260 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"math"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+type query struct {
+	Source  string `json:"source"`
+	Text    string `json:"text"`
+	Limit   int    `json:"limit"`
+	Timeout int    `json:"timeout"`
+	Token   string `json:"token,omitempty"`
+	Confirm string `json:"confirm,omitempty"`
+}
+
+type result struct {
+	Columns   []field `json:"columns"`
+	Rows      [][]any `json:"rows"`
+	Elapsed   float64 `json:"elapsed"`
+	Truncated bool    `json:"truncated"`
+	Affected  *int64  `json:"affected,omitempty"`
+	Token     string  `json:"token,omitempty"`
+	bytes     int
+}
+
+type challenge struct {
+	text    string
+	expires time.Time
+}
+
+func (s *source) authorize(q query) (string, error) {
+	if !s.Info.Writable || s.Info.Demo {
+		return "", errors.New("当前连接为只读，禁止执行写操作")
+	}
+	s.confirmMu.Lock()
+	defer s.confirmMu.Unlock()
+	if s.pending == nil {
+		s.pending = make(map[string]challenge)
+	}
+	now := time.Now()
+	for key, c := range s.pending {
+		if !c.expires.After(now) {
+			delete(s.pending, key)
+		}
+	}
+	if q.Token == "" {
+		if len(s.pending) >= 20 {
+			return "", errors.New("待确认操作过多，请稍后重试")
+		}
+		key := rand.Text()
+		s.pending[key] = challenge{q.Text, now.Add(time.Minute)}
+		return key, nil
+	}
+	c, ok := s.pending[q.Token]
+	delete(s.pending, q.Token)
+	if !ok || q.Confirm != s.Info.Name || c.text != q.Text {
+		return "", errors.New("确认信息不匹配或已过期，请重新执行")
+	}
+	return "", nil
+}
+
+var leadingComment = regexp.MustCompile(`(?s)^(/\*.*?\*/|--[^\n]*(\n|$))`)
+var firstWord = regexp.MustCompile(`^[a-zA-Z]+\b`)
+var forbiddenSQL = regexp.MustCompile(`(?i)/\*(!|M!)|\b(OUTFILE|DUMPFILE|LOAD_FILE|LOAD_EXTENSION|SLEEP|BENCHMARK|PG_SLEEP|PG_TERMINATE_BACKEND|PG_CANCEL_BACKEND|PG_READ_FILE|PG_READ_BINARY_FILE|PG_LS_DIR|PG_RELOAD_CONF|PG_ADVISORY_LOCK|GET_LOCK|RELEASE_LOCK|LO_IMPORT|LO_EXPORT|DBLINK|DBLINK_EXEC)\b`)
+var mutatingSQL = regexp.MustCompile(`(?i)\b(INSERT|UPDATE|DELETE|REPLACE|MERGE|CREATE|DROP|ALTER|TRUNCATE|CALL|GRANT|REVOKE|COPY|INTO)\b`)
+
+// This gate narrows the console's command set. The database role remains the permission boundary.
+func classifySQL(stmt string) (bool, error) {
+	stmt = strings.TrimSpace(stmt)
+	if forbiddenSQL.MatchString(stmt) {
+		return false, errors.New("命令包含被限制的文件、会话或管理操作")
+	}
+	for {
+		m := leadingComment.FindString(stmt)
+		if m == "" {
+			break
+		}
+		if strings.HasPrefix(m, "--") && len(m) > 2 && m[2] > ' ' {
+			return false, errors.New("请在 -- 注释后加空格")
+		}
+		stmt = strings.TrimSpace(stmt[len(m):])
+	}
+	stmt = strings.TrimSpace(strings.TrimSuffix(stmt, ";"))
+	if strings.Contains(stmt, ";") || strings.ContainsRune(stmt, 0) {
+		return false, errors.New("每次只支持一条 SQL，请选中单条语句运行，正文中不能包含分号")
+	}
+	switch strings.ToUpper(firstWord.FindString(stmt)) {
+	case "SELECT", "WITH", "EXPLAIN", "VALUES", "TABLE":
+		if mutatingSQL.MatchString(stmt) {
+			return false, errors.New("查询中包含写入或锁定关键字，请使用独立的写语句")
+		}
+		return false, nil
+	case "SHOW", "DESCRIBE", "DESC":
+		return false, nil
+	case "INSERT", "UPDATE", "DELETE", "REPLACE", "CREATE", "ALTER", "DROP", "TRUNCATE", "MERGE":
+		return true, nil
+	default:
+		return false, errors.New("不支持该语句，请执行单条查询或受支持的 DML / DDL")
+	}
+}
+
+func (s *source) run(ctx context.Context, q query) (result, error) {
+	return s.runGuarded(ctx, q, nil)
+}
+func (s *source) runGuarded(ctx context.Context, q query, b *backupService) (result, error) {
+	out := result{Columns: []field{}, Rows: [][]any{}}
+	if strings.TrimSpace(q.Text) == "" {
+		return out, errors.New("命令不能为空")
+	}
+	var write bool
+	var args []any
+	var err error
+	if s.cache != nil {
+		args, write, err = parseRedis(q.Text)
+	} else {
+		write, err = classifySQL(q.Text)
+	}
+	if err != nil {
+		return out, err
+	}
+	if write {
+		out.Token, err = s.authorize(q)
+		if err != nil || out.Token != "" {
+			return out, err
+		}
+	}
+	if s.cache != nil {
+		err = s.redisQuery(ctx, args, q.Limit, &out)
+		return out, err
+	}
+	if write {
+		if protectSQL.MatchString(q.Text) {
+			if err := b.protect(ctx, s, nil); err != nil {
+				return out, err
+			}
+		}
+		r, err := s.db.ExecContext(ctx, q.Text)
+		if err != nil {
+			return out, err
+		}
+		n, err := r.RowsAffected()
+		if err == nil {
+			out.Affected = &n
+		}
+		return out, nil
+	}
+	err = s.withRows(ctx, q.Text, func(rows *sql.Rows) error {
+		return out.collect(rows, q.Limit)
+	})
+	return out, err
+}
+
+func (s *source) withRows(ctx context.Context, stmt string, consume func(*sql.Rows) error) error {
+	var reader interface {
+		QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	} = s.db
+	if !s.Info.Demo {
+		tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		reader = tx
+	}
+	rows, err := reader.QueryContext(ctx, stmt)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	return consume(rows)
+}
+
+func (out *result) collect(rows *sql.Rows, limit int) error {
+	types, err := rows.ColumnTypes()
+	if err != nil {
+		return err
+	}
+	if len(types) > 512 {
+		return errors.New("结果列超过 512，请指定所需字段")
+	}
+	for _, col := range types {
+		out.Columns = append(out.Columns, field{Name: col.Name(), Type: col.DatabaseTypeName()})
+	}
+	for rows.Next() {
+		if len(out.Rows) >= limit {
+			out.Truncated = true
+			break
+		}
+		vals := make([]any, len(types))
+		ptrs := make([]any, len(types))
+		for i := range ptrs {
+			ptrs[i] = &vals[i]
+		}
+		if err = rows.Scan(ptrs...); err != nil {
+			return err
+		}
+		if !out.add(vals, limit) {
+			break
+		}
+	}
+	if len(out.Rows) == 0 && out.Truncated {
+		return errors.New("单行超过 8 MiB，请缩小查询范围")
+	}
+	return rows.Err()
+}
+
+func (out *result) add(row []any, limit int) bool {
+	if len(out.Rows) >= limit {
+		out.Truncated = true
+		return false
+	}
+	for i, v := range row {
+		switch value := v.(type) {
+		case []byte:
+			row[i] = string(value)
+		case time.Time:
+			if value.Location() == time.UTC && value.Nanosecond() == 0 {
+				row[i] = value.Format(time.DateTime)
+			} else {
+				row[i] = value.Format(time.RFC3339Nano)
+			}
+		case int64:
+			if value > 1<<53-1 || value < -(1<<53-1) {
+				row[i] = fmt.Sprint(value)
+			}
+		case uint64:
+			if value > 1<<53-1 {
+				row[i] = fmt.Sprint(value)
+			}
+		case float64:
+			if math.IsNaN(value) || math.IsInf(value, 0) {
+				row[i] = fmt.Sprint(value)
+			}
+		}
+		if str, ok := row[i].(string); ok {
+			if !utf8.ValidString(str) {
+				str = "base64:" + base64.StdEncoding.EncodeToString([]byte(str))
+				row[i] = str
+			}
+			out.bytes += len(str)
+		}
+		out.bytes += 16
+		if out.bytes > 8<<20 {
+			out.Truncated = true
+			return false
+		}
+	}
+	out.Rows = append(out.Rows, row)
+	return true
+}

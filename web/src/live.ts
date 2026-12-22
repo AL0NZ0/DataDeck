@@ -1,0 +1,130 @@
+import type { Kind } from './model'
+
+export interface Point {
+  at: string
+  values: Partial<Record<string, number>>
+}
+export interface Session {
+  id: string
+  state: string
+  wait: string
+  seconds: number
+  sql: string
+}
+export interface Lock {
+  waiting: string
+  blocking: string
+  seconds: number
+  resource: string
+}
+export interface Statement {
+  sql: string
+  calls: number
+  avgMs: number
+  maxMs: number
+  totalMs: number
+}
+export interface Snapshot extends Point {
+  history: Point[]
+  sessions: Session[]
+  locks: Lock[]
+  slow: Statement[]
+  issues: Record<string, string>
+}
+export const metricNames: Record<string, string> = {
+  qps: 'QPS',
+  tps: 'TPS',
+  latency: '探测延迟',
+  cacheHit: '缓存命中率',
+  active: '活跃会话',
+  connections: '连接数',
+  slowActive: '当前慢查询',
+  waiting: '锁等待',
+  slowTotal: '累计慢查询',
+  blocked: '阻塞客户端',
+  memory: '已用内存',
+  completed: '工作台请求',
+  failed: '失败请求',
+  avgMs: '平均耗时',
+}
+export const metrics: Record<Kind, string[]> = {
+  mysql: ['latency', 'connections', 'active', 'waiting', 'qps', 'tps', 'slowTotal', 'cacheHit'],
+  postgres: ['latency', 'connections', 'active', 'waiting', 'tps', 'slowActive', 'cacheHit'],
+  redis: ['latency', 'connections', 'blocked', 'memory', 'qps', 'slowTotal', 'cacheHit'],
+  sqlite: ['latency', 'connections', 'active', 'completed', 'failed', 'qps', 'avgMs', 'slowTotal'],
+}
+export function nameFor(key: string, kind: Kind) {
+  if (kind === 'redis' && key === 'slowTotal') return '慢日志条数'
+  if (kind === 'redis' && key === 'qps') return '命令速率'
+  if (kind === 'sqlite' && key === 'active') return '执行中'
+  if (kind === 'sqlite' && key === 'slowTotal') return '慢请求数'
+  if (kind === 'sqlite' && key === 'qps') return '请求速率'
+  if (kind === 'mysql' && key === 'tps') return '显式事务 TPS'
+  if (kind === 'mysql' && key === 'active') return '运行线程'
+  return metricNames[key]
+}
+export function metricUnit(key: string) {
+  if (key === 'latency' || key === 'avgMs') return 'ms'
+  if (key === 'qps' || key === 'tps') return '/s'
+  if (key === 'memory') return 'MiB'
+  if (key === 'cacheHit') return '%'
+  return ''
+}
+export function number(n?: number) {
+  if (n == null || !Number.isFinite(n) || n < 0) return '—'
+  if (n > 0 && n < 0.001) return '<0.001'
+  return n.toLocaleString('zh-CN', { maximumFractionDigits: n < 1 ? 3 : 2 })
+}
+export function valueFor(key: string, n?: number) {
+  return number(key === 'memory' && n !== undefined ? n / 1048576 : n)
+}
+export function clock(at: string) {
+  return new Date(at).toLocaleTimeString('zh-CN', { hour12: false })
+}
+
+export interface Chain {
+  ids: string[]
+  cycle: boolean
+  edge: Lock
+}
+
+// Walk from each leaf to every visible upstream holder. Cap the number of
+// paths as joins can otherwise expand exponentially. Include rootless cycles.
+export function chainsFor(locks: Lock[]) {
+  const parents = new Map<string, Lock[]>()
+  const holders = new Set<string>()
+  for (const edge of locks) {
+    const same = parents.get(edge.waiting) || []
+    if (!same.some((l) => l.blocking === edge.blocking)) same.push(edge)
+    parents.set(edge.waiting, same)
+    holders.add(edge.blocking)
+  }
+  const chains: Chain[] = []
+  const seen = new Set<string>()
+  let capped = false
+  const visit = (id: string, path: string[], leaf: Lock) => {
+    if (chains.length >= 100) {
+      capped = true
+      return
+    }
+    const cycle = path.includes(id)
+    seen.add(id)
+    const ids = [id, ...path]
+    const above = parents.get(id)
+    if (cycle || !above?.length) {
+      chains.push({ ids, cycle, edge: leaf })
+      return
+    }
+    for (const next of above) {
+      visit(next.blocking, ids, leaf)
+      if (capped) break
+    }
+  }
+  function start(id: string, edges: Lock[]) {
+    seen.add(id)
+    for (const edge of edges) visit(edge.blocking, [id], edge)
+  }
+  for (const [id, edges] of parents) if (!holders.has(id)) start(id, edges)
+  for (const [id, edges] of parents) if (!seen.has(id)) start(id, edges)
+  return { chains: chains.sort((a, b) => b.edge.seconds - a.edge.seconds), capped }
+}

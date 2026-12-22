@@ -1,0 +1,358 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type tableRun struct {
+	Table  string `json:"table"`
+	Rows   int64  `json:"rows"`
+	Cursor string `json:"cursor,omitempty"`
+}
+
+func copyTables(ctx context.Context, src, dst *source, plans []copyPlan, previous map[string]string, progress func(string, int64)) ([]tableRun, map[string]string, error) {
+	return copyMonitored(ctx, src, dst, plans, previous, func(event copyProgress) {
+		if progress != nil && event.Stage == "copying" {
+			progress(event.Table, event.Rows)
+		}
+	})
+}
+
+func copyMonitored(ctx context.Context, src, dst *source, plans []copyPlan, previous map[string]string, progress func(copyProgress)) (results []tableRun, next map[string]string, err error) {
+	if err = validPair(src, dst); err != nil {
+		return nil, nil, err
+	}
+	if progress == nil {
+		progress = func(copyProgress) {}
+	}
+	defer func() {
+		if err != nil && ctx.Err() != nil && !unknownSyncCommit(err) && !unknownSyncRollback(err) {
+			err = ctx.Err()
+		}
+	}()
+	options := &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}
+	if src.Info.Kind == "sqlite" {
+		options = nil
+	}
+	read, err := src.db.BeginTx(ctx, options)
+	if err != nil {
+		return nil, nil, syncFailure("无法开启源库只读快照", err)
+	}
+	defer read.Rollback()
+
+	// Count only this attempt's cursor range, on the very snapshot to be
+	// copied. Keep the target transaction out of the (potentially slow) count.
+	counts := make([]int64, len(plans))
+	var total int64
+	for i, p := range plans {
+		name := tableTitle(p.From.Namespace, p.From.Name)
+		progress(copyProgress{Stage: "counting", Table: name, Index: i + 1})
+		from, args := rowSource(src.Info.Kind, p, previous[p.Key])
+		if err = read.QueryRowContext(ctx, "SELECT COUNT(*)"+from, args...).Scan(&counts[i]); err != nil {
+			return nil, nil, syncFailure(name+" 无法统计源表行数，请检查权限和游标", err)
+		}
+		if counts[i] < 0 || counts[i] > math.MaxInt64-total {
+			return nil, nil, errors.New("同步行数超出统计范围")
+		}
+		total += counts[i]
+	}
+
+	writer := dst.db
+	if dst.Info.SyncOnly {
+		writer = dst.writer
+	}
+	write, err := writer.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, syncFailure("无法开启目标库事务", err)
+	}
+	defer func() {
+		// Never carry a transient marker past an unconfirmed rollback.
+		if rollbackErr := write.Rollback(); rollbackErr != nil && err != nil && !unknownSyncCommit(err) {
+			// A canceled BeginTx context can make database/sql start its own
+			// rollback first. ErrTxDone in this case is not a driver failure.
+			if ctx.Err() == nil || !errors.Is(rollbackErr, sql.ErrTxDone) {
+				err = errUnknownSyncRollback
+			}
+		}
+	}()
+	kind := dst.Info.Kind
+	if kind == "mysql" {
+		var mode string
+		if err = write.QueryRowContext(ctx, "SELECT @@SESSION.sql_mode").Scan(&mode); err != nil {
+			return nil, nil, syncFailure("无法检查目标 MySQL 会话模式", err)
+		}
+		if !strings.Contains(mode, "STRICT_") {
+			return nil, nil, errors.New("目标 MySQL 需启用严格 SQL 模式")
+		}
+	}
+	var processed int64
+	emit := func(stage string, i int, rows int64) {
+		t := plans[i].From
+		progress(copyProgress{
+			Stage: stage, Table: tableTitle(t.Namespace, t.Name), Index: i + 1,
+			Rows: processed + rows, Total: &total, TableRows: rows, TableTotal: counts[i],
+		})
+	}
+	// Delete children before parents. All target changes share one transaction.
+	for i := len(plans) - 1; i >= 0; i-- {
+		p := plans[i]
+		if p.Cursor != "" {
+			continue
+		}
+		emit("clearing", i, 0)
+		if _, err = write.ExecContext(ctx, "DELETE FROM "+qualified(kind, p.To)); err != nil {
+			return nil, nil, syncFailure(p.To.Name+" 无法清理目标数据，请检查外键依赖、权限和锁", err)
+		}
+	}
+	next = map[string]string{}
+	for i, p := range plans {
+		name := tableTitle(p.From.Namespace, p.From.Name)
+		emit("copying", i, 0)
+		n, position := int64(0), previous[p.Key]
+		if counts[i] > 0 {
+			n, position, err = copyRows(ctx, read, write, src.Info.Kind, kind, p, position, func(count int64) { emit("copying", i, count) })
+			if err != nil {
+				return nil, nil, fmt.Errorf("%s：%w", name, err)
+			}
+		}
+		emit("verifying", i, n)
+		if n != counts[i] {
+			return nil, nil, fmt.Errorf("%s 处理行数与源表快照不符", name)
+		}
+		if p.Cursor == "" {
+			var count int64
+			if err = write.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+qualified(kind, p.To)).Scan(&count); err != nil || count != n {
+				return nil, nil, syncFailure(name+" 目标行数校验失败", err)
+			}
+		} else if position != "" {
+			next[p.Key] = position
+		}
+		processed += n
+		results = append(results, tableRun{Table: name, Rows: n, Cursor: position})
+	}
+	progress(copyProgress{Stage: "committing", Rows: processed, Total: &total})
+	if err = ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	if err = write.Commit(); err != nil {
+		return nil, nil, errUnknownSyncCommit
+	}
+	return results, next, nil
+}
+
+func marker(kind string, n int) string {
+	if kind == "postgres" {
+		return "$" + strconv.Itoa(n)
+	}
+	return "?"
+}
+
+// COUNT(*) and SELECT must include exactly the same rows, including invalid
+// NULL cursors, which the copy phase explicitly rejects.
+func rowSource(kind string, p copyPlan, last string) (string, []any) {
+	from := " FROM " + qualified(kind, p.From) + " AS dd_src"
+	if p.Cursor == "" || last == "" {
+		return from, nil
+	}
+	op := " >= "
+	if p.Strict {
+		op = " > "
+	}
+	col := identifier(kind, p.Cursor)
+	return from + " WHERE " + col + op + marker(kind, 1) + " OR " + col + " IS NULL", []any{last}
+}
+
+func rowQuery(kind string, p copyPlan, last string) (string, []any) {
+	var cols []string
+	for _, f := range p.From.Fields {
+		col := identifier(kind, f.Name)
+		if kind == "sqlite" && typeFamily(f.Type) == "date" {
+			col = "CAST(" + col + " AS TEXT)"
+		}
+		cols = append(cols, col)
+	}
+	col := identifier(kind, p.Cursor)
+	if p.Cursor != "" {
+		cast := "TEXT"
+		if kind == "mysql" {
+			cast = "CHAR"
+		}
+		cols = append(cols, "CAST("+col+" AS "+cast+")")
+	}
+	from, args := rowSource(kind, p, last)
+	stmt := "SELECT " + strings.Join(cols, ",") + from
+	if p.Cursor != "" {
+		stmt += " ORDER BY dd_src." + col
+	}
+	return stmt, args
+}
+func copyRows(ctx context.Context, read, write *sql.Tx, sourceKind, targetKind string, p copyPlan, last string, progress func(int64)) (int64, string, error) {
+	stmt, args := rowQuery(sourceKind, p, last)
+	rows, err := read.QueryContext(ctx, stmt, args...)
+	if err != nil {
+		return 0, "", syncFailure("源表查询失败，请检查权限和游标", err)
+	}
+	defer rows.Close()
+	n := len(p.From.Fields)
+	width := n
+	if p.Cursor != "" {
+		width++
+	}
+	values := make([]any, width)
+	ptrs := make([]any, width)
+	for i := range values {
+		ptrs[i] = &values[i]
+	}
+	limit := min(200, 30000/n)
+	var count int64
+	batch := make([]any, 0, limit*n)
+	size := 0
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		if err := writeBatch(ctx, write, targetKind, p, batch); err != nil {
+			return syncFailure("写入失败，请检查字段类型、唯一约束、外键和目标权限", err)
+		}
+		count += int64(len(batch) / n)
+		progress(count)
+		batch = batch[:0]
+		size = 0
+		return nil
+	}
+	for rows.Next() {
+		if err = rows.Scan(ptrs...); err != nil {
+			return 0, "", syncFailure("源数据读取失败", err)
+		}
+		if p.Cursor != "" {
+			switch v := values[n].(type) {
+			case string:
+				last = v
+			case []byte:
+				last = string(v)
+			default:
+				return 0, "", errors.New("游标含 NULL 或格式不受支持，请选择非空递增字段")
+			}
+			if last == "" || len(last) > 128 {
+				return 0, "", errors.New("无效的游标值")
+			}
+		}
+		for i, v := range values[:n] {
+			switch data := v.(type) {
+			case []byte:
+				size += len(data)
+				if typeFamily(p.From.Fields[i].Type) != "binary" {
+					v = string(data)
+				}
+			case string:
+				size += len(data)
+			case time.Time:
+				if targetKind == "mysql" {
+					v = data.Format("2006-01-02 15:04:05.999999")
+				}
+			}
+			batch = append(batch, v)
+		}
+		if len(batch) >= limit*n || size >= 2<<20 {
+			if err = flush(); err != nil {
+				return 0, "", err
+			}
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return 0, "", syncFailure("源表读取中断", err)
+	}
+	if err = flush(); err != nil {
+		return 0, "", err
+	}
+	return count, last, nil
+}
+
+func writeBatch(ctx context.Context, tx *sql.Tx, kind string, p copyPlan, args []any) error {
+	var cols, keys, updates []string
+	for _, f := range p.From.Fields {
+		col := identifier(kind, f.Name)
+		cols = append(cols, col)
+		if f.Primary {
+			keys = append(keys, col)
+		} else {
+			updates = append(updates, col+"=excluded."+col)
+		}
+	}
+	into := "INSERT INTO " + qualified(kind, p.To) + " (" + strings.Join(cols, ",") + ") "
+	if p.Cursor != "" && kind == "mysql" {
+		return mergeMySQL(ctx, tx, p, into, args)
+	}
+	stmt := strings.Builder{}
+	stmt.WriteString(into + "VALUES ")
+	for i := 0; i < len(args); i += len(cols) {
+		if i > 0 {
+			stmt.WriteString(",")
+		}
+		stmt.WriteString("(")
+		for j := range cols {
+			if j > 0 {
+				stmt.WriteString(",")
+			}
+			stmt.WriteString(marker(kind, i+j+1))
+		}
+		stmt.WriteString(")")
+	}
+	if p.Cursor != "" {
+		stmt.WriteString(" ON CONFLICT (" + strings.Join(keys, ",") + ") DO ")
+		if len(updates) == 0 {
+			stmt.WriteString("NOTHING")
+		} else {
+			stmt.WriteString("UPDATE SET " + strings.Join(updates, ","))
+		}
+	}
+	_, err := tx.ExecContext(ctx, stmt.String(), args...)
+	return err
+}
+
+// MySQL ON DUPLICATE KEY may match a secondary UNIQUE index and overwrite another
+// primary key. Lock and update by PK only, then insert absent rows explicitly.
+func mergeMySQL(ctx context.Context, tx *sql.Tx, p copyPlan, into string, args []any) error {
+	var conditions, assignments []string
+	for _, f := range p.From.Fields {
+		part := identifier("mysql", f.Name) + "=?"
+		if f.Primary {
+			conditions = append(conditions, part)
+		} else {
+			assignments = append(assignments, part)
+		}
+	}
+	target := qualified("mysql", p.To)
+	where := " WHERE " + strings.Join(conditions, " AND ")
+	width := len(p.From.Fields)
+	insert := into + "VALUES (" + strings.Repeat("?,", width-1) + "?)"
+	for i := 0; i < len(args); i += width {
+		row := args[i : i+width]
+		var key, data []any
+		for j, f := range p.From.Fields {
+			if f.Primary {
+				key = append(key, row[j])
+			} else {
+				data = append(data, row[j])
+			}
+		}
+		var existing int
+		err := tx.QueryRowContext(ctx, "SELECT 1 FROM "+target+where+" FOR UPDATE", key...).Scan(&existing)
+		if errors.Is(err, sql.ErrNoRows) {
+			_, err = tx.ExecContext(ctx, insert, row...)
+		} else if err == nil && len(data) != 0 {
+			_, err = tx.ExecContext(ctx, "UPDATE "+target+" SET "+strings.Join(assignments, ",")+where, append(data, key...)...)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}

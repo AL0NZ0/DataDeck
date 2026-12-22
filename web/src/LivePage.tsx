@@ -1,0 +1,308 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  Activity,
+  ChartNoAxesColumn,
+  CircleAlert,
+  Clock3,
+  Database,
+  Download,
+  Gauge,
+  Info,
+  Layers,
+  LockKeyhole,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  Timer,
+  Zap,
+} from 'lucide-react'
+import { api, Kind, Source } from './model'
+import { Picker } from './SyncForm'
+import { LiveTrend } from './LiveTrend'
+import { LiveDetails } from './LiveDetails'
+import { clock, metrics, metricUnit, nameFor, Snapshot, valueFor } from './live'
+import './live.css'
+
+const notes: Record<Kind, string> = {
+  mysql:
+    '实例指标包含监控自身流量。QPS 按 Questions 计算，TPS 只统计显式提交和回滚。会话和语句摘要以当前库为主。',
+  postgres:
+    '连接数为实例级，其余业务指标为当前库。TPS 含提交、回滚及采样事务。连接数和活跃会话排除本次采样连接。',
+  sqlite:
+    'SQLite 示例仅统计当前服务的工作台请求和读取连接池。连接到 MySQL 或 PostgreSQL 可查看数据库会话、锁链和慢 SQL。',
+  redis:
+    '统计当前实例。速率含监控流量，慢日志显示当前保留条数。客户端仅展示 ID、状态、空闲时长和最近命令名。',
+}
+const colors = ['#296bf2', '#0f9884', '#7653ce', '#d68126', '#1788b4']
+const icons: Record<string, typeof Gauge> = {
+  connections: Database,
+  latency: Timer,
+  active: Activity,
+  waiting: LockKeyhole,
+  qps: Zap,
+  tps: Zap,
+  completed: ChartNoAxesColumn,
+  failed: CircleAlert,
+  memory: Layers,
+  blocked: LockKeyhole,
+}
+
+function Metrics({ data, kind }: { data: Snapshot; kind: Kind }) {
+  const { values: v } = data
+  const warn = (key: string) => ['waiting', 'blocked', 'failed'].includes(key) && !!v[key]
+  const keys = metrics[kind]
+  return (
+    <>
+      <div className="live-cards">
+        {keys.slice(0, 5).map((key, i) => {
+          const Icon = icons[key] || Gauge
+          const color = warn(key) ? '#cb5428' : colors[i]
+          return (
+            <div className="sync-card live-stat" key={key}>
+              <div>
+                <span>{nameFor(key, kind)}</span>
+                <strong style={{ color: warn(key) ? color : undefined }}>
+                  {valueFor(key, v[key])}
+                  {v[key] != null && (
+                    <small>
+                      {key === 'connections' && v.maxConnections ? ' / ' + v.maxConnections : metricUnit(key)}
+                    </small>
+                  )}
+                </strong>
+              </div>
+              <span className="live-symbol" style={{ color, background: color + '10' }}>
+                <Icon size={18} />
+              </span>
+            </div>
+          )
+        })}
+      </div>
+      <div className="live-more">
+        {keys.slice(5).map((key) => (
+          <span key={key}>
+            {nameFor(key, kind)}
+            <strong>
+              {valueFor(key, v[key])}
+              {v[key] != null && metricUnit(key)}
+            </strong>
+          </span>
+        ))}
+        <span className="grow" />
+        <span>
+          采样时间 <strong>{clock(data.at)}</strong>
+        </span>
+      </div>
+    </>
+  )
+}
+
+function download(data: Snapshot, kind: Kind) {
+  const a = document.createElement('a')
+  a.download = 'DataDeck-' + kind + '-' + data.at.slice(0, 19).replaceAll(':', '-') + '.json'
+  a.href = URL.createObjectURL(
+    new Blob([JSON.stringify({ kind, ...data }, null, 2)], { type: 'application/json' }),
+  )
+  a.click()
+  window.setTimeout(() => URL.revokeObjectURL(a.href), 30000)
+}
+
+interface Props {
+  sources: Source[]
+  source: Source
+  change: (id: string) => void
+  connect: () => void
+}
+
+export function LivePage(props: Props) {
+  const [interval, setIntervalSec] = useState(5)
+  return (
+    <main className="page sync-page live-page">
+      <LiveMonitor key={props.source.id} {...props} interval={interval} setIntervalSec={setIntervalSec} />
+    </main>
+  )
+}
+function LiveMonitor({
+  sources,
+  source,
+  change,
+  connect,
+  interval,
+  setIntervalSec,
+}: Props & { interval: number; setIntervalSec: (n: number) => void }) {
+  const { kind, id } = source
+  const [data, setData] = useState<Snapshot>()
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [paused, setPaused] = useState(false)
+  const [hidden, setHidden] = useState(document.hidden)
+  const [manual, setManual] = useState(0)
+  const previous = useRef(0)
+  const [minutes, setMinutes] = useState(5)
+  const [left, setLeft] = useState('latency')
+  const [right, setRight] = useState(kind === 'postgres' ? 'tps' : 'qps')
+  useEffect(() => {
+    const visibility = () => setHidden(document.hidden)
+    document.addEventListener('visibilitychange', visibility)
+    return () => document.removeEventListener('visibilitychange', visibility)
+  }, [])
+  useEffect(() => {
+    const once = previous.current !== manual
+    previous.current = manual
+    if (hidden || (paused && !once)) {
+      setLoading(false)
+      return
+    }
+    const ctrl = new AbortController()
+    let timer = 0
+    const collect = async () => {
+      setLoading(true)
+      try {
+        const frame = await api<Snapshot>('live/' + encodeURIComponent(id), undefined, ctrl.signal)
+        if (!ctrl.signal.aborted) {
+          setData(frame)
+          setError('')
+        }
+      } catch (e) {
+        if (!ctrl.signal.aborted) {
+          setData(undefined)
+          setError((e as Error).message)
+        }
+      } finally {
+        if (!ctrl.signal.aborted) {
+          setLoading(false)
+          if (!paused) timer = window.setTimeout(collect, interval * 1000)
+        }
+      }
+    }
+    void collect()
+    return () => {
+      ctrl.abort()
+      window.clearTimeout(timer)
+    }
+  }, [id, manual, hidden, paused, interval])
+  const points = data?.history.filter((p) => Date.parse(data.at) - Date.parse(p.at) <= minutes * 60000) ?? []
+  const notice = error || data?.issues.connection || data?.issues.timeout || data?.issues.metrics
+  const partial = notice || (data && Object.keys(data.issues).length > 0)
+  const status = paused
+    ? '已暂停'
+    : hidden
+      ? '后台暂停'
+      : error || data?.issues.connection
+        ? '连接异常'
+        : partial
+          ? '部分采集'
+          : data
+            ? '采集中'
+            : '正在连接'
+  return (
+    <div className="page-inner">
+      <div className="page-title">
+        <div>
+          <div className="live-line">
+            <h1>实时监控</h1>
+            <span className={'live-state ' + (paused || hidden ? 'paused' : partial ? 'alert' : '')}>
+              <i />
+              {status}
+            </span>
+          </div>
+          <p>只读采样，查看最近 15 分钟内的性能趋势和当前会话。</p>
+        </div>
+        <button
+          className="outline"
+          onClick={() => data && download(data, kind)}
+          disabled={!data}
+          title="导出当前指标、趋势和脱敏明细，可能含表名"
+        >
+          <Download size={15} />
+          导出快照
+        </button>
+        <button className="outline" onClick={connect}>
+          <Plus size={16} />
+          新建连接
+        </button>
+      </div>
+      <div className="live-controls">
+        <Picker title="监控连接" options={sources} value={id} change={change} disabled={false} />
+        <label className="sync-field">
+          刷新间隔
+          <select value={interval} aria-label="刷新间隔" onChange={(e) => setIntervalSec(+e.target.value)}>
+            {[5, 10, 30, 60].map((sec) => (
+              <option key={sec} value={sec}>
+                {sec} 秒
+              </option>
+            ))}
+          </select>
+        </label>
+        <button className="outline" onClick={() => setPaused((v) => !v)}>
+          {paused ? <Play size={15} /> : <Pause size={15} />}
+          {paused ? '恢复刷新' : '暂停刷新'}
+        </button>
+        <button className="primary" disabled={loading} onClick={() => setManual((v) => v + 1)}>
+          <RefreshCw className={loading ? 'spin' : ''} size={15} />
+          立即刷新
+        </button>
+      </div>
+      {notice && (
+        <div className="live-message" role="status">
+          <CircleAlert size={16} />
+          {notice}
+        </div>
+      )}
+      {!data && !error && (
+        <div className="live-empty">{paused ? '已暂停，点击立即刷新可采样一次' : '正在采集监控数据…'}</div>
+      )}
+      {data && (
+        <>
+          <Metrics data={data} kind={kind} />
+          <section className="sync-card live-charts">
+            <div className="live-chart-head">
+              <h2>
+                <Activity size={17} />
+                性能趋势
+              </h2>
+              <span>{points.length} 个采样点</span>
+              <span className="grow" />
+              <div className="live-period">
+                {[1, 5, 15].map((m) => (
+                  <button key={m} aria-pressed={m === minutes} onClick={() => setMinutes(m)}>
+                    {m} 分钟
+                  </button>
+                ))}
+              </div>
+            </div>
+            {points.length > 0 && (
+              <div className="live-chart-grid">
+                <LiveTrend
+                  side="左"
+                  kind={kind}
+                  points={points}
+                  metric={left}
+                  change={setLeft}
+                  color={colors[0]}
+                />
+                <LiveTrend
+                  side="右"
+                  kind={kind}
+                  points={points}
+                  metric={right}
+                  change={setRight}
+                  color={colors[1]}
+                />
+              </div>
+            )}
+            <div className="live-note">
+              <Info size={14} />
+              {notes[kind]}
+            </div>
+          </section>
+          <LiveDetails data={data} kind={kind} />
+        </>
+      )}
+      <div className="live-note live-foot">
+        <Clock3 size={14} />
+        切换到后台或离开页面时停止自动采样。趋势仅保留在服务内存，速率需要连续两次采样。快照可能包含表名和字段名。
+      </div>
+    </div>
+  )
+}

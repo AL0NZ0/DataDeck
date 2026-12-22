@@ -1,0 +1,297 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/redis/go-redis/v9"
+)
+
+type info struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Kind     string `json:"kind"`
+	Database string `json:"database"`
+	Writable bool   `json:"writable"`
+	Demo     bool   `json:"demo"`
+	TLS      bool   `json:"tls"`
+	SyncOnly bool   `json:"syncOnly,omitempty"`
+}
+
+type config struct {
+	Kind     string `json:"kind"`
+	Name     string `json:"name"`
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	User     string `json:"user"`
+	Password string `json:"password"`
+	Database string `json:"database"`
+	TLS      bool   `json:"tls"`
+	Writable bool   `json:"writable"`
+}
+
+type source struct {
+	Info      info
+	live      liveSampler
+	workbench liveWorkbench
+	db        *sql.DB
+	writer    *sql.DB // Separate write handle for the isolated sync demo.
+	endpoint  string
+	identity  string
+	cache     *redis.Client
+	confirmMu sync.Mutex
+	pending   map[string]challenge
+}
+
+func (s *source) close() {
+	if s.db != nil {
+		_ = s.db.Close()
+	}
+	if s.writer != nil {
+		_ = s.writer.Close()
+	}
+	if s.cache != nil {
+		_ = s.cache.Close()
+	}
+}
+
+type hub struct {
+	mu         sync.RWMutex
+	sources    []*source
+	jobs       *syncService
+	backups    *backupService
+	inspection *inspectionService
+}
+
+func newHub() (*hub, error) {
+	h := &hub{}
+	for _, name := range []string{"shop_demo", "ops_demo"} {
+		s, err := createDemo(name)
+		if err != nil {
+			h.close()
+			return nil, err
+		}
+		h.sources = append(h.sources, s)
+	}
+	target, err := newSyncDemo(h.sources)
+	if err != nil {
+		h.close()
+		return nil, err
+	}
+	h.sources = append(h.sources, target)
+	return h, nil
+}
+func (h *hub) list() []info {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	var list []info
+	for _, s := range h.sources {
+		list = append(list, s.Info)
+	}
+	return list
+}
+func (h *hub) get(id string) *source {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, s := range h.sources {
+		if s.Info.ID == id {
+			return s
+		}
+	}
+	return nil
+}
+func (h *hub) close() {
+	if h.inspection != nil {
+		h.inspection.stop()
+	}
+	if h.backups != nil {
+		h.backups.stop()
+	}
+	if h.jobs != nil {
+		h.jobs.stop()
+	}
+	for _, s := range h.sources {
+		s.close()
+	}
+}
+func (h *hub) add(s *source) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.sources) >= 32 {
+		return errors.New("连接数已达上限，请先断开不使用的连接")
+	}
+	for _, existing := range h.sources {
+		if strings.EqualFold(existing.Info.Name, s.Info.Name) {
+			return errors.New("连接名已存在")
+		}
+	}
+	h.sources = append(h.sources, s)
+	return nil
+}
+func (h *hub) remove(id string) error {
+	h.mu.Lock()
+	for i, s := range h.sources {
+		if s.Info.ID == id && !s.Info.Demo {
+			h.sources = append(h.sources[:i], h.sources[i+1:]...)
+			h.mu.Unlock()
+			s.close()
+			return nil
+		}
+	}
+	h.mu.Unlock()
+	return errors.New("连接不存在或为内置示例")
+}
+
+func openSource(ctx context.Context, c config) (*source, error) {
+	c.Name = strings.TrimSpace(c.Name)
+	c.Host = strings.TrimSpace(c.Host)
+	if c.Name == "" || len([]rune(c.Name)) > 48 {
+		return nil, errors.New("连接名需为 1–48 个字符")
+	}
+	if c.Host == "" || len(c.Host) > 253 || strings.ContainsAny(c.Host, "/\\@?#, \t\n\r%") || (strings.Contains(c.Host, ":") && net.ParseIP(c.Host) == nil) || c.Port < 1 || c.Port > 65535 {
+		return nil, errors.New("请检查主机名和端口")
+	}
+	if c.Kind != "redis" && (c.User == "" || c.Database == "") {
+		return nil, errors.New("请输入用户名和数据库名")
+	}
+	addr := net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
+	s := &source{Info: info{ID: rand.Text(), Name: c.Name, Kind: c.Kind, Database: c.Database, Writable: c.Writable, TLS: c.TLS}}
+	s.endpoint = fmt.Sprintf("%x", sha256.Sum256([]byte(c.Kind+"\x00"+strings.ToLower(addr)+"\x00"+c.Database)))
+	s.identity = fmt.Sprintf("%x", sha256.Sum256([]byte(s.endpoint+"\x00"+c.User+"\x00"+strconv.FormatBool(c.TLS))))
+	switch c.Kind {
+	case "mysql":
+		cfg := mysql.NewConfig()
+		cfg.User, cfg.Passwd, cfg.Net, cfg.Addr, cfg.DBName = c.User, c.Password, "tcp", addr, c.Database
+		cfg.Timeout = 6 * time.Second
+		if c.TLS {
+			cfg.TLS = &tls.Config{ServerName: c.Host, MinVersion: tls.VersionTLS12}
+		}
+		connector, err := mysql.NewConnector(cfg)
+		if err != nil {
+			return nil, errors.New("MySQL 连接参数有误")
+		}
+		s.db = sql.OpenDB(connector)
+	case "postgres":
+		mode := "disable"
+		if c.TLS {
+			mode = "verify-full"
+		}
+		// Never interpolate user input into a DSN. Disable implicit alternate hosts.
+		u := url.URL{Scheme: "postgres", Host: addr, User: url.User(c.User), Path: "/" + c.Database, RawQuery: "sslmode=" + mode + "&connect_timeout=6"}
+		cfg, err := pgx.ParseConfig(u.String())
+		if err != nil {
+			return nil, errors.New("PostgreSQL 连接参数有误")
+		}
+		cfg.Password = c.Password
+		cfg.Host, cfg.Port, cfg.Database, cfg.User = c.Host, uint16(c.Port), c.Database, c.User
+		cfg.Fallbacks = nil
+		cfg.DefaultQueryExecMode = pgx.QueryExecModeExec
+		s.db = stdlib.OpenDB(*cfg)
+	case "redis":
+		index, err := strconv.Atoi(c.Database)
+		if err != nil || index < 0 {
+			return nil, errors.New("Redis DB 必须为非负整数")
+		}
+		opts := &redis.Options{Addr: addr, Username: c.User, Password: c.Password, DB: index, Protocol: 2, MaxRetries: -1, DialTimeout: 5 * time.Second, ReadTimeout: 60 * time.Second, ContextTimeoutEnabled: true, PoolSize: 4, DisableIdentity: true}
+		if c.TLS {
+			opts.TLSConfig = &tls.Config{ServerName: c.Host, MinVersion: tls.VersionTLS12}
+		}
+		s.cache = redis.NewClient(opts)
+	default:
+		return nil, errors.New("不支持的数据库类型")
+	}
+	var err error
+	if s.db != nil {
+		s.db.SetMaxOpenConns(4)
+		s.db.SetMaxIdleConns(2)
+		s.db.SetConnMaxLifetime(10 * time.Minute)
+		err = s.db.PingContext(ctx)
+	} else {
+		err = s.cache.Ping(ctx).Err()
+	}
+	if err != nil {
+		s.close()
+		var network *net.OpError
+		if errors.As(err, &network) {
+			return nil, errors.New("无法连接数据库，请检查网络、主机和端口")
+		}
+		return nil, errors.New("连接失败，请检查账号、密码、库名和 TLS 配置")
+	}
+	return s, nil
+}
+
+type table struct {
+	Name      string  `json:"name"`
+	Namespace string  `json:"namespace"`
+	View      bool    `json:"view"`
+	Fields    []field `json:"fields"`
+	Engine    string  `json:"engine,omitempty"`
+}
+type field struct {
+	Name      string `json:"name"`
+	Type      string `json:"type"`
+	Primary   bool   `json:"primary,omitempty"`
+	Generated bool   `json:"generated,omitempty"`
+}
+
+func (s *source) schema(ctx context.Context) ([]table, error) {
+	var stmt string
+	switch s.Info.Kind {
+	case "sqlite":
+		stmt = `SELECT '', m.name, m.type='view', p.name, p.type, p.pk>0, false, 'sqlite' FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type IN ('table','view') AND m.name NOT LIKE 'sqlite_%' ORDER BY m.type,m.name,p.cid`
+	case "mysql":
+		stmt = `SELECT '',t.table_name,t.table_type='VIEW',c.column_name,c.column_type,
+		EXISTS (SELECT 1 FROM information_schema.statistics i WHERE i.table_schema=c.table_schema AND i.table_name=c.table_name
+			AND i.index_name='PRIMARY' AND i.column_name=c.column_name),
+		coalesce(c.generation_expression,'')<>'',coalesce(t.engine,'') FROM information_schema.tables t JOIN information_schema.columns c ON t.table_schema=c.table_schema AND t.table_name=c.table_name WHERE t.table_schema=DATABASE() ORDER BY t.table_name,c.ordinal_position LIMIT 20001`
+	case "postgres":
+		stmt = `SELECT t.table_schema,t.table_name,t.table_type='VIEW',c.column_name,c.data_type,
+		EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid=rel.oid AND i.indisprimary
+			AND att.attnum=ANY((i.indkey::smallint[])[0:i.indnkeyatts-1])),
+		c.is_generated='ALWAYS' OR c.identity_generation IS NOT DISTINCT FROM 'ALWAYS',rel.relkind::text
+		FROM information_schema.tables t JOIN information_schema.columns c USING(table_schema,table_name)
+		JOIN pg_catalog.pg_namespace ns ON ns.nspname=t.table_schema
+		JOIN pg_catalog.pg_class rel ON rel.relnamespace=ns.oid AND rel.relname=t.table_name
+		JOIN pg_catalog.pg_attribute att ON att.attrelid=rel.oid AND att.attname=c.column_name
+		WHERE t.table_schema NOT IN ('pg_catalog','information_schema') ORDER BY t.table_schema,t.table_name,c.ordinal_position LIMIT 20001`
+	default:
+		return []table{}, nil
+	}
+	rows, err := s.db.QueryContext(ctx, stmt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	data := []table{}
+	for i := 0; rows.Next(); i++ {
+		if i >= 20000 {
+			return nil, errors.New("字段超过 20000 个，已停止加载结构，仍可手动执行 SQL")
+		}
+		var t table
+		var f field
+		if err = rows.Scan(&t.Namespace, &t.Name, &t.View, &f.Name, &f.Type, &f.Primary, &f.Generated, &t.Engine); err != nil {
+			return nil, err
+		}
+		n := len(data)
+		if n == 0 || data[n-1].Name != t.Name || data[n-1].Namespace != t.Namespace {
+			data = append(data, t)
+		}
+		last := &data[len(data)-1]
+		last.Fields = append(last.Fields, f)
+	}
+	return data, rows.Err()
+}
