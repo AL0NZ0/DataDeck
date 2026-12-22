@@ -75,7 +75,16 @@ func (s *liveSampler) load(ctx context.Context, collect func(context.Context) li
 // Keep an empty point for failed samples so a chart never joins across
 // a collection failure. Counter decreases and long gaps start a new baseline.
 func (s *liveSampler) record(next liveSnapshot) *liveReport {
-	prev := s.previous
+	s.previous = measureRates(s.previous, &next)
+	count := 0
+	for count < len(s.history) && (next.At.Sub(s.history[count].At) > liveWindow || len(s.history)-count >= 451) {
+		count++
+	}
+	s.history = append(slices.Delete(s.history, 0, count), livePoint{next.At, next.Values})
+	return &liveReport{next, slices.Clone(s.history)}
+}
+
+func measureRates(prev liveSnapshot, next *liveSnapshot) liveSnapshot {
 	elapsed := next.At.Sub(prev.At)
 	if elapsed >= time.Second && elapsed <= 75*time.Second && next.Epoch == prev.Epoch && next.Uptime >= prev.Uptime {
 		for name, total := range next.Counters {
@@ -89,19 +98,18 @@ func (s *liveSampler) record(next liveSnapshot) *liveReport {
 			delete(next.Values, name)
 		}
 	}
-	s.previous = liveSnapshot{At: next.At, Counters: next.Counters, Epoch: next.Epoch, Uptime: next.Uptime}
-	count := 0
-	for count < len(s.history) && (next.At.Sub(s.history[count].At) > liveWindow || len(s.history)-count >= 451) {
-		count++
-	}
-	s.history = append(slices.Delete(s.history, 0, count), livePoint{next.At, next.Values})
-	return &liveReport{next, slices.Clone(s.history)}
+	return liveSnapshot{At: next.At, Counters: next.Counters, Epoch: next.Epoch, Uptime: next.Uptime}
 }
 
 func (src *source) sampleLive(parent context.Context) liveSnapshot {
+	return src.sampleMetrics(parent, false, false)
+}
+
+func (src *source) sampleMetrics(parent context.Context, metricsOnly, probeOnly bool) liveSnapshot {
 	ctx, cancel := context.WithTimeout(parent, 6*time.Second)
 	defer cancel()
 	r := newLiveSnapshot()
+	r.metricsOnly = metricsOnly
 	started := time.Now()
 	probe, stop := context.WithTimeout(ctx, 2*time.Second)
 	var err error
@@ -121,6 +129,9 @@ func (src *source) sampleLive(parent context.Context) liveSnapshot {
 		return r
 	}
 	r.Values["latency"] = float64(time.Since(started)) / float64(time.Millisecond)
+	if probeOnly {
+		return r
+	}
 	switch src.Info.Kind {
 	case "mysql":
 		sampleMySQL(ctx, src, &r)

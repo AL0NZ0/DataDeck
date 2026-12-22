@@ -30,6 +30,7 @@ func TestLiveRedis(t *testing.T) {
 		t.Fatal("redis not ready")
 	}
 	defer src.close()
+	checkAlertSample(t, src)
 	if err := src.cache.Set(ctx, "fixture-private-key", "private-value", time.Minute).Err(); err != nil {
 		t.Fatal("seed failed")
 	}

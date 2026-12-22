@@ -27,3 +27,4 @@ coverage.out
 *.ddbak
 *.backups/
 *.inspection/
+*.alerts.json

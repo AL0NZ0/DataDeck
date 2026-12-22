@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
+  Bell,
   AlignLeft,
   Archive,
   Activity,
@@ -47,6 +48,7 @@ import { Explorer } from './Explorer'
 import { SyncPage } from './SyncPage'
 import { BackupPage } from './BackupPage'
 import { InspectionPage } from './InspectionPage'
+import { AlertsPage } from './AlertsPage'
 import { LivePage } from './LivePage'
 import { ComparePage, CompareSelection } from './ComparePage'
 import { Results } from './Results'
@@ -76,6 +78,7 @@ const navigation = [
   ['work', '工作台', SquareTerminal],
   ['sources', '数据源', Database],
   ['live', '实时监控', RadioTower],
+  ['alerts', '告警中心', Bell],
   ['sync', '数据同步', ArrowRightLeft],
   ['compare', '数据比对', SplitSquareHorizontal],
   ['backup', '备份恢复', Archive],
@@ -88,6 +91,7 @@ type Dialog = 'settings' | 'keys' | 'connect' | 'rename' | 'favorite' | 'clear' 
 type Confirmation = { tab: Tab; src: Source; text: string; token: string }
 
 function hashPage(): Page {
+  if (location.hash === '#alerts') return 'alerts'
   if (location.hash === '#live') return 'live'
   if (location.hash === '#backup') return 'backup'
   if (location.hash === '#inspection') return 'inspection'
@@ -115,6 +119,7 @@ function App() {
       page === 'compare' ||
       page === 'inspection' ||
       page === 'backup' ||
+      page === 'alerts' ||
       page === 'live'
     ) {
       if (hashPage() !== page) window.history.replaceState(null, '', '#' + page)
@@ -660,6 +665,16 @@ function App() {
       )}
       {page === 'inspection' && (
         <InspectionPage sources={sources} connect={() => setDialog('connect')} toast={toast} />
+      )}
+      {page === 'alerts' && (
+        <AlertsPage
+          sources={sources}
+          connect={() => setDialog('connect')}
+          monitor={(id) => {
+            setLiveSource(id)
+            setPage('live')
+          }}
+        />
       )}
       {page === 'live' && (
         <LivePage

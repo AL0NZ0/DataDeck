@@ -68,6 +68,10 @@ func main() {
 		log.Fatal(err)
 	}
 	hub.inspection = newInspectionService(hub, *state+".inspection")
+	hub.alerts, err = newAlertService(hub, *state+".alerts.json")
+	if err != nil {
+		log.Fatal(err)
+	}
 	srv.Handler = handler(hub)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -137,6 +141,9 @@ func handler(h *hub) http.Handler {
 	mux.HandleFunc("GET /api/live/{source}", liveHandler(h))
 	if h.backups != nil {
 		h.backups.routes(mux)
+	}
+	if h.alerts != nil {
+		h.alerts.routes(mux)
 	}
 	if h.inspection != nil {
 		h.inspection.routes(mux)

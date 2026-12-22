@@ -77,6 +77,9 @@ func samplePostgres(ctx context.Context, src *source, r *liveSnapshot) {
 		r.Issues["sessions"], r.Issues["locks"] = issue, issue
 	} else {
 		r.Values["active"], r.Values["waiting"], r.Values["slowActive"] = active, waiting, slow
+		if r.metricsOnly {
+			return
+		}
 		pgLiveSessions(ctx, tx, r)
 		// pg_blocking_pids briefly acquires exclusive access to lock manager
 		// state. Query only known waiters and skip pg_locks when idle.
@@ -85,6 +88,9 @@ func samplePostgres(ctx context.Context, src *source, r *liveSnapshot) {
 		} else if waiting > 0 {
 			pgLiveLocks(ctx, tx, r, waiting)
 		}
+	}
+	if r.metricsOnly {
+		return
 	}
 	if !schema.Valid {
 		r.Issues["slow"] = "当前库未安装 pg_stat_statements，无法获取累计耗时排行。"

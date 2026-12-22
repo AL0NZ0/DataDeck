@@ -12,7 +12,11 @@ import (
 // No SLOWLOG GET, MONITOR or key reads. Command statistics contain
 // aggregate timings by command name, not arguments or client addresses.
 func sampleRedis(ctx context.Context, src *source, r *liveSnapshot) {
-	raw, err := src.cache.Info(ctx, "server", "clients", "stats", "memory", "commandstats").Result()
+	sections := []string{"server", "clients", "stats", "memory"}
+	if !r.metricsOnly {
+		sections = append(sections, "commandstats")
+	}
+	raw, err := src.cache.Info(ctx, sections...).Result()
 	if err == nil {
 		redisLiveStats(raw, r)
 	} else {
@@ -23,6 +27,9 @@ func sampleRedis(ctx context.Context, src *source, r *liveSnapshot) {
 		r.Values["slowTotal"] = float64(n)
 	} else {
 		r.Issues["metrics"] += " 慢日志条数不可用，请检查 SLOWLOG LEN 权限"
+	}
+	if r.metricsOnly {
+		return
 	}
 	n, ok := r.Values["connections"]
 	if !ok || n > 1000 {

@@ -2,7 +2,7 @@
 
 在本机浏览器中连接 MySQL、PostgreSQL 和单机 Redis，也可以直接试用 SQLite 示例库和专用同步目标。Go 后端内嵌 React 页面，一个可执行文件即可启动。定位是单人、本机操作，暂无多人登录、权限分级和持久化审计。
 
-[部署与回滚](deploy/README.md) · [开发与协作](AGENTS.md) · [实时监控](#实时监控) · [数据同步](#数据同步) · [备份恢复](#备份与恢复) · [DBA 巡检](#dba-巡检)
+[部署与回滚](deploy/README.md) · [开发与协作](AGENTS.md) · [实时监控](#实时监控) · [告警中心](#告警中心) · [数据同步](#数据同步) · [备份恢复](#备份与恢复) · [DBA 巡检](#dba-巡检)
 
 ## 启动
 
@@ -40,6 +40,16 @@ make build
 - **PostgreSQL** 连接数为实例级，排除采样进程。活跃会话、锁等待、执行至少 5 秒的查询、累计缓冲区命中率和事务速率取自当前库的[统计视图](https://www.postgresql.org/docs/16/monitoring-stats.html)。TPS 计入提交、回滚和采样事务。事务内空闲会话展示闲置时长与上一条语句。锁链依据 [pg_blocking_pids](https://www.postgresql.org/docs/16/functions-info.html) 及 [pg_locks](https://www.postgresql.org/docs/16/view-pg-locks.html)。完整会话统计需要 `pg_read_all_stats` 等权限。累计排行需要已配置的 [pg_stat_statements](https://www.postgresql.org/docs/16/pgstatstatements.html)，平台不会安装扩展。
 - **Redis** 展示实例连接数、阻塞客户端、内存、命令速率、键空间命中率与慢日志条数。耗时排行用 [INFO commandstats](https://redis.io/docs/latest/commands/info/) 的 CPU 耗时聚合，排除常用采样命令。只取 [SLOWLOG LEN](https://redis.io/docs/latest/commands/slowlog-len/) 计数，不读慢日志原文。[CLIENT LIST](https://redis.io/docs/latest/commands/client-list/) 仅保留普通客户端 ID、阻塞标记、空闲时长和最近命令名。连接数未知或超过 1000 时跳过客户端列表。
 - **SQLite 示例** 显示工作台的真实请求速率、执行中和已完成的请求、失败数、耗时及读取连接池。以 5 秒为慢请求阈值。按语句类别统计，包含失败请求，不模拟服务端锁链。要查看真实锁链和语句摘要，请选择 MySQL 或 PostgreSQL 连接。
+
+## 告警中心
+
+打开[告警中心](http://127.0.0.1:7788/#alerts)，选择「新建规则」。建议先为关键连接设置「连接探测失败 ≥ 1，持续 30 秒，严重」，再按负载增加「连接占用 ≥ 80%，持续 60 秒，警告」。保存并启用后，服务后台每 10 秒检查一次，关闭浏览器后继续工作。没有启用规则时不采样。
+
+- **采样范围**　同一连接的告警规则共用一次只读采样，与实时监控的趋势历史独立。只配置探测失败或延迟时仅做 Ping。其他指标按引擎读取汇总统计，跳过会话明细、锁链和语句排行。可选 MySQL 慢查询增长、PostgreSQL 活跃会话和锁等待、Redis 阻塞客户端及内存用量等。连接占用使用连接数除以连接上限，Redis 内存单位为 MiB。采样本身会产生少量请求。探测超时也可能由平台连接池繁忙导致。
+- **触发与恢复**　持续时间可设 0 到 86400 秒。0 表示首次命中即触发，其余在连续命中达到指定时长后的首个采样点触发。速率需要相邻两次有效计数。缺值或采样间隔超过 20 秒会打断待触发计时。已触发时，缺值保留告警，首次有效正常读数才算恢复。建议另配连接探测失败规则，避免数据库不可达时仅看到业务指标缺失。
+- **抑制**　重复提醒间隔为 0 时同一异常只提醒一次，可设 1 到 1440 分钟。维护期可按规则静默 15 分钟、1 小时、4 小时或 24 小时。静默期间继续判断，记录触发和恢复，停止推送。静默中首次触发且到期仍异常的规则会在下一次有效异常采样时提醒。已发出的请求无法撤回。
+- **通知**　默认仅记录。使用[同一个钉钉机器人](#钉钉失败告警)，按规则勾选「钉钉推送」和「恢复通知」。推送包含规则 ID、引擎、级别、指标值、条件和时间，不含自定义名称、地址、SQL 或数据库错误。按 ID 搜索可定位规则和事件。仅在本次异常已有成功投递且恢复时未静默的情况下发送恢复通知。与同步告警共用每分钟 20 次尝试上限，失败可查回执，不自动重发失败消息。
+- **保存与停用**　最多 100 条规则，保留最新 300 条事件。规则名、连接名、指纹、静默期限及事件以 0600 权限原子写入 `<sync-state>.alerts.json`，不保存连接口令或钉钉凭据。编辑、暂停、删除或手动断开会结束当前告警，不发送恢复通知。重启后规则全部暂停，待发送的旧消息标记为中断。重连后核对原连接并手动启用，连接指纹不同需重新编辑。删除规则保留已有事件。
 
 ## 数据同步
 
@@ -155,6 +165,7 @@ Redis 采用单命令模式，支持引号和转义。可用 PING、INFO、GET�
 - `make integration` 仅使用本地 Docker unix socket。默认使用 OrbStack 和已缓存的 mysql:8.4、postgres:16-alpine、redis:7-alpine。临时容器随机生成测试凭据、仅发布回环端口，验证结束后自动清理。可以用 DATADECK_TEST_DOCKER_CONTEXT 指定其他本地 context。
 - `make smoke` 针对已启动的本地服务，以独立的无头 Edge 验证工作台。可设置 BROWSER_PATH 指向其他 Chromium 可执行文件。测试只操作示例库，截图留在 web/test-results/。
 - [sources.go](sources.go) 管理连接及元数据，[execute.go](execute.go) 处理 SQL 与写确认，[export.go](export.go) 处理整表导出。[常用命令](web/src/commands.json) 由 Go 测试直接读取，在对应引擎上验证。
+- `make alerts-smoke` 使用隔离的示例库，关闭页面后验证后台触发和恢复，再检查静默、编辑、启停、跳转、删除、历史和移动端布局。钉钉仅在 Go 测试里模拟回执。
 - `make live-smoke` 在独立端口验证真实示例请求和速率、暂停恢复、切换、导出、图表和移动端布局，用浏览器内的固定数据复核三级锁链、耗时排序及权限提示。`make integration` 使用临时实例制造 InnoDB、PostgreSQL 锁等待和 Redis 客户端阻塞，检查脱敏与权限降级。
 - `make live-postgres-smoke` 用独立服务、无头浏览器和本机 OrbStack 缓存的 PostgreSQL 16 镜像验证真实三级锁链。只在临时容器中准备测试数据、只读监控账号和统计扩展，核对 PID 顺序、空闲持锁者、慢查询和脱敏结果。
 - [live.go](live.go) 负责限频、数值历史与速率计算，[live_sql.go](live_sql.go) 生成展示用 SQL 摘要。各引擎采集逻辑见 [MySQL](live_mysql.go)、[PostgreSQL](live_postgres.go)、[Redis](live_redis.go) 和 [SQLite](live_sqlite.go)。

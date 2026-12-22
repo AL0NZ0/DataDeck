@@ -5,15 +5,16 @@ import "time"
 // Only the current sample includes diagnostics. Trend points retain numbers
 // alone. Counters stay on the server to avoid loss of precision in JS.
 type liveSnapshot struct {
-	At       time.Time          `json:"at"`
-	Values   map[string]float64 `json:"values"`
-	Counters map[string]uint64  `json:"-"`
-	Epoch    string             `json:"-"`
-	Uptime   uint64             `json:"-"`
-	Sessions []liveSession      `json:"sessions"`
-	Locks    []liveLock         `json:"locks"`
-	Slow     []liveStatement    `json:"slow"`
-	Issues   map[string]string  `json:"issues"`
+	metricsOnly bool
+	At          time.Time          `json:"at"`
+	Values      map[string]float64 `json:"values"`
+	Counters    map[string]uint64  `json:"-"`
+	Epoch       string             `json:"-"`
+	Uptime      uint64             `json:"-"`
+	Sessions    []liveSession      `json:"sessions"`
+	Locks       []liveLock         `json:"locks"`
+	Slow        []liveStatement    `json:"slow"`
+	Issues      map[string]string  `json:"issues"`
 }
 
 type liveSession struct {

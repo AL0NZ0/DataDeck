@@ -75,6 +75,7 @@ type hub struct {
 	jobs       *syncService
 	backups    *backupService
 	inspection *inspectionService
+	alerts     *alertService
 }
 
 func newHub() (*hub, error) {
@@ -115,6 +116,9 @@ func (h *hub) get(id string) *source {
 	return nil
 }
 func (h *hub) close() {
+	if h.alerts != nil {
+		h.alerts.stop()
+	}
 	if h.inspection != nil {
 		h.inspection.stop()
 	}
@@ -148,6 +152,9 @@ func (h *hub) remove(id string) error {
 		if s.Info.ID == id && !s.Info.Demo {
 			h.sources = append(h.sources[:i], h.sources[i+1:]...)
 			h.mu.Unlock()
+			if h.alerts != nil {
+				h.alerts.disconnect(id)
+			}
 			s.close()
 			return nil
 		}

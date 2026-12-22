@@ -36,9 +36,9 @@ type syncNotifier interface {
 const dingTalkEndpoint = "https://oapi.dingtalk.com/robot/send"
 
 var (
-	dingToken   = regexp.MustCompile(`^[A-Za-z0-9_.~-]+$`)
-	dingJobID   = regexp.MustCompile(`^[A-Z2-7]{26,64}$`) // crypto/rand.Text
-	dingKeyword = regexp.MustCompile(`^[\p{L}\p{N}_ -]{1,64}$`)
+	dingToken     = regexp.MustCompile(`^[A-Za-z0-9_.~-]+$`)
+	dingMessageID = regexp.MustCompile(`^[A-Z2-7]{26,64}$`) // crypto/rand.Text
+	dingKeyword   = regexp.MustCompile(`^[\p{L}\p{N}_ -]{1,64}$`)
 )
 
 type dingTalkNotifier struct {
@@ -103,7 +103,7 @@ func (n *dingTalkNotifier) endpoint(now time.Time) string {
 }
 
 func (n *dingTalkNotifier) Notify(ctx context.Context, a syncAlert) error {
-	if !dingJobID.MatchString(a.JobID) {
+	if !dingMessageID.MatchString(a.JobID) {
 		return errors.New("任务 ID 无效，已跳过钉钉告警")
 	}
 	switch a.Category {
@@ -111,6 +111,11 @@ func (n *dingTalkNotifier) Notify(ctx context.Context, a syncAlert) error {
 	default:
 		return errors.New("未知故障分类，已跳过钉钉告警")
 	}
+	content := fmt.Sprintf("DataDeck 同步告警\n任务 ID %s\n故障类别 %s\n尝试次数 %d\n发生时间 %s", a.JobID, a.Category, a.Attempts, a.At.Format(time.RFC3339))
+	return n.send(ctx, content)
+}
+
+func (n *dingTalkNotifier) send(ctx context.Context, content string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -118,7 +123,6 @@ func (n *dingTalkNotifier) Notify(ctx context.Context, a syncAlert) error {
 	if !ok {
 		return errors.New("钉钉告警达到本机每分钟 20 条上限，未发送")
 	}
-	content := fmt.Sprintf("DataDeck 同步告警\n任务 ID %s\n故障类别 %s\n尝试次数 %d\n发生时间 %s", a.JobID, a.Category, a.Attempts, a.At.Format(time.RFC3339))
 	if n.keyword != "" {
 		content = "【" + n.keyword + "】" + content
 	}

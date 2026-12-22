@@ -22,6 +22,9 @@ func sampleMySQL(ctx context.Context, src *source, r *liveSnapshot) {
 	if !mysqlLiveStatus(ctx, db, r) {
 		r.Issues["metrics"] = "部分实例指标不可用，请检查全局状态变量和采集超时"
 	}
+	if r.metricsOnly {
+		return
+	}
 	if !enabled {
 		for _, section := range []string{"sessions", "locks", "slow"} {
 			r.Issues[section] = "performance_schema 未启用"

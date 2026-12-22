@@ -64,17 +64,21 @@ func (s *liveWorkbench) sample(src *source, r *liveSnapshot) {
 	r.Values["failed"] = float64(s.failed)
 	r.Values["slowTotal"] = float64(s.slow)
 	r.Counters["qps"] = s.completed
-	for id, req := range s.active {
-		r.Sessions = append(r.Sessions, liveSession{ID: strconv.FormatUint(id, 10), State: "执行中", Seconds: time.Since(req.at).Seconds(), SQL: req.command})
-	}
-	slices.SortFunc(r.Sessions, func(a, b liveSession) int { return cmp.Compare(b.Seconds, a.Seconds) })
-	if len(r.Sessions) > 100 {
-		r.Sessions = r.Sessions[:100]
-		r.Issues["sessions"] = "仅展示时长最长的 100 个请求"
+	if !r.metricsOnly {
+		for id, req := range s.active {
+			r.Sessions = append(r.Sessions, liveSession{ID: strconv.FormatUint(id, 10), State: "执行中", Seconds: time.Since(req.at).Seconds(), SQL: req.command})
+		}
+		slices.SortFunc(r.Sessions, func(a, b liveSession) int { return cmp.Compare(b.Seconds, a.Seconds) })
+		if len(r.Sessions) > 100 {
+			r.Sessions = r.Sessions[:100]
+			r.Issues["sessions"] = "仅展示时长最长的 100 个请求"
+		}
 	}
 	var total float64
 	for _, v := range s.stats {
-		r.Slow = append(r.Slow, v)
+		if !r.metricsOnly {
+			r.Slow = append(r.Slow, v)
+		}
 		total += v.TotalMs
 	}
 	if s.completed > 0 {

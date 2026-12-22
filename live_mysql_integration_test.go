@@ -39,6 +39,7 @@ func TestLiveMySQL(t *testing.T) {
 		t.Fatal("MySQL fixture unavailable")
 	}
 	defer src.close()
+	checkAlertSample(t, src)
 	exec := func(stmt string) {
 		t.Helper()
 		if _, err := src.db.ExecContext(ctx, stmt); err != nil {
