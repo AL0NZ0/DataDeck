@@ -1,5 +1,6 @@
 .PHONY: build run test integration minio-integration smoke sync-smoke compare-smoke monitor-smoke backup-smoke inspection-smoke live-smoke live-postgres-smoke frontend
 PORT ?= 7788
+NPM_REGISTRY ?= https://registry.npmmirror.com
 GOPROXY ?= https://mirrors.aliyun.com/goproxy/,https://goproxy.cn
 export GOPROXY
 
@@ -7,7 +8,7 @@ build: frontend
 	CGO_ENABLED=1 go build -trimpath -o datadeck .
 
 web/node_modules/.package-lock.json: web/package.json web/package-lock.json
-	npm --prefix web ci --registry=https://registry.npmmirror.com --no-audit --no-fund
+	npm --prefix web ci --registry="$(NPM_REGISTRY)" --replace-registry-host=always --no-audit --no-fund
 
 frontend: web/node_modules/.package-lock.json
 	npm --prefix web run build
