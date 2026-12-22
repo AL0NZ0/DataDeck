@@ -51,6 +51,25 @@ func TestInspectionAdapters(t *testing.T) {
 				}
 			}
 			r := inspectSource(ctx, src, "manual")
+			if src.db != nil {
+				if r.Replica == nil || r.Replica.Channels != 0 {
+					t.Fatal("expected standalone instance")
+				}
+				v := automationSpec{Kind: "sql", SQL: "SELECT COUNT(*) FROM fixture", Measure: "scalar", Op: ">", Limit: 0}
+				if result := runCheck(ctx, v, src, nil, "scheduled"); result.Status != "ok" {
+					t.Fatal(result.Summary)
+				}
+				if kind == "mysql" {
+					// Register a stopped channel pointing only at the disposable container's own loopback.
+					if _, err := src.db.ExecContext(ctx, "CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_PORT=1 FOR CHANNEL 'fixture'"); err != nil {
+						t.Fatal(err)
+					}
+					st, err := readReplica(ctx, kind, src.db)
+					if err != nil || st.Channels != 1 || st.Streaming != 0 || st.Seconds != nil || st.Unknown != 1 {
+						t.Fatal(st, err)
+					}
+				}
+			}
 			if len(r.Items) < 6 {
 				t.Fatal("incomplete report", r)
 			}

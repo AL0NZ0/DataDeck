@@ -22,6 +22,9 @@ type inspectionItem struct {
 }
 
 type inspectionReport struct {
+	Health   inspectionHealth `json:"health"`
+	Replica  *replicaStatus   `json:"replica,omitempty"`
+	Delivery string           `json:"delivery,omitempty"`
 	Kind     string           `json:"kind"`
 	Trigger  string           `json:"trigger"`
 	Started  time.Time        `json:"started"`
@@ -57,15 +60,19 @@ func (h inspectionHistory) valid(kind string) bool {
 
 type inspectionState struct {
 	inspectionHistory
-	sourceID  string
-	Next      *time.Time `json:"next,omitempty"`
-	Enabled   bool       `json:"enabled"`
-	Running   bool       `json:"running"`
-	Warning   string     `json:"warning,omitempty"`
-	readError bool
+	Notify     bool   `json:"notify"`
+	Configured bool   `json:"configured"`
+	Code       string `json:"code"`
+	sourceID   string
+	Next       *time.Time `json:"next,omitempty"`
+	Enabled    bool       `json:"enabled"`
+	Running    bool       `json:"running"`
+	Warning    string     `json:"warning,omitempty"`
+	readError  bool
 }
 
 type inspectionService struct {
+	bot    *dingTalkNotifier
 	h      *hub
 	dir    string
 	mu     sync.Mutex
@@ -77,7 +84,7 @@ type inspectionService struct {
 
 func newInspectionService(h *hub, dir string) *inspectionService {
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &inspectionService{h: h, dir: dir, ctx: ctx, cancel: cancel, states: make(map[string]*inspectionState)}
+	s := &inspectionService{h: h, bot: sharedBot(h), dir: dir, ctx: ctx, cancel: cancel, states: make(map[string]*inspectionState)}
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -118,6 +125,10 @@ func (s *inspectionService) state(src *source) *inspectionState {
 			var history inspectionHistory
 			data, err := os.ReadFile(s.file(key))
 			if err == nil && json.Unmarshal(data, &history) == nil && history.valid(src.Info.Kind) {
+				for i := range history.Reports {
+					r := &history.Reports[i]
+					r.Health = scoreInspection(r.Items)
+				}
 				v.inspectionHistory = history
 			} else if !os.IsNotExist(err) {
 				v.readError = true
@@ -128,6 +139,9 @@ func (s *inspectionService) state(src *source) *inspectionState {
 	}
 	if v.sourceID != src.Info.ID {
 		v.sourceID = src.Info.ID
+		v.Notify = false
+		v.Configured = s.bot != nil
+		v.Code = key[:12]
 		v.Enabled = false
 		v.Next = nil
 	}
@@ -174,7 +188,7 @@ func (s *inspectionService) snapshot(src *source) inspectionState {
 	v.Reports = slices.Clone(v.Reports)
 	return v
 }
-func (s *inspectionService) setSchedule(src *source, enabled bool, at string, now time.Time) error {
+func (s *inspectionService) setSchedule(src *source, enabled, notify bool, at string, now time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ctx.Err() != nil || s.h.get(src.Info.ID) != src {
@@ -182,6 +196,9 @@ func (s *inspectionService) setSchedule(src *source, enabled bool, at string, no
 	}
 	v := s.state(src)
 	if enabled {
+		if notify && s.bot == nil {
+			return errors.New("钉钉机器人未配置")
+		}
 		next, err := (schedule{Type: "daily", At: at}).next(now)
 		if err != nil {
 			return err
@@ -191,6 +208,7 @@ func (s *inspectionService) setSchedule(src *source, enabled bool, at string, no
 	} else {
 		v.Next = nil
 	}
+	v.Notify = enabled && notify
 	v.Enabled = enabled
 	s.save(src, v)
 	return nil
@@ -255,6 +273,11 @@ func (s *inspectionService) collect(parent context.Context, src *source, v *insp
 	defer stop()
 	report := inspectSource(ctx, src, trigger)
 	s.mu.Lock()
+	if trigger == "scheduled" && v.Notify && v.Enabled && v.sourceID == src.Info.ID && s.h.get(src.Info.ID) == src && s.ctx.Err() == nil {
+		s.mu.Unlock()
+		s.daily(s.ctx, src, &report)
+		s.mu.Lock()
+	}
 	defer s.mu.Unlock()
 	v.Running = false
 	if parent.Err() != nil || s.ctx.Err() != nil || s.h.get(src.Info.ID) != src || v.sourceID != src.Info.ID {
@@ -310,12 +333,13 @@ func (s *inspectionService) routes(mux *http.ServeMux) {
 		var req struct {
 			At      string `json:"at"`
 			Enabled bool   `json:"enabled"`
+			Notify  bool   `json:"notify"`
 		}
 		src := sourceFor(w, r)
 		if src == nil || !decode(w, r, &req) {
 			return
 		}
-		if err := s.setSchedule(src, req.Enabled, req.At, time.Now()); err != nil {
+		if err := s.setSchedule(src, req.Enabled, req.Notify, req.At, time.Now()); err != nil {
 			fail(w, 400, err)
 			return
 		}

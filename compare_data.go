@@ -51,9 +51,10 @@ type dataReport struct {
 // differently. A nil cell is SQL NULL and is distinct from the empty string.
 type cells []*string
 type comparison struct {
-	src, dst *source
-	from, to table
-	keys     []int
+	summaryOnly bool
+	src, dst    *source
+	from, to    table
+	keys        []int
 }
 
 // A calendar date, a local timestamp and an instant are not interchangeable.
@@ -410,17 +411,17 @@ func (p *comparison) scan(ctx context.Context, capture func(cells, cells) error)
 		switch {
 		case x == nil:
 			r.Extra++
-			if r.Extra <= maxDiffSamples {
+			if !p.summaryOnly && r.Extra <= maxDiffSamples {
 				r.Rows = append(r.Rows, p.sample("extra", x, y))
 			}
 		case y == nil:
 			r.Missing++
-			if r.Missing <= maxDiffSamples {
+			if !p.summaryOnly && r.Missing <= maxDiffSamples {
 				r.Rows = append(r.Rows, p.sample("missing", x, y))
 			}
 		case !slices.EqualFunc(x, y, sameCell):
 			r.Changed++
-			if r.Changed <= maxDiffSamples {
+			if !p.summaryOnly && r.Changed <= maxDiffSamples {
 				r.Rows = append(r.Rows, p.sample("changed", x, y))
 			}
 		default:

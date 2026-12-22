@@ -80,6 +80,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	hub.automation, err = newAutomation(hub, *state)
+	if err != nil {
+		log.Fatal(err)
+	}
 	if err = startProfiles(hub, *state); err != nil {
 		log.Fatal(err)
 	}
@@ -150,6 +154,9 @@ func handler(h *hub) http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /api/live/{source}", liveHandler(h))
+	if h.automation != nil {
+		h.automation.routes(mux)
+	}
 	if h.changes != nil {
 		h.changes.routes(mux)
 	}

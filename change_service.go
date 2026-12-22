@@ -27,6 +27,7 @@ type changeEvent struct {
 	Note   string    `json:"note"`
 }
 type changeOrder struct {
+	RunAt *time.Time `json:"runAt,omitempty"`
 	changeRisk
 	ID          string        `json:"id"`
 	Name        string        `json:"name"`
@@ -47,6 +48,7 @@ type changeRecord struct {
 	// SQL and rollback authorizations never persist across a restart.
 	statement, digest, token string
 	rollback                 restoreTicket
+	dispatching              bool
 }
 type changeService struct {
 	h                 *hub
@@ -55,21 +57,23 @@ type changeService struct {
 	records           []changeRecord
 }
 type changeRequest struct {
-	Source  string `json:"source"`
-	SQL     string `json:"sql"`
-	Digest  string `json:"digest"`
-	Actor   string `json:"actor"`
-	Note    string `json:"note"`
-	Action  string `json:"action"`
-	Confirm string `json:"confirm"`
-	Key     string `json:"key"`
-	Token   string `json:"token"`
+	RunAt     *time.Time `json:"runAt,omitempty"`
+	scheduled bool
+	Source    string `json:"source"`
+	SQL       string `json:"sql"`
+	Digest    string `json:"digest"`
+	Actor     string `json:"actor"`
+	Note      string `json:"note"`
+	Action    string `json:"action"`
+	Confirm   string `json:"confirm"`
+	Key       string `json:"key"`
+	Token     string `json:"token"`
 }
 
 func (r *changeRecord) mark(status, actor, note string) {
 	r.Status = status
 	r.Events = append(slices.Clone(r.Events), changeEvent{time.Now(), status, actor, note})
-	if status != "pending" && status != "approved" && status != "running" {
+	if status != "pending" && status != "approved" && status != "scheduled" && status != "running" {
 		r.statement, r.digest = "", ""
 	}
 	r.token = ""
@@ -98,7 +102,7 @@ func newChanges(h *hub, path string) (*changeService, error) {
 			return nil, errChangeState
 		}
 		switch r.Status {
-		case "pending", "approved":
+		case "pending", "approved", "scheduled":
 			r.mark("expired", "系统", "服务重启，授权失效")
 			changed = true
 		case "running", "restoring":
@@ -119,7 +123,7 @@ func (s *changeService) save(r changeRecord) error {
 	if i < 0 {
 		if len(next) >= 500 {
 			last := len(next) - 1
-			for last >= 0 && slices.Contains([]string{"pending", "approved", "running", "restoring"}, next[last].Status) {
+			for last >= 0 && slices.Contains([]string{"pending", "approved", "scheduled", "running", "restoring"}, next[last].Status) {
 				last--
 			}
 			if last < 0 {
@@ -139,7 +143,7 @@ func (s *changeService) save(r changeRecord) error {
 }
 func (s *changeService) expire() error {
 	for _, r := range s.records {
-		if (r.Status == "pending" || r.Status == "approved") && (!time.Now().Before(r.Expires) || s.h.get(r.Source) == nil) {
+		if (r.Status == "pending" || r.Status == "approved" || r.Status == "scheduled") && (!time.Now().Before(r.Expires) || s.h.get(r.Source) == nil) {
 			r.mark("expired", "系统", "授权已超时或连接已断开")
 			if err := s.save(r); err != nil {
 				return err
@@ -194,8 +198,18 @@ func (s *changeService) review(id string, in changeRequest) (any, error) {
 		return nil, err
 	}
 	switch in.Action {
+	case "schedule":
+		src := s.h.get(in.Source)
+		if r.Status != "approved" || r.Source != in.Source || !eligibleChange(src) || r.Identity != historyKey(src) || in.Confirm != r.Name {
+			return nil, errChangeStatus
+		}
+		if in.RunAt == nil || !in.RunAt.After(time.Now()) || !in.RunAt.Before(r.Expires) {
+			return nil, errors.New("请选择当前时间之后、工单失效之前的执行时间")
+		}
+		r.RunAt = in.RunAt
+		r.mark("scheduled", in.Actor, "预约单次执行 "+in.RunAt.Local().Format(time.DateTime))
 	case "cancel":
-		if r.Status != "pending" && r.Status != "approved" {
+		if r.Status != "pending" && r.Status != "approved" && r.Status != "scheduled" {
 			return nil, errChangeStatus
 		}
 		r.mark("cancelled", in.Actor, in.Note)
@@ -289,7 +303,14 @@ func (s *changeService) claim(id string, in changeRequest, src *source) (changeR
 		return r, errors.New("目标不匹配或无写入权限，请核对完整连接名")
 	}
 	if in.Action == "execute" {
-		if r.Status != "approved" || r.Source != src.Info.ID {
+		expected := "approved"
+		if in.scheduled {
+			expected = "scheduled"
+			if !r.dispatching || r.RunAt == nil || time.Now().Before(*r.RunAt) || time.Since(*r.RunAt) > 30*time.Second {
+				return r, errChangeStatus
+			}
+		}
+		if r.Status != expected || r.Source != src.Info.ID {
 			return r, errChangeStatus
 		}
 		r.mark("running", in.Actor, "开始验证数据并生成保护备份")
@@ -414,7 +435,7 @@ func (s *changeService) routes(mux *http.ServeMux) {
 			return
 		}
 		text := ""
-		if r.Status == "pending" || r.Status == "approved" {
+		if r.Status == "pending" || r.Status == "approved" || r.Status == "scheduled" {
 			text = r.statement
 		}
 		respond(w, 200, map[string]any{"order": r.changeOrder, "sql": text})

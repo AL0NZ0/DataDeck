@@ -30,3 +30,4 @@ coverage.out
 *.alerts.json
 *.profiles.json
 *.changes.json
+*.automation.json

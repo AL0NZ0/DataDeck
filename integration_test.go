@@ -19,6 +19,12 @@ import (
 // These tests only target disposable local containers and never read real connection profiles.
 func startContainer(t *testing.T, image string, port int, env []string, args ...string) int {
 	t.Helper()
+	ports, _ := startDatabaseContainer(t, image, []int{port}, env, args...)
+	return ports[0]
+}
+
+func startDatabaseContainer(t *testing.T, image string, ports []int, env []string, args ...string) ([]int, func(...string) *exec.Cmd) {
+	t.Helper()
 	contextName := "orbstack"
 	if v := os.Getenv("DATADECK_TEST_DOCKER_CONTEXT"); v != "" {
 		contextName = v
@@ -30,7 +36,10 @@ func startContainer(t *testing.T, image string, port int, env []string, args ...
 	if err != nil || !strings.HasPrefix(string(endpoint), "unix://") {
 		t.Fatal("integration tests require a local Docker context")
 	}
-	run := []string{"run", "--detach", "--rm", "--pull=never", "--publish", fmt.Sprintf("127.0.0.1::%d", port)}
+	run := []string{"run", "--detach", "--rm", "--pull=never"}
+	for _, port := range ports {
+		run = append(run, "--publish", fmt.Sprintf("127.0.0.1::%d", port))
+	}
 	for _, v := range env {
 		name, _, _ := strings.Cut(v, "=")
 		run = append(run, "--env", name)
@@ -47,19 +56,25 @@ func startContainer(t *testing.T, image string, port int, env []string, args ...
 			t.Errorf("stop %s test container: %v", image, err)
 		}
 	})
-	out, err := docker("port", id, strconv.Itoa(port)+"/tcp").Output()
-	if err != nil {
-		t.Fatal(err)
+	var mapped []int
+	for _, port := range ports {
+		out, err := docker("port", id, strconv.Itoa(port)+"/tcp").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		host, portStr, err := net.SplitHostPort(strings.TrimSpace(string(out)))
+		if err != nil || host != "127.0.0.1" {
+			t.Fatal("test port is not loopback")
+		}
+		n, err := strconv.Atoi(portStr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mapped = append(mapped, n)
 	}
-	host, portStr, err := net.SplitHostPort(strings.TrimSpace(string(out)))
-	if err != nil || host != "127.0.0.1" {
-		t.Fatal("test port is not loopback")
+	return mapped, func(args ...string) *exec.Cmd {
+		return docker(append([]string{"exec", "--user", "postgres", id}, args...)...)
 	}
-	n, err := strconv.Atoi(portStr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return n
 }
 
 func TestAdapters(t *testing.T) {

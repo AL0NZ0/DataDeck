@@ -127,7 +127,7 @@ func TestInspectionNoOverlap(t *testing.T) {
 func TestInspectionDisconnect(t *testing.T) {
 	h, s := inspectionFixture(t, "")
 	src := h.get("shop_demo")
-	if err := s.setSchedule(src, true, "05:00", time.Now()); err != nil {
+	if err := s.setSchedule(src, true, false, "05:00", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	h.mu.Lock()

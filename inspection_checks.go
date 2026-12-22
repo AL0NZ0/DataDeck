@@ -55,6 +55,7 @@ func inspectSource(ctx context.Context, src *source, trigger string) inspectionR
 			r.inspectRedis(ctx, src)
 		}
 	}
+	r.Health = scoreInspection(r.Items)
 	r.Duration = max(1, time.Since(r.Started).Milliseconds())
 	return r
 }
@@ -137,80 +138,7 @@ func (r *inspectionReport) inspectMySQL(ctx context.Context, db *sql.DB) {
 	r.largest(ctx, db, `SELECT table_name, COALESCE(data_length,0)+COALESCE(index_length,0) AS bytes
 	FROM information_schema.tables WHERE table_schema=DATABASE() AND table_type='BASE TABLE' ORDER BY bytes DESC,table_name LIMIT 5`, "当前库数据及索引的估计占用，最多展示前 5 张。")
 	r.count(ctx, db, "未用索引", `SELECT COUNT(*) FROM sys.schema_unused_indexes WHERE object_schema=DATABASE() HAVING @@performance_schema=1`, "统计期间无读取的二级索引数量。需结合重启时间和完整业务周期评估，勿直接删除。")
-	r.inspectMySQLReplica(ctx, db)
-}
-
-// SHOW REPLICA STATUS also contains sensitive fields. Only scan the three
-// numeric/status fields needed for the aggregate, discard all others.
-type ignoredStatus struct{}
-
-func (ignoredStatus) Scan(any) error { return nil }
-
-func (r *inspectionReport) inspectMySQLReplica(ctx context.Context, db *sql.DB) {
-	q, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	const name = "复制延迟"
-	unavailable := func() { r.unavailable(name, "无法确认复制线程状态，需 REPLICATION CLIENT 权限") }
-	rows, err := db.QueryContext(q, "SHOW REPLICA STATUS")
-	if err != nil {
-		unavailable()
-		return
-	}
-	defer rows.Close()
-	cols, err := rows.Columns()
-	if err != nil {
-		unavailable()
-		return
-	}
-	values := make([]any, len(cols))
-	var ioRunning, sqlRunning sql.NullString
-	var seconds sql.NullInt64
-	for i, c := range cols {
-		switch c {
-		case "Replica_IO_Running":
-			values[i] = &ioRunning
-		case "Replica_SQL_Running":
-			values[i] = &sqlRunning
-		case "Seconds_Behind_Source":
-			values[i] = &seconds
-		default:
-			values[i] = ignoredStatus{}
-		}
-	}
-	var peak int64
-	var n int
-	var stopped, missing bool
-	for rows.Next() {
-		if rows.Scan(values...) != nil || !ioRunning.Valid || !sqlRunning.Valid {
-			unavailable()
-			return
-		}
-		n++
-		stopped = stopped || ioRunning.String != "Yes" || sqlRunning.String != "Yes"
-		missing = missing || !seconds.Valid
-		peak = max(peak, seconds.Int64)
-	}
-	switch {
-	case rows.Err() != nil:
-		unavailable()
-	case n == 0:
-		r.add(name, "info", "无复制通道", "未发现本实例作为副本的通道。")
-	case stopped:
-		r.add(name, "critical", "线程异常", "至少一个通道的 I/O 或 SQL 线程未正常运行。")
-	case missing:
-		r.add(name, "unavailable", "无数值", "至少一个通道的 Seconds_Behind_Source 为空。")
-	default:
-		r.delay(peak, "所有副本通道中最大的 Seconds_Behind_Source 估算值。")
-	}
-}
-func (r *inspectionReport) delay(seconds int64, note string) {
-	status := "ok"
-	if seconds >= 60 {
-		status = "critical"
-	} else if seconds >= 10 {
-		status = "warning"
-	}
-	r.add("复制延迟", status, fmt.Sprintf("%d 秒", seconds), note+" 达到 10 秒提示关注，60 秒以上优先处理。")
+	r.inspectReplica(ctx, db)
 }
 
 func (r *inspectionReport) inspectPG(ctx context.Context, db *sql.DB) {
@@ -237,25 +165,7 @@ func (r *inspectionReport) inspectPG(ctx context.Context, db *sql.DB) {
 	}
 	r.largest(ctx, db, `SELECT schemaname||'.'||relname,pg_catalog.pg_total_relation_size(relid) AS bytes FROM pg_catalog.pg_stat_user_tables WHERE pg_catalog.has_table_privilege(relid,'SELECT') ORDER BY bytes DESC,schemaname,relname LIMIT 5`, "当前库可读用户表的总占用，含索引与 TOAST，最多展示前 5 张。")
 	r.count(ctx, db, "未用索引", `SELECT COUNT(*) FROM pg_catalog.pg_stat_user_indexes s JOIN pg_catalog.pg_index i ON i.indexrelid=s.indexrelid WHERE s.idx_scan=0 AND NOT i.indisunique AND pg_catalog.has_table_privilege(s.relid,'SELECT') HAVING current_setting('track_counts')::boolean`, "当前库统计周期内未扫描的非唯一索引数量。请结合重置时间和业务周期评估，勿直接删除。")
-	var standby bool
-	var channels int
-	var lag sql.NullInt64
-	if !inspectRow(ctx, db, `SELECT pg_catalog.pg_is_in_recovery(),COUNT(*),CEIL(MAX(EXTRACT(EPOCH FROM replay_lag)))::bigint FROM pg_catalog.pg_stat_replication`, &standby, &channels, &lag) {
-		r.unavailable("复制延迟", "读取 pg_stat_replication 失败")
-	} else if standby {
-		var bytes sql.NullInt64
-		if inspectRow(ctx, db, `SELECT pg_catalog.pg_wal_lsn_diff(pg_catalog.pg_last_wal_receive_lsn(),pg_catalog.pg_last_wal_replay_lsn())::bigint`, &bytes) && bytes.Valid {
-			r.add("复制回放积压", "info", fmt.Sprintf("%d 字节", max(0, bytes.Int64)), "备库已接收但未回放的 WAL。无法据此确定与主库之间的时间延迟。")
-		} else {
-			r.unavailable("复制回放积压", "无法取得 WAL 接收或回放位置")
-		}
-	} else if channels == 0 {
-		r.add("复制延迟", "info", "无活动副本", "pg_stat_replication 未发现直接连接的副本。")
-	} else if !stats || !lag.Valid {
-		r.add("复制延迟", "unavailable", "无数值", "replay_lag 为空或缺少统计权限，空闲副本也可能暂时没有采样。")
-	} else {
-		r.delay(lag.Int64, "直接连接副本有数值的最大 replay_lag，按秒向上取整。")
-	}
+	r.inspectReplica(ctx, db)
 }
 
 func (r *inspectionReport) inspectSQLite(ctx context.Context, src *source) {
