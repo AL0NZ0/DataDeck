@@ -39,7 +39,6 @@ import {
   Library,
   NameDialog,
   Settings,
-  Sources,
   TableExport,
   WriteConfirm,
 } from './Dialogs'
@@ -49,6 +48,7 @@ import { SyncPage } from './SyncPage'
 import { BackupPage } from './BackupPage'
 import { InspectionPage } from './InspectionPage'
 import { AlertsPage } from './AlertsPage'
+import { Sources } from './Sources'
 import { LivePage } from './LivePage'
 import { ComparePage, CompareSelection } from './ComparePage'
 import { Results } from './Results'
@@ -91,6 +91,7 @@ type Dialog = 'settings' | 'keys' | 'connect' | 'rename' | 'favorite' | 'clear' 
 type Confirmation = { tab: Tab; src: Source; text: string; token: string }
 
 function hashPage(): Page {
+  if (location.hash === '#sources') return 'sources'
   if (location.hash === '#alerts') return 'alerts'
   if (location.hash === '#live') return 'live'
   if (location.hash === '#backup') return 'backup'
@@ -101,10 +102,14 @@ function hashPage(): Page {
 
 function App() {
   const [page, setPage] = useState<Page>(hashPage)
+  const [target, setTarget] = useState('')
   const [liveSource, setLiveSource] = useState('')
   const [comparison, setComparison] = useState<CompareSelection>()
   useEffect(() => {
-    const change = () => setPage(hashPage())
+    const change = () => {
+      setTarget('')
+      setPage(hashPage())
+    }
     window.addEventListener('hashchange', change)
     return () => window.removeEventListener('hashchange', change)
   }, [])
@@ -115,6 +120,7 @@ function App() {
     showActive()
     window.addEventListener('resize', showActive)
     if (
+      page === 'sources' ||
       page === 'sync' ||
       page === 'compare' ||
       page === 'inspection' ||
@@ -132,6 +138,32 @@ function App() {
   const noticeTimer = useRef<number>()
   const [fatal, setFatal] = useState('')
   const [sources, setSources] = useState<Source[]>([])
+  function appendSource(s: Source) {
+    setSources((items) => (items.some((item) => item.id === s.id) ? items : [...items, s]))
+  }
+  useEffect(() => {
+    const ctrl = new AbortController()
+    let timer: number | undefined
+    async function syncRuntime() {
+      try {
+        const { pending, sources: active } = await api<{ pending: boolean; sources: Source[] }>(
+          'profiles/runtime',
+          undefined,
+          ctrl.signal,
+        )
+        if (ctrl.signal.aborted) return
+        for (const s of active) if (s.profileId) appendSource(s)
+        if (pending) timer = window.setTimeout(syncRuntime, 1200)
+      } catch {
+        /* initial list and connection errors are handled separately */
+      }
+    }
+    if (sources.length) syncRuntime()
+    return () => {
+      ctrl.abort()
+      clearTimeout(timer)
+    }
+  }, [sources.length, page])
   const [schemas, setSchemas] = useState<Record<string, Schema>>({})
   const [tabs, setTabs] = useState<Tab[]>(initialTabs)
   const [active, setActive] = useState(initialTabs[0].id)
@@ -412,7 +444,14 @@ function App() {
         </div>
         <nav>
           {navigation.map(([key, label, Icon]) => (
-            <button key={key} className={page === key ? 'active' : ''} onClick={() => setPage(key)}>
+            <button
+              key={key}
+              className={page === key ? 'active' : ''}
+              onClick={() => {
+                setTarget('')
+                setPage(key)
+              }}
+            >
               <Icon size={17} />
               {label}
             </button>
@@ -492,13 +531,16 @@ function App() {
               <div className="toolbar">
                 <Menu
                   label="选择数据源"
-                  className="source-picker outline"
+                  className={'source-picker outline ' + (src.environment === 'prod' ? 'prod-picker' : '')}
                   align="left"
                   disabled={current.running}
                   button={
                     <>
                       <DbIcon kind={src.kind} />
-                      <span className="ellipsis">{src.name}</span>
+                      <span className="ellipsis">
+                        {src.environment === 'prod' ? '【生产】' : ''}
+                        {src.name}
+                      </span>
                       <ChevronDown size={14} />
                     </>
                   }
@@ -506,7 +548,10 @@ function App() {
                   {sources.map((s) => (
                     <button key={s.id} onClick={() => changeSource(s)}>
                       <DbIcon kind={s.kind} />
-                      <span className="ellipsis">{s.name}</span>
+                      <span className="ellipsis">
+                        {s.environment === 'prod' ? '【生产】' : ''}
+                        {s.name}
+                      </span>
                       <small>{engines[s.kind]}</small>
                       {s === src && <Check />}
                     </button>
@@ -657,6 +702,7 @@ function App() {
       )}
       {page === 'backup' && (
         <BackupPage
+          initialSource={target}
           sources={sources}
           refreshSchema={(id) => refresh(id, true)}
           connect={() => setDialog('connect')}
@@ -664,10 +710,16 @@ function App() {
         />
       )}
       {page === 'inspection' && (
-        <InspectionPage sources={sources} connect={() => setDialog('connect')} toast={toast} />
+        <InspectionPage
+          initialSource={target}
+          sources={sources}
+          connect={() => setDialog('connect')}
+          toast={toast}
+        />
       )}
       {page === 'alerts' && (
         <AlertsPage
+          initialSource={target}
           sources={sources}
           connect={() => setDialog('connect')}
           monitor={(id) => {
@@ -690,10 +742,13 @@ function App() {
             sources={sources}
             connect={() => setDialog('connect')}
             open={newQuery}
-            monitor={(s) => {
-              setLiveSource(s.id)
-              setPage('live')
+            go={(where, id) => {
+              setTarget(id)
+              if (where === 'live') setLiveSource(id)
+              setPage(where)
             }}
+            toast={toast}
+            connected={appendSource}
             remove={disconnect}
           />
         </main>

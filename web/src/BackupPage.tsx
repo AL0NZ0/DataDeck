@@ -360,11 +360,13 @@ function PlanRow({ item: p, busy, store, act }: RowActions & { item: Plan }) {
 }
 
 export function BackupPage({
+  initialSource,
   sources,
   connect,
   toast,
   refreshSchema,
 }: {
+  initialSource?: string
   sources: Source[]
   connect: () => void
   toast: (text: string) => void
@@ -524,6 +526,7 @@ export function BackupPage({
         ) : (
           <>
             <BackupForm
+              initialSource={initialSource}
               sources={sources.filter((s) => s.kind !== 'redis')}
               state={state}
               busy={busy}

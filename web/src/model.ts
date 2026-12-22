@@ -6,6 +6,8 @@ export const engines: Record<Kind, string> = {
   sqlite: 'SQLite',
 }
 export interface Source {
+  profileId?: string
+  environment?: string
   id: string
   kind: Kind
   name: string

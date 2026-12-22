@@ -53,10 +53,12 @@ function condition(data: Alerts, r: Rule | Incident) {
 }
 
 export function AlertsPage({
+  initialSource,
   sources,
   monitor,
   connect,
 }: {
+  initialSource?: string
   sources: Source[]
   monitor: (id: string) => void
   connect: () => void
@@ -64,7 +66,7 @@ export function AlertsPage({
   const [data, set] = useState<Alerts>()
   const [error, setError] = useState('')
   const [failure, setFailure] = useState('')
-  const [editing, edit] = useState<Rule | null>()
+  const [editing, edit] = useState<Rule | null | undefined>(initialSource ? null : undefined)
   const [deleting, remove] = useState<Rule>()
   const [events, history] = useState(false)
   const [filter, choose] = useState('全部规则')
@@ -131,7 +133,7 @@ export function AlertsPage({
         <div className="page-title">
           <div>
             <h1>告警中心</h1>
-            <p>后台每 10 秒采样，关闭页面后继续监控。服务重启或连接断开后需手动启用。</p>
+            <p>后台每 10 秒采样，关闭页面后继续监控。资产可设置重连后恢复已启用的告警。</p>
           </div>
           <div className="alert-actions">
             <button className="outline" onClick={connect}>
@@ -287,6 +289,11 @@ export function AlertsPage({
                             </select>
                           </label>
                         )}
+                        {r.resumeProfile && !r.enabled && (
+                          <button disabled={busy} onClick={() => change(r, 'pause')}>
+                            取消恢复
+                          </button>
+                        )}
                         <button
                           disabled={busy || !r.source}
                           onClick={() => change(r, r.enabled ? 'pause' : 'enable')}
@@ -364,7 +371,13 @@ export function AlertsPage({
               <AlertForm
                 data={data}
                 rule={editing ?? undefined}
-                sources={sources}
+                sources={
+                  initialSource
+                    ? [...sources].sort(
+                        (a, b) => Number(b.id === initialSource) - Number(a.id === initialSource),
+                      )
+                    : sources
+                }
                 close={() => edit(undefined)}
                 save={async (config) => {
                   await api(

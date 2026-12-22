@@ -25,7 +25,7 @@ type RecordBase = Pick<Config, 'name' | 'metric' | 'op' | 'threshold' | 'severit
   since?: string
 }
 export type Rule = RecordBase &
-  Config & { last?: string; fired?: string; missing?: string; mutedUntil?: string }
+  Config & { resumeProfile?: string; last?: string; fired?: string; missing?: string; mutedUntil?: string }
 export type Incident = RecordBase & {
   ruleId: string
   at: string

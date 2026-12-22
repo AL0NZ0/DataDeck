@@ -119,12 +119,13 @@ function Findings({ report: r }: { report: Report }) {
 }
 
 type Props = {
+  initialSource?: string
   sources: Source[]
   connect: () => void
   toast: (message: string) => void
 }
-export function InspectionPage({ sources, connect, toast }: Props) {
-  const [selected, choose] = useState('shop_demo')
+export function InspectionPage({ initialSource, sources, connect, toast }: Props) {
+  const [selected, choose] = useState(initialSource || 'shop_demo')
   const src = sources.find((s) => s.id === selected) || sources[0]
   return (
     <main className="page sync-page inspection-page">

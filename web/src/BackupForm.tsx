@@ -15,17 +15,19 @@ import { BackupSelection } from './BackupSelection'
 import type { BackupState, BackupSpec } from './BackupPage'
 
 export function BackupForm({
+  initialSource,
   sources,
   state,
   busy,
   submit,
 }: {
+  initialSource?: string
   sources: Source[]
   state: BackupState
   busy: boolean
   submit: (spec: BackupSpec) => void
 }) {
-  const [source, setSource] = useState('')
+  const [source, setSource] = useState(initialSource || '')
   const from =
     sources.find((s) => s.id === source) ||
     (!source ? sources.find((s) => s.id === 'shop_demo') || sources[0] : undefined)

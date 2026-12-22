@@ -68,6 +68,7 @@ export function Picker({
           )}
           {options.map((s) => (
             <option key={s.id} value={s.id}>
+              {s.environment === 'prod' ? '【生产】' : ''}
               {s.name} · {engines[s.kind]}
               {s.demo ? ' 示例' : ''}
             </option>

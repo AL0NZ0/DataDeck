@@ -7,11 +7,11 @@ import {
   EyeOff,
   LoaderCircle,
   LockKeyhole,
-  Plus,
   ShieldCheck,
   Trash2,
 } from 'lucide-react'
 import { api, Config, defaults, duration, engines, Prefs, RecordItem, Source } from './model'
+import { attributes, environments, parameters, Profile, Environment } from './profile'
 import { DbIcon, Modal, SearchBox, Toggle } from './ui'
 
 type Close = { close: () => void }
@@ -27,8 +27,20 @@ const initial: Config = {
   writable: false,
   tls: true,
 }
-export function Connection({ close, connected }: Close & { connected: (src: Source) => void }) {
-  const [cfg, setCfg] = useState(initial)
+export function Connection({
+  close,
+  connected,
+  saved,
+  profile,
+}: Close & { connected?: (src: Source) => void; saved?: (p: Profile) => void; profile?: Profile }) {
+  const [cfg, setCfg] = useState(profile ? parameters(profile) : initial)
+  const [fields, setFields] = useState(attributes(profile))
+  const [keep, setKeep] = useState(!!profile?.hasPassword)
+  const [confirm, setConfirm] = useState('')
+  const production = fields.environment === 'prod'
+  const persist = !!saved
+  const hasSecret = keep && (!!cfg.password || !!profile?.hasPassword)
+  const needsConfirmation = production && cfg.writable
   const [show, setShow] = useState(false)
   const [feedback, setFeedback] = useState({ ok: false, message: '' })
   const [busy, setBusy] = useState('')
@@ -42,9 +54,27 @@ export function Connection({ close, connected }: Close & { connected: (src: Sour
     setBusy(test ? 'test' : 'save')
     request.current = new AbortController()
     try {
+      if (saved && !test) {
+        const body = {
+          ...cfg,
+          ...fields,
+          password: keep ? cfg.password : '',
+          forget: !keep,
+          confirm,
+          startup: fields.startup && hasSecret,
+        }
+        const record = await api<Profile>(
+          profile ? 'profiles/' + profile.id : 'profiles',
+          body,
+          request.current.signal,
+          profile ? 'PUT' : 'POST',
+        )
+        saved(record)
+        return
+      }
       const src = await api<Source>(test ? 'test' : 'sources', cfg, request.current.signal)
       if (test) setFeedback({ ok: true, message: '连接测试成功' })
-      else connected(src)
+      else connected?.(src)
     } catch (e) {
       setFeedback({ ok: false, message: (e as Error).message })
     } finally {
@@ -53,7 +83,11 @@ export function Connection({ close, connected }: Close & { connected: (src: Sour
   }
   const redis = cfg.kind === 'redis'
   return (
-    <Modal title="新建连接" close={close} wide>
+    <Modal
+      title={persist ? (profile ? '编辑资产' : '新建资产') : '新建连接'}
+      close={() => !busy && close()}
+      wide
+    >
       <form
         onSubmit={(e) => {
           e.preventDefault()
@@ -61,116 +95,219 @@ export function Connection({ close, connected }: Close & { connected: (src: Sour
         }}
         autoComplete="off"
       >
-        <fieldset disabled={!!busy} className="modal-body form-body">
-          <div className="engine-options">
-            {(Object.keys(ports) as Config['kind'][]).map((kind) => (
-              <button
-                key={kind}
-                type="button"
-                className={cfg.kind === kind ? 'selected' : ''}
-                onClick={() =>
-                  update({ ...initial, kind, port: ports[kind], database: kind === 'redis' ? '0' : '' })
-                }
-              >
-                <DbIcon kind={kind} size={20} />
-                {engines[kind]}
-                {kind === cfg.kind && <Check size={15} />}
-              </button>
-            ))}
-          </div>
-          <label>
-            连接名称
-            <input
-              autoFocus
-              required
-              maxLength={48}
-              placeholder="如 开发环境"
-              value={cfg.name}
-              onChange={(e) => update({ name: e.target.value })}
-            />
-          </label>
-          <div className="form-row address">
-            <label>
-              主机地址
-              <input
-                required
-                placeholder="主机名或 IP"
-                autoCapitalize="none"
-                value={cfg.host}
-                onChange={(e) => update({ host: e.target.value.trim() })}
-              />
-            </label>
-            <label>
-              端口
-              <input
-                type="number"
-                min="1"
-                max="65535"
-                required
-                value={cfg.port || ''}
-                onChange={(e) => update({ port: +e.target.value })}
-              />
-            </label>
-          </div>
-          <div className="form-row">
-            <label>
-              用户名
-              <input
-                required={!redis}
-                placeholder={redis ? '可选，默认 default' : '数据库用户'}
-                value={cfg.user}
-                onChange={(e) => update({ user: e.target.value })}
-              />
-            </label>
-            <label>
-              密码
-              <div className="password">
-                <input
-                  autoComplete="new-password"
-                  type={show ? 'text' : 'password'}
-                  value={cfg.password}
-                  placeholder="数据库密码"
-                  onChange={(e) => update({ password: e.target.value })}
-                />
+        <fieldset disabled={!!busy} className={'modal-body form-body ' + (persist ? 'profile-editor' : '')}>
+          <div className="profile-core">
+            <div className="engine-options">
+              {(Object.keys(ports) as Config['kind'][]).map((kind) => (
                 <button
+                  key={kind}
                   type="button"
-                  className="icon"
-                  title={show ? '隐藏密码' : '显示密码'}
-                  onClick={() => setShow(!show)}
+                  className={cfg.kind === kind ? 'selected' : ''}
+                  onClick={() =>
+                    update({ ...initial, kind, port: ports[kind], database: kind === 'redis' ? '0' : '' })
+                  }
                 >
-                  {show ? <EyeOff /> : <Eye />}
+                  <DbIcon kind={kind} size={20} />
+                  {engines[kind]}
+                  {kind === cfg.kind && <Check size={15} />}
                 </button>
-              </div>
+              ))}
+            </div>
+            <label>
+              连接名称
+              <input
+                autoFocus
+                required
+                maxLength={48}
+                placeholder="如 开发环境"
+                value={cfg.name}
+                onChange={(e) => update({ name: e.target.value })}
+              />
             </label>
-          </div>
-          <label>
-            {redis ? 'DB 编号' : '数据库名'}
-            <input
-              required
-              type={redis ? 'number' : 'text'}
-              min={0}
-              placeholder="要连接的数据库"
-              value={cfg.database}
-              onChange={(e) => update({ database: e.target.value })}
-            />
-          </label>
-          <div className="switches">
-            <div>
-              <LockKeyhole size={15} />
-              TLS 验证
-              <Toggle label="TLS 验证" on={cfg.tls} set={(tls) => update({ tls })} />
+            <div className="form-row address">
+              <label>
+                主机地址
+                <input
+                  required
+                  placeholder="主机名或 IP"
+                  autoCapitalize="none"
+                  value={cfg.host}
+                  onChange={(e) => update({ host: e.target.value.trim() })}
+                />
+              </label>
+              <label>
+                端口
+                <input
+                  type="number"
+                  min="1"
+                  max="65535"
+                  required
+                  value={cfg.port || ''}
+                  onChange={(e) => update({ port: +e.target.value })}
+                />
+              </label>
             </div>
-            <div>
-              <ShieldCheck size={16} />
-              只读模式
-              <Toggle label="只读模式" on={!cfg.writable} set={(on) => update({ writable: !on })} />
+            <div className="form-row">
+              <label>
+                用户名
+                <input
+                  required={!redis}
+                  placeholder={redis ? '可选，默认 default' : '数据库用户'}
+                  value={cfg.user}
+                  onChange={(e) => update({ user: e.target.value })}
+                />
+              </label>
+              <label>
+                密码
+                <div className="password">
+                  <input
+                    autoComplete="new-password"
+                    type={show ? 'text' : 'password'}
+                    value={cfg.password}
+                    placeholder={profile?.hasPassword && keep ? '留空保留原密码' : '数据库密码'}
+                    onChange={(e) => update({ password: e.target.value })}
+                  />
+                  <button
+                    type="button"
+                    className="icon"
+                    title={show ? '隐藏密码' : '显示密码'}
+                    onClick={() => setShow(!show)}
+                  >
+                    {show ? <EyeOff /> : <Eye />}
+                  </button>
+                </div>
+              </label>
             </div>
+            <label>
+              {redis ? 'DB 编号' : '数据库名'}
+              <input
+                required
+                type={redis ? 'number' : 'text'}
+                min={0}
+                placeholder="要连接的数据库"
+                value={cfg.database}
+                onChange={(e) => update({ database: e.target.value })}
+              />
+            </label>
+            <div className="switches">
+              <div>
+                <LockKeyhole size={15} />
+                TLS 验证
+                <Toggle label="TLS 验证" on={cfg.tls} set={(tls) => update({ tls })} />
+              </div>
+              <div>
+                <ShieldCheck size={16} />
+                只读模式
+                <Toggle label="只读模式" on={!cfg.writable} set={(on) => update({ writable: !on })} />
+              </div>
+            </div>
+            {cfg.writable && (
+              <div className="warning">已允许写入。每条写命令都需再次确认，执行后不会自动回滚。</div>
+            )}
+            {!cfg.tls && <div className="warning">未启用 TLS，请仅在可信网络中连接。</div>}
+            {!persist && <p className="hint">这是临时连接，服务停止后清除。长期使用请在数据源中新建资产。</p>}
           </div>
-          {cfg.writable && (
-            <div className="warning">已允许写入。每条写命令都需再次确认，执行后不会自动回滚。</div>
+          {persist && (
+            <div className="profile-fields">
+              <div className="form-row">
+                <label>
+                  环境分组
+                  <select
+                    aria-label="环境分组"
+                    value={fields.environment}
+                    onChange={(e) => {
+                      const environment = e.target.value as Environment
+                      setFields({ ...fields, environment })
+                      if (environment === 'prod') update({ writable: false })
+                      setConfirm('')
+                    }}
+                  >
+                    {Object.entries(environments).map(([key, label]) => (
+                      <option key={key} value={key}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  负责人
+                  <input
+                    value={fields.owner}
+                    maxLength={64}
+                    onChange={(e) => setFields({ ...fields, owner: e.target.value })}
+                  />
+                </label>
+              </div>
+              <div className="form-row">
+                <label>
+                  业务系统
+                  <input
+                    maxLength={64}
+                    value={fields.business}
+                    onChange={(e) => setFields({ ...fields, business: e.target.value })}
+                  />
+                </label>
+                <label>
+                  所属项目
+                  <input
+                    maxLength={64}
+                    value={fields.project}
+                    onChange={(e) => setFields({ ...fields, project: e.target.value })}
+                  />
+                </label>
+              </div>
+              <label>
+                标签
+                <input
+                  maxLength={240}
+                  placeholder="多个标签用逗号分隔"
+                  value={fields.tags}
+                  onChange={(e) => setFields({ ...fields, tags: e.target.value })}
+                />
+              </label>
+              <label>
+                备注
+                <input
+                  maxLength={240}
+                  value={fields.note}
+                  onChange={(e) => setFields({ ...fields, note: e.target.value })}
+                />
+              </label>
+              <div className="profile-options">
+                <label>
+                  <input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} />
+                  加密保存密码
+                </label>
+                {profile?.hasPassword && !keep && <span className="warning">保存后清除原密码</span>}
+                <label>
+                  <input
+                    type="checkbox"
+                    disabled={!hasSecret}
+                    checked={fields.startup && hasSecret}
+                    onChange={(e) => setFields({ ...fields, startup: e.target.checked })}
+                  />
+                  服务启动时自动连接
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={fields.restoreAlerts}
+                    onChange={(e) => setFields({ ...fields, restoreAlerts: e.target.checked })}
+                  />
+                  连接成功后恢复已启用的告警
+                </label>
+              </div>
+              <p className="hint">
+                启动重连需要保存密码。未勾选保存的密码仅用于本次测试。保存资产不会立即连接。
+              </p>
+              {needsConfirmation && (
+                <label className="warning">
+                  生产写入确认，请输入完整连接名称
+                  <input required value={confirm} onChange={(e) => setConfirm(e.target.value)} />
+                </label>
+              )}
+            </div>
           )}
-          {!cfg.tls && <div className="warning">未启用 TLS，请仅在可信网络中连接。</div>}
-          <p className="hint">连接信息仅保留在本地服务内存中。生产库请使用只读账号。</p>
           {feedback.message && (
             <div className={feedback.ok ? 'query-success' : 'query-error'}>
               {feedback.ok ? <CircleCheck /> : <CircleAlert />}
@@ -179,15 +316,28 @@ export function Connection({ close, connected }: Close & { connected: (src: Sour
           )}
         </fieldset>
         <div className="modal-footer">
-          <button className="outline" type="submit" id="test" disabled={!!busy}>
+          <button
+            className="outline"
+            type="submit"
+            id="test"
+            title={
+              profile?.hasPassword && !cfg.password ? '请重新输入密码，或在资产列表检测保存的连接' : undefined
+            }
+            disabled={!!busy || (!!profile?.hasPassword && !cfg.password && keep)}
+          >
             {busy === 'test' && <LoaderCircle size={15} className="spin" />}测试连接
           </button>
           <div className="grow" />
           <button className="outline" type="button" onClick={close}>
             取消
           </button>
-          <button className="primary" type="submit" disabled={!!busy}>
-            {busy === 'save' && <LoaderCircle size={15} className="spin" />}连接并打开
+          <button
+            className="primary"
+            type="submit"
+            disabled={!!busy || (needsConfirmation && confirm !== cfg.name.trim())}
+          >
+            {busy === 'save' && <LoaderCircle size={15} className="spin" />}
+            {persist ? '保存资产' : '连接并打开'}
           </button>
         </div>
       </form>
@@ -338,78 +488,6 @@ export function Library({ history, items, open, remove, clear }: LibraryProps) {
     </div>
   )
 }
-export function Sources({
-  sources,
-  connect,
-  open,
-  monitor,
-  remove,
-}: {
-  sources: Source[]
-  connect: () => void
-  open: (s: Source) => void
-  monitor: (s: Source) => void
-  remove: (s: Source) => void
-}) {
-  const [item, setItem] = useState<Source>()
-  return (
-    <div className="page-inner">
-      <div className="page-title">
-        <div>
-          <h1>数据源</h1>
-          <p>本地服务停止后，外部连接及凭据会自动清除。</p>
-        </div>
-        <button className="primary" onClick={connect}>
-          <Plus size={17} />
-          新建连接
-        </button>
-      </div>
-      <div className="list">
-        {sources.map((s) => (
-          <div className="record source-record" key={s.id}>
-            <div className="db-box">
-              <DbIcon kind={s.kind} size={23} />
-            </div>
-            <div>
-              <strong>{s.name}</strong>
-              <p>
-                {engines[s.kind]} · {s.kind === 'redis' ? 'DB ' : ''}
-                {s.database} ·{' '}
-                {s.syncOnly ? '同步专用示例' : s.demo ? '本地示例' : s.tls ? 'TLS' : '未启用 TLS'}
-              </p>
-            </div>
-            <span className={'status ' + (s.writable ? 'orange' : 'green')}>
-              {s.writable ? '可写' : '只读'}
-            </span>
-            <div className="grow" />
-            {!s.demo && (
-              <button className="plain danger" onClick={() => setItem(s)}>
-                断开
-              </button>
-            )}
-            <button className="outline" onClick={() => monitor(s)}>
-              实时监控
-            </button>
-            <button className="outline" onClick={() => open(s)}>
-              打开工作台
-            </button>
-          </div>
-        ))}
-      </div>
-      {item && (
-        <Confirm
-          title="断开连接"
-          text={'确认断开 ' + item.name + '？关联的定时同步将暂停，相关标签及未保存的编辑内容将被关闭。'}
-          close={() => setItem(undefined)}
-          proceed={() => {
-            remove(item)
-            setItem(undefined)
-          }}
-        />
-      )}
-    </div>
-  )
-}
 export function Confirm({
   title,
   text,
@@ -482,7 +560,8 @@ export function WriteConfirm({
     <Modal title="确认执行写操作" close={close} wide>
       <div className="modal-body form-body">
         <div className="warning">
-          即将修改 {src.name} / {src.database}。命令会直接提交，无法自动回滚。请先核对备份和回滚方案。
+          {src.environment === 'prod' ? '生产环境 · ' : ''}即将修改 {src.name} / {src.database}
+          。命令会直接提交，无法自动回滚。请先核对备份和回滚方案。
         </div>
         <pre>{stmt}</pre>
         <label>
