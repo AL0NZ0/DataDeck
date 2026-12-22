@@ -76,6 +76,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	hub.changes, err = newChanges(hub, *state+".changes.json")
+	if err != nil {
+		log.Fatal(err)
+	}
 	if err = startProfiles(hub, *state); err != nil {
 		log.Fatal(err)
 	}
@@ -146,6 +150,9 @@ func handler(h *hub) http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /api/live/{source}", liveHandler(h))
+	if h.changes != nil {
+		h.changes.routes(mux)
+	}
 	if h.performance != nil {
 		h.performance.routes(mux)
 	}
@@ -236,18 +243,11 @@ func handler(h *hub) http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), time.Duration(q.Timeout)*time.Second)
 		defer cancel()
 		start := time.Now()
-		if q.Token != "" && h.jobs != nil && isSQL(s) {
-			if err := h.jobs.reserveWrite(s); err != nil {
-				fail(w, 409, err)
-				return
-			}
-			defer h.jobs.releaseChange()
-		}
 		var finish func(bool)
 		if s.Info.Kind == "sqlite" {
 			finish = s.workbench.begin(q.Text)
 		}
-		res, err := s.runGuarded(ctx, q, h.backups)
+		res, err := s.run(ctx, q)
 		if finish != nil {
 			finish(err != nil)
 		}

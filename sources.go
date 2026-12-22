@@ -73,6 +73,7 @@ func (s *source) close() {
 }
 
 type hub struct {
+	changes     *changeService
 	performance *performanceService
 	profiles    *profileRegistry
 	mu          sync.RWMutex
@@ -200,13 +201,18 @@ func (c *config) normalize() error {
 	}
 	return nil
 }
+func endpointKey(c config) string {
+	addr := net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(c.Kind+"\x00"+strings.ToLower(addr)+"\x00"+c.Database)))
+}
+
 func openSource(ctx context.Context, c config) (*source, error) {
 	if err := c.normalize(); err != nil {
 		return nil, err
 	}
 	addr := net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
 	s := &source{Info: info{ID: rand.Text(), Name: c.Name, Kind: c.Kind, Database: c.Database, Writable: c.Writable, TLS: c.TLS}}
-	s.endpoint = fmt.Sprintf("%x", sha256.Sum256([]byte(c.Kind+"\x00"+strings.ToLower(addr)+"\x00"+c.Database)))
+	s.endpoint = endpointKey(c)
 	s.identity = fmt.Sprintf("%x", sha256.Sum256([]byte(s.endpoint+"\x00"+c.User+"\x00"+strconv.FormatBool(c.TLS))))
 	switch c.Kind {
 	case "mysql":

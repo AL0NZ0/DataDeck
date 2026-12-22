@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"time"
 )
 
@@ -175,8 +174,6 @@ func (b *backupService) routes(mux *http.ServeMux) {
 		}
 	})
 }
-
-var protectSQL = regexp.MustCompile(`(?i)\b(UPDATE|DELETE|REPLACE|ALTER|DROP|TRUNCATE|MERGE)\b`)
 
 // Called only after the operation itself has been authorized. Any failure to
 // take a requested safety copy prevents the caller from proceeding to write.

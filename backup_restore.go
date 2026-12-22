@@ -16,6 +16,8 @@ import (
 	"time"
 )
 
+var errRestoreUnknown = errors.New("恢复提交状态未知，请先核对目标数据")
+
 type restoreRequest struct {
 	Target string      `json:"target"`
 	Tables []selection `json:"tables"`
@@ -46,7 +48,7 @@ func validRestore(e backupEntry, dst *source) error {
 	if !isSQL(dst) || e.Kind != dst.Info.Kind || e.Demo != dst.Info.Demo {
 		return errors.New("请连接与备份相同引擎的目标库，演示库与外部库相互隔离")
 	}
-	if (dst.Info.Demo && (!dst.Info.SyncOnly || dst.writer == nil)) || (!dst.Info.Demo && !dst.Info.Writable) {
+	if dst.Info.Environment == "prod" || (dst.Info.Demo && (!dst.Info.SyncOnly || dst.writer == nil)) || (!dst.Info.Demo && !dst.Info.Writable) {
 		return errors.New("请使用获授权的可写目标，示例只允许恢复到 sync_demo")
 	}
 	if !e.Local {
@@ -218,6 +220,9 @@ func planRestore(ctx context.Context, dst *source, e backupEntry, m archiveManif
 
 // Share the target reservation with sync, schema creation and comparison repair.
 func (s *syncService) reserveWrite(dst *source) error {
+	if dst.Info.Environment == "prod" {
+		return readOnlyChange
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ctx.Err() != nil || s.h.get(dst.Info.ID) != dst {
@@ -332,7 +337,7 @@ func (b *backupService) restore(ctx context.Context, dst *source, e backupEntry,
 		return "", fmt.Errorf("%w，已请求回滚%s", err, suffix)
 	}
 	if err = tx.Commit(); err != nil {
-		return "", errors.New("恢复提交状态未知，请先核对目标数据")
+		return "", errRestoreUnknown
 	}
 	return fmt.Sprintf("恢复完成，已回读校验 %d 张表、%d 行", len(plan.Tables), n), nil
 }

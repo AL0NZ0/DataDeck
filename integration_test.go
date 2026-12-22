@@ -101,13 +101,20 @@ func TestAdapters(t *testing.T) {
 			if strings.Contains(string(profile), cfg.Password) || strings.Contains(string(profile), cfg.Host) {
 				t.Fatal("private fields leaked")
 			}
-			stmts := []string{"CREATE TABLE reports (id INTEGER, label VARCHAR(20))", "INSERT INTO reports VALUES (1, 'OK')"}
+			stmts := []string{"CREATE TABLE reports (id INTEGER PRIMARY KEY, label VARCHAR(20))", "INSERT INTO reports VALUES (1, 'OK')"}
 			read := "SELECT label FROM reports WHERE id=1"
 			if kind == "redis" {
 				stmts = []string{"SET reports OK"}
 				read = "GET reports"
 			}
 			for _, stmt := range stmts {
+				if kind != "redis" {
+					// Direct database access is limited to test fixture setup.
+					if _, err := s.db.ExecContext(ctx, stmt); err != nil {
+						t.Fatal("SQL fixture setup failed")
+					}
+					continue
+				}
 				q := query{Source: s.Info.ID, Text: stmt, Limit: 5}
 				c, err := s.run(ctx, q)
 				if err != nil || c.Token == "" {
@@ -122,6 +129,13 @@ func TestAdapters(t *testing.T) {
 				}
 			}
 			checkPerformanceAdapter(t, ctx, s, read, kind == "postgres")
+			if kind != "redis" {
+				exerciseChange(t, h, s, "UPDATE reports SET label='fixture-private' WHERE id=1")
+				var value string
+				if s.db.QueryRowContext(ctx, read).Scan(&value) != nil || value != "OK" {
+					t.Fatal("change not restored")
+				}
+			}
 			tables, err := s.schema(ctx)
 			if err != nil {
 				t.Fatal(err)

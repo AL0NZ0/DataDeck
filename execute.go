@@ -24,13 +24,14 @@ type query struct {
 }
 
 type result struct {
-	Columns   []field `json:"columns"`
-	Rows      [][]any `json:"rows"`
-	Elapsed   float64 `json:"elapsed"`
-	Truncated bool    `json:"truncated"`
-	Affected  *int64  `json:"affected,omitempty"`
-	Token     string  `json:"token,omitempty"`
-	bytes     int
+	ChangeRequired bool    `json:"changeRequired,omitempty"`
+	Columns        []field `json:"columns"`
+	Rows           [][]any `json:"rows"`
+	Elapsed        float64 `json:"elapsed"`
+	Truncated      bool    `json:"truncated"`
+	Affected       *int64  `json:"affected,omitempty"`
+	Token          string  `json:"token,omitempty"`
+	bytes          int
 }
 
 type challenge struct {
@@ -39,7 +40,7 @@ type challenge struct {
 }
 
 func (s *source) authorize(q query) (string, error) {
-	if !s.Info.Writable || s.Info.Demo {
+	if s.Info.Environment == "prod" || !s.Info.Writable || s.Info.Demo {
 		return "", errors.New("当前连接为只读，禁止执行写操作")
 	}
 	s.confirmMu.Lock()
@@ -113,14 +114,11 @@ func classifySQL(stmt string) (bool, error) {
 	case "INSERT", "UPDATE", "DELETE", "REPLACE", "CREATE", "ALTER", "DROP", "TRUNCATE", "MERGE":
 		return true, nil
 	default:
-		return false, errors.New("不支持该语句，请执行单条查询或受支持的 DML / DDL")
+		return false, errors.New("不支持该语句，请执行单条查询或通过工单提交受支持的 DML")
 	}
 }
 
 func (s *source) run(ctx context.Context, q query) (result, error) {
-	return s.runGuarded(ctx, q, nil)
-}
-func (s *source) runGuarded(ctx context.Context, q query, b *backupService) (result, error) {
 	out := result{Columns: []field{}, Rows: [][]any{}}
 	if strings.TrimSpace(q.Text) == "" {
 		return out, errors.New("命令不能为空")
@@ -136,30 +134,26 @@ func (s *source) runGuarded(ctx context.Context, q query, b *backupService) (res
 	if err != nil {
 		return out, err
 	}
-	if write {
-		out.Token, err = s.authorize(q)
-		if err != nil || out.Token != "" {
-			return out, err
-		}
-	}
 	if s.cache != nil {
-		err = s.redisQuery(ctx, args, q.Limit, &out)
-		return out, err
-	}
-	if write {
-		if protectSQL.MatchString(q.Text) {
-			if err := b.protect(ctx, s, nil); err != nil {
+		if write {
+			out.Token, err = s.authorize(q)
+			if err != nil || out.Token != "" {
 				return out, err
 			}
 		}
-		r, err := s.db.ExecContext(ctx, q.Text)
-		if err != nil {
+		err = s.redisQuery(ctx, args, q.Limit, &out)
+		return out, err
+	}
+	// The console cannot issue a write token for SQL. Only the change service
+	// executes DML, rebuilt from the catalog after approval and backup.
+	if write {
+		if !eligibleChange(s) {
+			return out, errors.New("当前连接为只读，禁止执行写操作")
+		}
+		if _, err := parseChange(s.Info.Kind, q.Text); err != nil {
 			return out, err
 		}
-		n, err := r.RowsAffected()
-		if err == nil {
-			out.Affected = &n
-		}
+		out.ChangeRequired = true
 		return out, nil
 	}
 	err = s.withRows(ctx, q.Text, func(rows *sql.Rows) error {

@@ -96,7 +96,7 @@ func validPair(src, dst *source) error {
 	if err := validReadPair(src, dst); err != nil {
 		return err
 	}
-	if !dst.Info.Writable && !dst.Info.SyncOnly {
+	if dst.Info.Environment == "prod" || !dst.Info.Writable && !dst.Info.SyncOnly {
 		return errors.New("目标连接只读，请使用获授权的可写连接")
 	}
 	return nil

@@ -314,13 +314,19 @@ func TestBackupConsoleAndReconnect(t *testing.T) {
 	if err := b.protection(true); err != nil {
 		t.Fatal(err)
 	}
-	q := query{Text: "DELETE FROM sample"}
-	r, err := src.runGuarded(ctx, q, b)
-	if err != nil || r.Token == "" || len(b.Backups) != 0 {
-		t.Fatal("write preview created backup or missing challenge")
+	q := query{Text: "DELETE FROM sample WHERE id=1", Token: "legacy", Confirm: src.Info.Name}
+	r, err := src.run(ctx, q)
+	if err != nil || !r.ChangeRequired || r.Token != "" || len(b.Backups) != 0 {
+		t.Fatal("console bypassed change review")
 	}
-	q.Token, q.Confirm = r.Token, src.Info.Name
-	if _, err = src.runGuarded(ctx, q, b); err != nil {
+	countRows(t, src, "SELECT COUNT(*) FROM sample", 1)
+	changes, err := newChanges(h, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := submitFixture(t, changes, src, q.Text)
+	approveFixture(t, changes, id)
+	if _, err = changes.execute(ctx, id, changeRequest{Action: "execute", Source: src.Info.ID, Confirm: src.Info.Name, Actor: "operator"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(b.Backups) != 1 || b.Backups[0].Rows != 1 || b.Backups[0].Trigger != "safety" {

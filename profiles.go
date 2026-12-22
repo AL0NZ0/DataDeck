@@ -91,6 +91,11 @@ func startProfiles(h *hub, state string) error {
 	if err != nil {
 		return err
 	}
+	for i, p := range records {
+		if protectedEndpoint(records, endpointKey(p.config)) {
+			records[i].Writable = false
+		}
+	}
 	r.records = records
 	ctx, cancel := context.WithCancel(context.Background())
 	r.cancel = cancel
@@ -138,6 +143,16 @@ func (r *profileRegistry) list() []profileSummary {
 	return out
 }
 
+func protectedEndpoint(records []profile, key string) bool {
+	return slices.ContainsFunc(records, func(p profile) bool { return p.Environment == "prod" && endpointKey(p.config) == key })
+}
+func (r *profileRegistry) addLocked(src *source) error {
+	if src.Info.Writable && protectedEndpoint(r.records, src.endpoint) {
+		return errors.New("目标已登记为生产资产，只允许只读连接")
+	}
+	return r.h.add(src)
+}
+
 // Temporary sessions cannot take the name of a saved connection.
 func (r *profileRegistry) registerTemporary(src *source) error {
 	r.mu.Lock()
@@ -145,7 +160,7 @@ func (r *profileRegistry) registerTemporary(src *source) error {
 	if duplicateProfile(r.records, src.Info.Name, "") {
 		return errors.New("已有同名资产，请从数据源连接该资产")
 	}
-	return r.h.add(src)
+	return r.addLocked(src)
 }
 func (r *profileRegistry) conflict(next []profile, p profile) bool {
 	if duplicateProfile(next, p.Name, p.ID) {
@@ -160,6 +175,16 @@ func (r *profileRegistry) conflict(next []profile, p profile) bool {
 }
 
 func (r *profileRegistry) commit(next []profile) error {
+	for _, p := range next {
+		if p.Writable && protectedEndpoint(next, endpointKey(p.config)) {
+			return errors.New("生产资产及相同目标的连接必须只读")
+		}
+	}
+	for _, i := range r.h.list() {
+		if src := r.h.get(i.ID); src != nil && i.Writable && protectedEndpoint(next, src.endpoint) {
+			return errors.New("此生产目标仍有可写连接，请先断开")
+		}
+	}
 	if err := r.disk.write(next); err != nil {
 		return err
 	}
@@ -212,8 +237,8 @@ func (r *profileRegistry) edit(id string, in profileEdit) (profileSummary, error
 	if err := p.validate(); err != nil {
 		return empty, err
 	}
-	if p.Environment == "prod" && p.Writable && in.Confirm != p.Name {
-		return empty, errors.New("生产资产开启写入必须输入完整连接名称确认")
+	if p.Environment == "prod" && p.Writable {
+		return empty, errors.New("生产资产强制只读")
 	}
 	if r.conflict(next, p) {
 		return empty, errors.New("已有同名资产或连接")
@@ -303,7 +328,10 @@ func (r *profileRegistry) probe(parent context.Context, p profile, once string, 
 		return info{}, parent.Err()
 	}
 	src.Info.ProfileID, src.Info.Environment = p.ID, p.Environment
-	if err = r.h.add(src); err != nil {
+	r.mu.Lock()
+	err = r.addLocked(src)
+	r.mu.Unlock()
+	if err != nil {
 		src.close()
 		check.Error = err.Error()
 		return info{}, err

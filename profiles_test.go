@@ -81,7 +81,7 @@ func TestProfileStorageAndAPI(t *testing.T) {
 	}
 	update.Writable = true
 	invoke("PUT", "/"+id, update, 400)
-	invoke("PUT", "/"+id, profileEdit{profile: update, Confirm: p.Name}, 200)
+	invoke("PUT", "/"+id, profileEdit{profile: update, Confirm: p.Name}, 400)
 	update.Writable = false
 	update.Startup = true
 	invoke("PUT", "/"+id, profileEdit{profile: update, Forget: true}, 400)
