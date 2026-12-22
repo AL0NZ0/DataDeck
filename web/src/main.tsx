@@ -12,6 +12,7 @@ import {
   Check,
   ChevronDown,
   CircleAlert,
+  ClipboardCheck,
   Database,
   Eraser,
   FileCode2,
@@ -53,6 +54,7 @@ import { Sources } from './Sources'
 import { LivePage } from './LivePage'
 import { ComparePage, CompareSelection } from './ComparePage'
 import { Results } from './Results'
+import { Changes, Draft } from './Changes'
 import { QueryPlan } from './QueryPlan'
 import { DbIcon, Menu, Modal } from './ui'
 import {
@@ -81,6 +83,7 @@ const navigation = [
   ['sources', '数据源', Database],
   ['live', '实时监控', RadioTower],
   ['alerts', '告警中心', Bell],
+  ['changes', '变更工单', ClipboardCheck],
   ['sync', '数据同步', ArrowRightLeft],
   ['compare', '数据比对', SplitSquareHorizontal],
   ['backup', '备份恢复', Archive],
@@ -93,6 +96,7 @@ type Dialog = 'settings' | 'keys' | 'connect' | 'rename' | 'favorite' | 'clear' 
 type Confirmation = { tab: Tab; src: Source; text: string; token: string }
 
 function hashPage(): Page {
+  if (location.hash === '#changes') return 'changes'
   if (location.hash === '#sources') return 'sources'
   if (location.hash === '#alerts') return 'alerts'
   if (location.hash === '#live') return 'live'
@@ -104,6 +108,7 @@ function hashPage(): Page {
 
 function App() {
   const [page, setPage] = useState<Page>(hashPage)
+  const [draft, setDraft] = useState<Draft>()
   const [target, setTarget] = useState('')
   const [liveSource, setLiveSource] = useState('')
   const [comparison, setComparison] = useState<CompareSelection>()
@@ -116,6 +121,7 @@ function App() {
     return () => window.removeEventListener('hashchange', change)
   }, [])
   useEffect(() => {
+    if (page !== 'changes') setDraft(undefined)
     if (page !== 'compare') setComparison(undefined)
     const showActive = () =>
       document.querySelector('.top nav .active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
@@ -123,6 +129,7 @@ function App() {
     window.addEventListener('resize', showActive)
     if (
       page === 'sources' ||
+      page === 'changes' ||
       page === 'sync' ||
       page === 'compare' ||
       page === 'inspection' ||
@@ -260,6 +267,11 @@ function App() {
         },
         controller.signal,
       )
+      if (data.changeRequired) {
+        setDraft({ source: source.id, sql: stmt })
+        setPage('changes')
+        return
+      }
       if (data.token) {
         setWrite({ tab, src: source, text: stmt, token: data.token })
         return
@@ -639,7 +651,13 @@ function App() {
                 <span
                   className={'mode' + (src.writable ? ' write' : '')}
                   title={
-                    src.demo ? '本地 SQLite 示例库' : src.writable ? '每次写入需单独确认' : '写操作已禁用'
+                    src.demo
+                      ? '本地 SQLite 示例库'
+                      : src.writable
+                        ? isRedis
+                          ? '每次写入需单独确认'
+                          : 'SQL 变更需审批后执行'
+                        : '写操作已禁用'
                   }
                 >
                   {src.writable ? <ShieldAlert size={15} /> : <ShieldCheck size={15} />}
@@ -693,6 +711,7 @@ function App() {
           </div>
         </div>
       </main>
+      {page === 'changes' && <Changes sources={sources} initial={draft} clear={() => setDraft(undefined)} />}
       {page === 'sync' && (
         <SyncPage
           refreshSchema={(id) => refresh(id, true)}

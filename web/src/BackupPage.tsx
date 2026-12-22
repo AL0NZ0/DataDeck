@@ -537,8 +537,7 @@ export function BackupPage({
               <div>
                 <strong>高风险操作前备份</strong>
                 <p>
-                  全量同步、比对修复和结构变更前备份受影响的表。工作台执行高风险 SQL
-                  前备份当前库全部普通表。需额外空间和时间，备份失败会阻止执行。恢复覆盖前始终备份。
+                  开启后，全量同步、比对修复和结构变更前备份受影响的表。变更工单执行和恢复覆盖前始终备份，备份失败会阻止执行。
                 </p>
               </div>
               <fieldset className="backup-toggle" disabled={busy}>

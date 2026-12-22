@@ -42,7 +42,7 @@ sudo systemctl enable --now datadeck.service
 /usr/local/bin/datadeck -healthcheck
 ```
 
-服务以动态用户运行，写入 `/var/lib/datadeck`。需要外部配置时仅将所需的 `TZ`、`DATADECK_S3_*`、`DATADECK_DINGTALK_*` 放在 root 拥有、0600 的 `/etc/datadeck/datadeck.env`。Compose 的镜像、端口变量不适用。异机使用 SSH 本地转发，例如 `ssh -N -L 127.0.0.1:7788:127.0.0.1:7788 <已授权的主机别名>`。
+服务以动态用户运行，写入 `/var/lib/datadeck`。需要外部配置时仅将所需的 `TZ`、`DATADECK_S3_*`、`DATADECK_DINGTALK_*`、`DATADECK_CHANGE_APPROVAL_KEY` 放在 root 拥有、0600 的 `/etc/datadeck/datadeck.env`。Compose 的镜像、端口变量不适用。异机使用 SSH 本地转发，例如 `ssh -N -L 127.0.0.1:7788:127.0.0.1:7788 <已授权的主机别名>`。
 
 回滚时停止单元，换回已保留的二进制、配置和单元，按需还原数据，重新加载 systemd 后启动并复查健康状态。首次安装撤销可用 `sudo systemctl disable --now datadeck.service`，保留数据便于恢复。
 
@@ -71,6 +71,10 @@ kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" port-forward --address 127.0.0
 状态根目录下的 `sync.json` 是任务及游标，`sync.json.inspection/` 是巡检报告，`sync.json.alerts.json` 是监控规则、静默期限及事件，`backups/` 含归档与清单。停机备份时一起保留。归档未加密，使用受控加密盘。开发模式默认路径与部署不同，迁移时需按 [README](../README.md) 核对原路径和权限。
 
 [数据源资产](../README.md#数据源与资产)在首次保存时创建 `sync.json.profiles.json` 和 `sync.json.profiles.key`，沿用同一持久卷。两份文件必须成对备份和恢复，密钥需为服务账号可读的 0600 普通文件。文件损坏、密钥丢失或不匹配时服务会拒绝启动，停机后从同一份受控备份恢复，不能用新密钥覆盖。旧版程序忽略这两个文件，回退后资产重连和告警恢复会停用，保留文件供再次升级。恢复备份前核对已配置的重连目标和告警开关，必要时在隔离网络内启动核对。目标主机升级及回滚未验证。
+
+[变更工单](../README.md#变更工单)首次提交后会新增 0600 的 `sync.json.changes.json`。保留最近 500 张工单，工单执行和回滚都会在 `backups/` 中创建整表保护备份，需预留磁盘空间。可从受控环境变量注入 `DATADECK_CHANGE_APPROVAL_KEY`，Compose 已支持同名变量，留空时审批仅检查人工署名和意见。不要把口令写入仓库或命令行。该口令不能代替登录、外部审批或数据库只读账号。
+
+升级前核对生产标签、同目标的其他资产及写入计划，暂停计划并停机备份整个状态目录。升级后旧生产资产强制只读，工作台不能直接提交 SQL 写操作。重启会使未执行的工单失效，执行中断时先对账。若要回退程序，先停机保留当前工单文件和保护备份，检查旧资产配置是否仍含生产写授权，在数据库侧限制权限后再切回旧版本。旧版本忽略工单且可能恢复原直接写入能力。切换程序版本不会还原业务库数据，业务回滚须另行审批。目标环境升级和回滚未验证。
 
 [性能分析](../README.md#性能分析)在原状态目录创建 `sync.json.performance.sqlite`，无需新增挂载或端口。服务账号须能写目录和历史文件，文件权限设为 0600。历史库无法打开或权限过宽会阻止启动。历史包含脱敏摘要和采样开关，停机时随状态卷备份。升级后检查磁盘空间、采样开关和最近一次采样，连接重建后匹配的记录会继续采集。旧版程序忽略该文件，回退后停止采集，保留文件供再次升级。目标环境升级和回滚未验证。
 

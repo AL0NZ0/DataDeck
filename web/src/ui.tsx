@@ -143,12 +143,23 @@ export function SearchBox({
     </div>
   )
 }
-export function Toggle({ on, set, label }: { on: boolean; set: (v: boolean) => void; label: string }) {
+export function Toggle({
+  on,
+  set,
+  label,
+  disabled,
+}: {
+  on: boolean
+  set: (v: boolean) => void
+  label: string
+  disabled?: boolean
+}) {
   return (
     <button
       className="toggle"
       type="button"
       role="switch"
+      disabled={disabled}
       aria-label={label}
       aria-checked={on}
       onClick={() => set(!on)}

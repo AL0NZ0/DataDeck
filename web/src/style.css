@@ -1897,7 +1897,7 @@ dialog.wide {
 .top nav::-webkit-scrollbar {
   display: none;
 }
-@media (max-width: 1510px) {
+@media (max-width: 1640px) {
   .top {
     gap: 20px;
   }
@@ -1905,7 +1905,7 @@ dialog.wide {
     gap: 14px;
   }
 }
-@media (max-width: 1350px) {
+@media (max-width: 1490px) {
   .top {
     gap: 12px;
   }
@@ -1918,7 +1918,7 @@ dialog.wide {
     padding: 0 4px;
   }
 }
-@media (max-width: 1130px) {
+@media (max-width: 1240px) {
   .top nav svg {
     display: none;
   }

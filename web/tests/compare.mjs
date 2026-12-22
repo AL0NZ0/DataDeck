@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, rm, rmdir } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
@@ -11,6 +11,7 @@ const dir = await mkdtemp(join(tmpdir(), 'datadeck-compare-'))
 const state = join(dir, 'tasks.json')
 const service = spawn('../datadeck', ['-port', '0', '-sync-state', state], {
   stdio: ['ignore', 'pipe', 'inherit'],
+  env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('DATADECK_'))),
 })
 let browser
 try {
@@ -148,8 +149,11 @@ try {
   assert.deepEqual(errors, [])
   console.log('OK: desktop and mobile, source change, sample and repair limits, sync task shortcut')
 } finally {
-  service.kill('SIGINT')
   await browser?.close()
-  await rm(state, { force: true })
-  await rmdir(dir)
+  if (service.exitCode === null && service.signalCode === null) {
+    const exited = once(service, 'exit')
+    service.kill('SIGINT')
+    await exited
+  }
+  await rm(dir, { recursive: true, force: true })
 }

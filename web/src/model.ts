@@ -47,6 +47,7 @@ export interface Schema {
 }
 export type Value = string | number | boolean | null
 export interface Result {
+  changeRequired?: boolean
   columns: Field[]
   rows: Value[][]
   elapsed: number

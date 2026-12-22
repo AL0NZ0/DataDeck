@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, readFile, rmdir, unlink } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
@@ -11,12 +11,7 @@ const dir = await mkdtemp(join(tmpdir(), 'datadeck-monitor-'))
 const statePath = join(dir, 'jobs.json')
 const service = spawn('../datadeck', ['-port', '0', '-sync-state', statePath], {
   stdio: ['ignore', 'pipe', 'inherit'],
-  env: {
-    ...process.env,
-    DATADECK_DINGTALK_WEBHOOK: '',
-    DATADECK_DINGTALK_SECRET: '',
-    DATADECK_DINGTALK_KEYWORD: '',
-  },
+  env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('DATADECK_'))),
 })
 let browser
 try {
@@ -209,8 +204,5 @@ try {
     service.kill('SIGINT')
     await exited
   }
-  await unlink(statePath).catch((e) => {
-    if (e.code !== 'ENOENT') throw e
-  })
-  await rmdir(dir)
+  await rm(dir, { recursive: true, force: true })
 }

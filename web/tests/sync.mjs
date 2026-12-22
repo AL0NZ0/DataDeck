@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { mkdtemp, mkdir, readFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises'
 import assert from 'node:assert/strict'
 
 await mkdir('test-results', { recursive: true })
@@ -11,6 +11,7 @@ const dir = await mkdtemp(join(tmpdir(), 'datadeck-sync-'))
 const path = join(dir, 'tasks.json')
 const service = spawn('../datadeck', ['-port', '0', '-sync-state', path], {
   stdio: ['ignore', 'pipe', 'inherit'],
+  env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('DATADECK_'))),
 })
 let browser
 try {
@@ -103,7 +104,7 @@ try {
   await page.getByLabel('选择 orders', { exact: true }).check()
   await page.getByLabel('选择 customers', { exact: true }).check()
   assert.equal(await page.getByLabel('orders 增量游标').inputValue(), 'id')
-  await page.getByLabel('执行计划').selectOption('interval')
+  await page.getByRole('combobox', { name: '执行计划' }).selectOption('interval')
   await page.getByLabel('间隔分钟数').fill('1')
   await shot('config')
   await page.setViewportSize({ width: 390, height: 844 })
@@ -138,7 +139,7 @@ try {
   await button('暂停定时').click()
   await button('确认暂停定时').click()
   await page.getByTitle('编辑名称与计划').click()
-  await page.getByLabel('执行计划').selectOption('daily')
+  await page.getByRole('combobox', { name: '执行计划' }).selectOption('daily')
   await page.getByLabel('每天执行时间').fill('02:15')
   await button('保存修改').click()
   await page.getByText(/每天 02:15/).waitFor()
@@ -153,6 +154,11 @@ try {
   assert.deepEqual(errors, [])
   console.log('OK: real background schedule, pause, edit, daily time, delete, switch databases, full copy')
 } finally {
-  service.kill('SIGINT')
   await browser?.close()
+  if (service.exitCode === null && service.signalCode === null) {
+    const exited = once(service, 'exit')
+    service.kill('SIGINT')
+    await exited
+  }
+  await rm(dir, { recursive: true, force: true })
 }

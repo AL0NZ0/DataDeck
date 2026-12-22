@@ -36,11 +36,9 @@ export function Connection({
   const [cfg, setCfg] = useState(profile ? parameters(profile) : initial)
   const [fields, setFields] = useState(attributes(profile))
   const [keep, setKeep] = useState(!!profile?.hasPassword)
-  const [confirm, setConfirm] = useState('')
   const production = fields.environment === 'prod'
   const persist = !!saved
   const hasSecret = keep && (!!cfg.password || !!profile?.hasPassword)
-  const needsConfirmation = production && cfg.writable
   const [show, setShow] = useState(false)
   const [feedback, setFeedback] = useState({ ok: false, message: '' })
   const [busy, setBusy] = useState('')
@@ -60,7 +58,6 @@ export function Connection({
           ...fields,
           password: keep ? cfg.password : '',
           forget: !keep,
-          confirm,
           startup: fields.startup && hasSecret,
         }
         const record = await api<Profile>(
@@ -198,11 +195,19 @@ export function Connection({
               <div>
                 <ShieldCheck size={16} />
                 只读模式
-                <Toggle label="只读模式" on={!cfg.writable} set={(on) => update({ writable: !on })} />
+                <Toggle
+                  disabled={persist && production}
+                  label="只读模式"
+                  on={!cfg.writable}
+                  set={(on) => update({ writable: !on })}
+                />
               </div>
             </div>
+            {persist && production && <p className="warning">生产资产强制只读，同一目标不能另建可写连接。</p>}
             {cfg.writable && (
-              <div className="warning">已允许写入。每条写命令都需再次确认，执行后不会自动回滚。</div>
+              <div className="warning">
+                {redis ? 'Redis 写命令需再次确认。' : '工作台 SQL 写入需提交变更工单，执行前自动备份。'}
+              </div>
             )}
             {!cfg.tls && <div className="warning">未启用 TLS，请仅在可信网络中连接。</div>}
             {!persist && <p className="hint">这是临时连接，服务停止后清除。长期使用请在数据源中新建资产。</p>}
@@ -219,7 +224,6 @@ export function Connection({
                       const environment = e.target.value as Environment
                       setFields({ ...fields, environment })
                       if (environment === 'prod') update({ writable: false })
-                      setConfirm('')
                     }}
                   >
                     {Object.entries(environments).map(([key, label]) => (
@@ -300,12 +304,6 @@ export function Connection({
               <p className="hint">
                 启动重连需要保存密码。未勾选保存的密码仅用于本次测试。保存资产不会立即连接。
               </p>
-              {needsConfirmation && (
-                <label className="warning">
-                  生产写入确认，请输入完整连接名称
-                  <input required value={confirm} onChange={(e) => setConfirm(e.target.value)} />
-                </label>
-              )}
             </div>
           )}
           {feedback.message && (
@@ -331,11 +329,7 @@ export function Connection({
           <button className="outline" type="button" onClick={close}>
             取消
           </button>
-          <button
-            className="primary"
-            type="submit"
-            disabled={!!busy || (needsConfirmation && confirm !== cfg.name.trim())}
-          >
+          <button className="primary" type="submit" disabled={!!busy}>
             {busy === 'save' && <LoaderCircle size={15} className="spin" />}
             {persist ? '保存资产' : '连接并打开'}
           </button>
