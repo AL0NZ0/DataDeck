@@ -1,3 +1,4 @@
+import { apiFetch } from './model'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   CalendarClock,
@@ -98,7 +99,7 @@ function size(bytes: number) {
 }
 
 async function saveBackup(b: Backup) {
-  const res = await fetch('/api/backups/' + b.id + '/download', {
+  const res = await apiFetch('/api/backups/' + b.id + '/download', {
     headers: { 'X-DataDeck': '1' },
     cache: 'no-store',
   })

@@ -114,13 +114,35 @@ export function preview(src: Source, t: Table, limit = 100) {
     .join('.')
   return 'SELECT *\nFROM ' + name + '\nLIMIT ' + limit + ';'
 }
+let selector = ''
+try {
+  selector = sessionStorage.getItem('dd:session') || ''
+} catch {}
+export function setSessionID(value: string) {
+  selector = value
+  try {
+    if (value) sessionStorage.setItem('dd:session', value)
+    else sessionStorage.removeItem('dd:session')
+  } catch {}
+}
+export async function apiFetch(path: string, init: RequestInit) {
+  const id = selector
+  const headers = new Headers(init.headers)
+  headers.set('X-DataDeck', '1')
+  if (id) headers.set('X-DataDeck-Session', id)
+  const response = await fetch(path, { ...init, headers })
+  if (response.status === 401 && path !== '/api/team/login' && selector === id) {
+    window.dispatchEvent(new Event('dd:expired'))
+  }
+  return response
+}
 export async function api<T>(
   path: string,
   data?: unknown,
   signal?: AbortSignal,
   method = data ? 'POST' : 'GET',
 ): Promise<T> {
-  const response = await fetch('/api/' + path, {
+  const response = await apiFetch('/api/' + path, {
     method,
     signal,
     headers: { 'X-DataDeck': '1', 'Content-Type': 'application/json' },

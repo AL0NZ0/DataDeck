@@ -1,4 +1,4 @@
-.PHONY: build run test integration minio-integration smoke sync-smoke compare-smoke monitor-smoke backup-smoke inspection-smoke automation-smoke live-smoke performance-smoke changes-smoke profiles-smoke alerts-smoke live-postgres-smoke frontend
+.PHONY: build run test integration minio-integration smoke sync-smoke compare-smoke monitor-smoke backup-smoke inspection-smoke automation-smoke team-smoke live-smoke performance-smoke changes-smoke profiles-smoke alerts-smoke live-postgres-smoke frontend
 PORT ?= 7788
 NPM_REGISTRY ?= https://registry.npmmirror.com
 GOPROXY ?= https://mirrors.aliyun.com/goproxy/,https://goproxy.cn
@@ -40,6 +40,9 @@ monitor-smoke: build
 
 backup-smoke: build
 	cd web && node tests/backup.mjs
+
+team-smoke: build
+	cd web && node tests/team.mjs
 
 automation-smoke: build
 	cd web && node tests/automation.mjs

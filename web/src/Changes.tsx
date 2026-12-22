@@ -1,3 +1,4 @@
+import { useActor } from './Team'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ClipboardCheck, History, Plus, RefreshCw, ShieldCheck, Undo2 } from 'lucide-react'
 import { api, engines, Source } from './model'
@@ -81,7 +82,8 @@ function NewOrder({
 }) {
   const [source, select] = useState(draft.source)
   const [sql, edit] = useState(draft.sql)
-  const [actor, sign] = useState('')
+  const account = useActor()
+  const [actor, sign] = useState(account)
   const [note, write] = useState('')
   const [risk, set] = useState<Risk & { digest: string }>()
   const [error, fail] = useState('')
@@ -162,7 +164,7 @@ function NewOrder({
         <div className="cr-pair">
           <label>
             申请人
-            <input value={actor} maxLength={40} onChange={(e) => sign(e.target.value)} />
+            <input value={actor} readOnly={!!account} maxLength={40} onChange={(e) => sign(e.target.value)} />
           </label>
           <label>
             变更原因
@@ -210,7 +212,8 @@ function Detail({
   needsKey: boolean
   reload: () => void
 }) {
-  const [actor, sign] = useState('')
+  const account = useActor()
+  const [actor, sign] = useState(account)
   const [note, comment] = useState('')
   const [key, credential] = useState('')
   const [confirm, type] = useState('')
@@ -312,7 +315,7 @@ function Detail({
       {(pending || approved) && (
         <small>
           有效期至 {date(v.expires)}。{needsKey ? '审批须提供独立口令。' : '当前未配置审批口令。'}
-          人工署名不代表已验证身份。
+          {account ? '使用当前登录账号，申请人不能自行审批。' : '人工署名不代表已验证身份。'}
         </small>
       )}
       {success && !plan && (
@@ -340,7 +343,7 @@ function Detail({
           <small>仅执行一次，超时不补跑。断开、重启或数据变化时不写入。</small>
           <label>
             操作人
-            <input value={actor} maxLength={40} onChange={(e) => sign(e.target.value)} />
+            <input value={actor} readOnly={!!account} maxLength={40} onChange={(e) => sign(e.target.value)} />
           </label>
           <button className="outline" disabled={submit} onClick={() => act('cancel')}>
             撤销预约及工单
@@ -352,7 +355,13 @@ function Detail({
           <div className="cr-pair">
             <label>
               {pending ? '审批人' : '操作人'}
-              <input maxLength={40} autoComplete="off" value={actor} onChange={(e) => sign(e.target.value)} />
+              <input
+                maxLength={40}
+                autoComplete="off"
+                value={actor}
+                readOnly={!!account}
+                onChange={(e) => sign(e.target.value)}
+              />
             </label>
             {pending ? (
               <label>

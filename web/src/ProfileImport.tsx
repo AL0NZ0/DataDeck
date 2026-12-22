@@ -1,3 +1,4 @@
+import { apiFetch } from './model'
 import { useState } from 'react'
 import { FileDown, Upload } from 'lucide-react'
 import { Modal } from './ui'
@@ -16,7 +17,7 @@ export function ProfileImport({ close, done }: { close: () => void; done: (count
     fail('')
     try {
       if (file.size > 2 * 1024 * 1024) throw new Error('文件不得超过 2 MiB')
-      const res = await fetch('/api/profiles/import' + (apply ? '?apply=1' : ''), {
+      const res = await apiFetch('/api/profiles/import' + (apply ? '?apply=1' : ''), {
         method: 'POST',
         body: file,
         headers: { 'X-DataDeck': '1' },

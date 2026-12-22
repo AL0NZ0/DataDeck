@@ -1,3 +1,5 @@
+import { useActor } from './Team'
+import { apiFetch } from './model'
 import { useEffect, useRef, useState } from 'react'
 import {
   Check,
@@ -339,6 +341,7 @@ export function Connection({
   )
 }
 export function Settings({ prefs, save, close }: Close & { prefs: Prefs; save: (p: Prefs) => void }) {
+  const team = useActor()
   const [p, set] = useState(prefs)
   return (
     <Modal title="工作台设置" close={close}>
@@ -367,7 +370,9 @@ export function Settings({ prefs, save, close }: Close & { prefs: Prefs; save: (
           编辑器自动换行
           <Toggle label="编辑器自动换行" on={p.wrap} set={(wrap) => set({ ...p, wrap })} />
         </div>
-        <p className="hint">返回数据另有 8 MiB 预算。设置仅保存在当前浏览器中。</p>
+        <p className="hint">
+          返回数据另有 8 MiB 预算。{team ? '团队模式下设置仅在当前页面有效。' : '设置仅保存在当前浏览器中。'}
+        </p>
       </div>
       <div className="modal-footer">
         <button className="plain" onClick={() => set(defaults)}>
@@ -414,6 +419,7 @@ interface LibraryProps {
   clear: () => void
 }
 export function Library({ history, items, open, remove, clear }: LibraryProps) {
+  const team = useActor()
   const [q, set] = useState('')
   const [confirm, setConfirm] = useState(false)
   const filtered = items.filter((i) =>
@@ -427,7 +433,9 @@ export function Library({ history, items, open, remove, clear }: LibraryProps) {
           <p>
             {history
               ? '当前页面最近 100 次执行记录，刷新后清空。'
-              : '命令保存在当前浏览器中，打开时不会自动执行。'}
+              : team
+                ? '收藏仅在当前页面有效，刷新或退出后清空。'
+                : '命令保存在当前浏览器中，打开时不会自动执行。'}
           </p>
         </div>
         <SearchBox label="搜索名称、数据源或命令" value={q} change={set} />
@@ -508,6 +516,7 @@ export function NameDialog({
   save,
   favorite,
 }: Close & { name: string; save: (name: string) => void; favorite: boolean }) {
+  const team = useActor()
   const [value, set] = useState(name)
   return (
     <Modal title={favorite ? '添加到收藏夹' : '重命名标签'} close={close}>
@@ -529,7 +538,13 @@ export function NameDialog({
               onChange={(e) => set(e.target.value)}
             />
           </label>
-          {favorite && <p className="hint">命令将明文保存在此浏览器中，请勿收藏含凭据的内容。</p>}
+          {favorite && (
+            <p className="hint">
+              {team
+                ? '团队模式下收藏仅在当前页面有效。'
+                : '命令将明文保存在此浏览器中，请勿收藏含凭据的内容。'}
+            </p>
+          )}
         </div>
         <div className="modal-footer">
           <button className="outline" type="button" onClick={close}>
@@ -590,7 +605,7 @@ export function TableExport({
     setBusy(true)
     setError('')
     try {
-      const res = await fetch('/api/export', {
+      const res = await apiFetch('/api/export', {
         method: 'POST',
         signal: request.current.signal,
         headers: { 'Content-Type': 'application/json', 'X-DataDeck': '1' },

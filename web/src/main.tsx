@@ -79,10 +79,12 @@ import {
 } from './model'
 import commands from './commands.json'
 import './style.css'
+import { LoginGate, TeamPage, Account, Identity } from './Team'
 
 const navigation = [
   ['work', '工作台', SquareTerminal],
   ['sources', '数据源', Database],
+  ['team', '团队权限', ShieldCheck],
   ['live', '实时监控', RadioTower],
   ['alerts', '告警中心', Bell],
   ['automation', '自动化', CalendarClock],
@@ -99,6 +101,7 @@ type Dialog = 'settings' | 'keys' | 'connect' | 'rename' | 'favorite' | 'clear' 
 type Confirmation = { tab: Tab; src: Source; text: string; token: string }
 
 function hashPage(): Page {
+  if (location.hash === '#team') return 'team'
   if (location.hash === '#automation') return 'automation'
   if (location.hash === '#changes') return 'changes'
   if (location.hash === '#sources') return 'sources'
@@ -110,7 +113,7 @@ function hashPage(): Page {
   return location.hash === '#sync' ? 'sync' : 'work'
 }
 
-function App() {
+function App({ identity }: { identity: Identity }) {
   const [page, setPage] = useState<Page>(hashPage)
   const [draft, setDraft] = useState<Draft>()
   const [target, setTarget] = useState('')
@@ -132,6 +135,7 @@ function App() {
     showActive()
     window.addEventListener('resize', showActive)
     if (
+      page === 'team' ||
       page === 'sources' ||
       page === 'changes' ||
       page === 'automation' ||
@@ -182,8 +186,13 @@ function App() {
   const [tabs, setTabs] = useState<Tab[]>(initialTabs)
   const [active, setActive] = useState(initialTabs[0].id)
   const [history, setHistory] = useState<RecordItem[]>([])
-  const [favorites, setFavorites] = useState<RecordItem[]>(() => readLocal('favorites', []))
-  const [prefs, setPrefs] = useState<Prefs>(() => ({ ...defaults, ...readLocal('prefs', {}) }))
+  const [favorites, setFavorites] = useState<RecordItem[]>(() =>
+    identity.enabled ? [] : readLocal('favorites', []),
+  )
+  const [prefs, setPrefs] = useState<Prefs>(() => ({
+    ...defaults,
+    ...(identity.enabled ? {} : readLocal('prefs', {})),
+  }))
   const [sidebar, setSidebar] = useState(window.innerWidth > 820)
   const [zoom, setZoom] = useState<'editor' | 'result' | null>(null)
   const [split, setSplit] = useState<number>()
@@ -208,6 +217,7 @@ function App() {
   }
   const close = () => setDialog(undefined)
   function saveLocal(key: string, value: unknown) {
+    if (identity.enabled) return true
     try {
       localStorage.setItem('dd:' + key, JSON.stringify(value))
       return true
@@ -463,19 +473,21 @@ function App() {
           DataDeck
         </div>
         <nav>
-          {navigation.map(([key, label, Icon]) => (
-            <button
-              key={key}
-              className={page === key ? 'active' : ''}
-              onClick={() => {
-                setTarget('')
-                setPage(key)
-              }}
-            >
-              <Icon size={17} />
-              {label}
-            </button>
-          ))}
+          {navigation
+            .filter(([k]) => k !== 'team' || identity.enabled)
+            .map(([key, label, Icon]) => (
+              <button
+                key={key}
+                className={page === key ? 'active' : ''}
+                onClick={() => {
+                  setTarget('')
+                  setPage(key)
+                }}
+              >
+                <Icon size={17} />
+                {label}
+              </button>
+            ))}
         </nav>
         <div className="grow" />
         <div className="top-actions">
@@ -486,9 +498,13 @@ function App() {
             <Settings2 />
           </button>
           <span className="divider" />
-          <span className="avatar" title="本地工作区">
-            A
-          </span>
+          {identity.enabled ? (
+            <Account user={identity} />
+          ) : (
+            <span className="avatar" title="本地工作区">
+              A
+            </span>
+          )}
         </div>
       </header>
       <main className={page === 'work' ? 'work' : 'work hidden'}>
@@ -716,6 +732,7 @@ function App() {
           </div>
         </div>
       </main>
+      {page === 'team' && <TeamPage user={identity} />}
       {page === 'changes' && <Changes sources={sources} initial={draft} clear={() => setDraft(undefined)} />}
       {page === 'automation' && <AutomationPage sources={sources} navigate={setPage} />}
       {page === 'sync' && (
@@ -914,4 +931,6 @@ function App() {
     </>
   )
 }
-createRoot(document.getElementById('root')!).render(<App />)
+createRoot(document.getElementById('root')!).render(
+  <LoginGate>{(identity) => <App identity={identity} />}</LoginGate>,
+)
