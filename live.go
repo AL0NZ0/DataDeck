@@ -158,8 +158,10 @@ func (src *source) collectLive(parent context.Context, mode sampleMode) liveSnap
 		sampleRedis(ctx, src, &r)
 	case "sqlite":
 		src.workbench.sample(src, &r)
+	case "clickhouse":
+		sampleClickHouse(ctx, src, &r)
 	}
-	if src.Info.Kind == "mysql" || src.Info.Kind == "postgres" {
+	if src.Info.Kind == "mysql" || src.Info.Kind == "postgres" || src.Info.Kind == "clickhouse" {
 		// Raw SQL must never enter the shared cache, JSON or numeric history.
 		for i, v := range r.Sessions {
 			r.Sessions[i].SQL = liveSQL(src.Info.Kind, v.SQL)

@@ -234,7 +234,7 @@ func (s *syncService) list() []jobView {
 	out := make([]jobView, 0, len(s.jobs))
 	for _, j := range s.jobs {
 		a, b := s.resolve(j)
-		v := jobView{jobData: j.jobData, Warning: j.warning, Connected: validPair(a, b) == nil}
+		v := jobView{jobData: j.jobData, Warning: j.warning, Connected: validSyncPair(a, b) == nil}
 		v.Runs = slices.Clone(j.Runs)
 		if a != nil {
 			v.Source = a.Info.ID
@@ -405,7 +405,7 @@ func (s *syncService) action(id, action string, c syncConfirmation) (string, err
 		return "", errors.New("任务正在运行")
 	}
 	a, b := s.resolve(j)
-	if err := validPair(a, b); err != nil {
+	if err := validSyncPair(a, b); err != nil {
 		return "", err
 	}
 	if c.Token == "" {
@@ -434,7 +434,7 @@ func (s *syncService) tick(now time.Time) {
 			continue
 		}
 		a, b := s.resolve(j)
-		if validPair(a, b) != nil {
+		if validSyncPair(a, b) != nil {
 			s.failSchedule(j, "连接不可用，调度已暂停")
 			continue
 		}

@@ -109,13 +109,20 @@ function Editor({
   const choices = sources.filter((s) =>
     kind === 'replication'
       ? ['mysql', 'postgres'].includes(s.kind)
-      : s.kind !== 'redis' && (kind !== 'compare' || !s.syncOnly),
+      : s.kind !== 'redis' &&
+        !(kind === 'compare' && s.kind === 'clickhouse') &&
+        (kind !== 'compare' || !s.syncOnly),
   )
   const [name, rename] = useState(initial.name || '')
   const [source, choose] = useState(initial.source ?? choices[0]?.id ?? '')
   const src = choices.find((s) => s.id === source)
   const targets = sources.filter(
-    (s) => s.kind !== 'redis' && s.id !== source && s.demo === src?.demo && (!s.demo || s.syncOnly),
+    (s) =>
+      s.kind !== 'redis' &&
+      s.id !== source &&
+      s.demo === src?.demo &&
+      (!s.demo || s.syncOnly) &&
+      !(kind === 'compare' && s.kind === 'clickhouse'),
   )
   const [target, dest] = useState(initial.target ?? targets[0]?.id ?? '')
   const [sql, edit] = useState(initial.sql || '')
@@ -326,6 +333,7 @@ function Editor({
               </div>
               <small>
                 逐表读取两端快照，按主键校验。无主键或字段不匹配时标为未完整核验。只记录差异计数，不修复数据。建议在低峰期运行。
+                ClickHouse 暂不支持一致性校验。
               </small>
             </>
           )}

@@ -436,7 +436,14 @@ function App({ identity }: { identity: Identity }) {
     try {
       const { format } = await import('sql-formatter')
       const text = format(current.text, {
-        language: src?.kind === 'postgres' ? 'postgresql' : src?.kind === 'mysql' ? 'mysql' : 'sqlite',
+        language:
+          src?.kind === 'postgres'
+            ? 'postgresql'
+            : src?.kind === 'mysql'
+              ? 'mysql'
+              : src?.kind === 'clickhouse'
+                ? 'sql'
+                : 'sqlite',
         keywordCase: 'upper',
         tabWidth: 4,
       })

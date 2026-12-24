@@ -32,7 +32,7 @@ export function attributes(p?: Profile): Attributes {
   }
 }
 export function parameters(p: Profile): Config {
-  const { name, kind, host, port, user, database, tls, writable } = p
-  return { name, kind, host, port, user, database, tls, writable, password: '' }
+  const { name, kind, protocol, host, port, user, database, tls, writable } = p
+  return { name, kind, protocol, host, port, user, database, tls, writable, password: '' }
 }
 export type Destination = 'live' | 'alerts' | 'inspection' | 'backup'

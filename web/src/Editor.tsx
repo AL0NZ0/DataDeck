@@ -6,7 +6,7 @@ import {
   completionKeymap,
 } from '@codemirror/autocomplete'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
-import { MySQL, PostgreSQL, SQLite, sql } from '@codemirror/lang-sql'
+import { MySQL, PostgreSQL, SQLite, StandardSQL, sql } from '@codemirror/lang-sql'
 import { bracketMatching, HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { Compartment, EditorState } from '@codemirror/state'
 import {
@@ -35,7 +35,14 @@ function language(kind: Kind, tables?: Table[]) {
   const schema = Object.fromEntries((tables || []).map((t) => [t.name, t.fields.map((f) => f.name)]))
   return [
     sql({
-      dialect: kind === 'postgres' ? PostgreSQL : kind === 'mysql' ? MySQL : SQLite,
+      dialect:
+        kind === 'postgres'
+          ? PostgreSQL
+          : kind === 'mysql'
+            ? MySQL
+            : kind === 'clickhouse'
+              ? StandardSQL
+              : SQLite,
       schema,
       upperCaseKeywords: true,
     }),

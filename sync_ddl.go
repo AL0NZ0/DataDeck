@@ -108,7 +108,12 @@ func (s *syncService) claimChange(c syncConfirmation, create bool) (changeTicket
 	if !ok || (t.kind == "create") != create || !time.Now().Before(t.expires) || b == nil || c.Confirm != b.Info.Name || s.ctx.Err() != nil {
 		return t, nil, nil, errors.New("确认已失效或目标连接名不匹配，请重新预览")
 	}
-	if err := validPair(a, b); err != nil {
+	if create {
+		if err := validSyncPair(a, b); err != nil {
+			return t, nil, nil, err
+		}
+	} else if err := validPair(a, b); err != nil {
+		// Comparison repair keeps the stricter compare pair validation.
 		return t, nil, nil, err
 	}
 	if s.creating != nil || s.targetBusy(b) {
@@ -200,7 +205,7 @@ func ddlErrorCode(err error) string {
 
 func buildDDL(ctx context.Context, src, dst *source, req ddlRequest, conn *sql.Conn) ([]ddlTable, [32]byte, error) {
 	var zero [32]byte
-	if err := validPair(src, dst); err != nil {
+	if err := validSyncPair(src, dst); err != nil {
 		return nil, zero, err
 	}
 	if len(req.Tables) < 1 || len(req.Tables) > 100 {
@@ -234,6 +239,11 @@ func buildDDL(ctx context.Context, src, dst *source, req ddlRequest, conn *sql.C
 		t, ok := from[tableKey(item.Namespace, item.Name)]
 		if !ok || item.Cursor != "" {
 			return nil, zero, errors.New("所选源表不存在或不是普通表，请刷新重试")
+		}
+		if clickHouseKind(src) {
+			if err = validateClickHouseSyncTable(t); err != nil {
+				return nil, zero, fmt.Errorf("%s：%w", tableTitle(t.Namespace, t.Name), err)
+			}
 		}
 		target := table{Name: t.Name, Namespace: targetNamespace(t.Namespace, dst)}
 		full := tableTitle(target.Namespace, target.Name)

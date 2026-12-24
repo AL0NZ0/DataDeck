@@ -17,7 +17,7 @@ import { attributes, environments, parameters, Profile, Environment } from './pr
 import { DbIcon, Modal, SearchBox, Toggle } from './ui'
 
 type Close = { close: () => void }
-const ports = { mysql: 3306, postgres: 5432, redis: 6379 }
+const ports = { mysql: 3306, postgres: 5432, redis: 6379, clickhouse: 9000 }
 const initial: Config = {
   kind: 'mysql',
   name: '',
@@ -35,7 +35,10 @@ export function Connection({
   saved,
   profile,
 }: Close & { connected?: (src: Source) => void; saved?: (p: Profile) => void; profile?: Profile }) {
-  const [cfg, setCfg] = useState(profile ? parameters(profile) : initial)
+  const [cfg, setCfg] = useState(() => {
+    const c = profile ? parameters(profile) : initial
+    return c.kind === 'clickhouse' ? { ...c, writable: false } : c
+  })
   const [fields, setFields] = useState(attributes(profile))
   const [keep, setKeep] = useState(!!profile?.hasPassword)
   const production = fields.environment === 'prod'
@@ -47,7 +50,9 @@ export function Connection({
   const request = useRef<AbortController>()
   useEffect(() => () => request.current?.abort(), [])
   function update(p: Partial<Config>) {
-    setCfg({ ...cfg, ...p })
+    const next = { ...cfg, ...p }
+    if (next.kind === 'clickhouse') next.writable = false
+    setCfg(next)
     setFeedback({ ok: false, message: '' })
   }
   async function submit(test: boolean) {
@@ -81,6 +86,8 @@ export function Connection({
     }
   }
   const redis = cfg.kind === 'redis'
+  const clickhouse = cfg.kind === 'clickhouse'
+  const protocol = cfg.protocol ?? 'native'
   return (
     <Modal
       title={persist ? (profile ? '编辑资产' : '新建资产') : '新建连接'}
@@ -102,9 +109,27 @@ export function Connection({
                   key={kind}
                   type="button"
                   className={cfg.kind === kind ? 'selected' : ''}
-                  onClick={() =>
-                    update({ ...initial, kind, port: ports[kind], database: kind === 'redis' ? '0' : '' })
-                  }
+                  onClick={() => {
+                    if (kind === 'clickhouse') {
+                      update({
+                        ...initial,
+                        kind,
+                        protocol: 'native',
+                        port: 9000,
+                        user: 'default',
+                        database: 'default',
+                        writable: false,
+                      })
+                    } else {
+                      update({
+                        ...initial,
+                        kind,
+                        port: ports[kind],
+                        database: kind === 'redis' ? '0' : '',
+                        protocol: undefined,
+                      })
+                    }
+                  }}
                 >
                   <DbIcon kind={kind} size={20} />
                   {engines[kind]}
@@ -146,6 +171,22 @@ export function Connection({
                 />
               </label>
             </div>
+            {clickhouse && (
+              <label>
+                连接协议
+                <select
+                  aria-label="连接协议"
+                  value={protocol}
+                  onChange={(e) => {
+                    const value = e.target.value as 'native' | 'http'
+                    update({ protocol: value, port: value === 'http' ? 8123 : 9000 })
+                  }}
+                >
+                  <option value="native">Native（默认端口 9000）</option>
+                  <option value="http">HTTP（默认端口 8123）</option>
+                </select>
+              </label>
+            )}
             <div className="form-row">
               <label>
                 用户名
@@ -198,13 +239,19 @@ export function Connection({
                 <ShieldCheck size={16} />
                 只读模式
                 <Toggle
-                  disabled={persist && production}
+                  disabled={clickhouse || (persist && production)}
                   label="只读模式"
-                  on={!cfg.writable}
+                  on={clickhouse || !cfg.writable}
                   set={(on) => update({ writable: !on })}
                 />
               </div>
             </div>
+            {clickhouse && (
+              <div className="warning">
+                ClickHouse
+                当前仅支持只读接入：可用于查询、导出、监控、巡检、告警与同步源，不支持写入、变更工单、数据比对与备份恢复。
+              </div>
+            )}
             {persist && production && <p className="warning">生产资产强制只读，同一目标不能另建可写连接。</p>}
             {cfg.writable && (
               <div className="warning">

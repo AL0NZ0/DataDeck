@@ -45,6 +45,9 @@ type restorePreview struct {
 }
 
 func validRestore(e backupEntry, dst *source) error {
+	if e.Kind == "clickhouse" || clickHouseKind(dst) {
+		return errClickHouseBackup
+	}
 	if !isSQL(dst) || e.Kind != dst.Info.Kind || e.Demo != dst.Info.Demo {
 		return errors.New("请连接与备份相同引擎的目标库，演示库与外部库相互隔离")
 	}

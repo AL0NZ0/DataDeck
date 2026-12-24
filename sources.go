@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -32,6 +33,7 @@ type info struct {
 	Writable    bool   `json:"writable"`
 	Demo        bool   `json:"demo"`
 	TLS         bool   `json:"tls"`
+	Protocol    string `json:"protocol,omitempty"`
 	SyncOnly    bool   `json:"syncOnly,omitempty"`
 }
 
@@ -44,6 +46,7 @@ type config struct {
 	Password string `json:"password,omitempty"`
 	Database string `json:"database"`
 	TLS      bool   `json:"tls"`
+	Protocol string `json:"protocol,omitempty"`
 	Writable bool   `json:"writable"`
 }
 
@@ -200,7 +203,7 @@ func (c *config) normalize() error {
 	if c.Kind != "redis" && (c.User == "" || c.Database == "") {
 		return errors.New("请输入用户名和数据库名")
 	}
-	if !slices.Contains([]string{"mysql", "postgres", "redis"}, c.Kind) {
+	if !slices.Contains([]string{"mysql", "postgres", "redis", "clickhouse"}, c.Kind) {
 		return errors.New("不支持的数据库类型")
 	}
 	if len(c.User) > 256 || len(c.Database) > 256 || len(c.Password) > 8192 || strings.ContainsAny(c.Name+c.User+c.Database, "\r\n\x00") {
@@ -211,6 +214,24 @@ func (c *config) normalize() error {
 		if err != nil || index < 0 {
 			return errors.New("Redis DB 必须为非负整数")
 		}
+	}
+	if c.Kind == "clickhouse" {
+		c.Protocol = strings.ToLower(strings.TrimSpace(c.Protocol))
+		if c.Protocol == "" {
+			if c.Port == 8123 || c.Port == 8443 {
+				c.Protocol = "http"
+			} else {
+				c.Protocol = "native"
+			}
+		}
+		if c.Protocol != "native" && c.Protocol != "http" {
+			return errors.New("ClickHouse 连接协议仅支持 native 或 http")
+		}
+		if c.Writable {
+			return errors.New("ClickHouse 当前仅支持只读接入，不支持写入与变更工单")
+		}
+	} else {
+		c.Protocol = ""
 	}
 	return nil
 }
@@ -227,7 +248,7 @@ func openSource(ctx context.Context, c config) (*source, error) {
 		return nil, err
 	}
 	addr := net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
-	s := &source{Info: info{ID: rand.Text(), Name: c.Name, Kind: c.Kind, Database: c.Database, Writable: c.Writable, TLS: c.TLS}}
+	s := &source{Info: info{ID: rand.Text(), Name: c.Name, Kind: c.Kind, Database: c.Database, Writable: c.Writable, TLS: c.TLS, Protocol: c.Protocol}}
 	s.endpoint = endpointKey(c)
 	s.identity = connectionIdentity(c)
 	switch c.Kind {
@@ -266,6 +287,24 @@ func openSource(ctx context.Context, c config) (*source, error) {
 			opts.TLSConfig = &tls.Config{ServerName: c.Host, MinVersion: tls.VersionTLS12}
 		}
 		s.cache = redis.NewClient(opts)
+	case "clickhouse":
+		opts := &clickhouse.Options{
+			Protocol:        clickhouse.Native,
+			Addr:            []string{addr},
+			Auth:            clickhouse.Auth{Database: c.Database, Username: c.User, Password: c.Password},
+			DialTimeout:     6 * time.Second,
+			ReadTimeout:     60 * time.Second,
+			MaxOpenConns:    4,
+			MaxIdleConns:    2,
+			ConnMaxLifetime: 10 * time.Minute,
+		}
+		if c.Protocol == "http" {
+			opts.Protocol = clickhouse.HTTP
+		}
+		if c.TLS {
+			opts.TLS = &tls.Config{ServerName: c.Host, MinVersion: tls.VersionTLS12}
+		}
+		s.db = clickhouse.OpenDB(opts)
 	default:
 		return nil, errors.New("不支持的数据库类型")
 	}
@@ -323,6 +362,11 @@ func (s *source) schema(ctx context.Context) ([]table, error) {
 		JOIN pg_catalog.pg_class rel ON rel.relnamespace=ns.oid AND rel.relname=t.table_name
 		JOIN pg_catalog.pg_attribute att ON att.attrelid=rel.oid AND att.attname=c.column_name
 		WHERE t.table_schema NOT IN ('pg_catalog','information_schema') ORDER BY t.table_schema,t.table_name,c.ordinal_position LIMIT 20001`
+	case "clickhouse":
+		stmt = `SELECT '',t.name,t.engine IN ('View','MaterializedView','LiveView','WindowView'),c.name,c.type,
+		c.is_in_primary_key > 0,c.default_kind IN ('MATERIALIZED','ALIAS','EPHEMERAL'),t.engine
+		FROM system.tables t JOIN system.columns c ON t.database=c.database AND t.name=c.table
+		WHERE t.database=currentDatabase() AND t.name NOT LIKE '.inner%' ORDER BY t.name,c.position LIMIT 20001`
 	default:
 		return []table{}, nil
 	}

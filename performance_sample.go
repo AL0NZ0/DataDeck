@@ -80,6 +80,8 @@ func samplePerformance(parent context.Context, src *source) liveSnapshot {
 		query = "SELECT page_count*page_size FROM pragma_page_count,pragma_page_size"
 	case "redis":
 		size.Float64, size.Valid = snap.Values["memory"]
+	case "clickhouse":
+		query = "SELECT coalesce(sum(bytes_on_disk),0) FROM system.parts WHERE active AND database = currentDatabase()"
 	}
 	if query != "" && src.db.QueryRowContext(ctx, query).Scan(&size) != nil {
 		size.Valid = false

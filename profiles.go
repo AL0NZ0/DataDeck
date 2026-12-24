@@ -358,7 +358,7 @@ func serverVersion(parent context.Context, src *source) string {
 				break
 			}
 		}
-	case "mysql", "postgres":
+	case "mysql", "postgres", "clickhouse":
 		query := "SELECT VERSION()"
 		if src.Info.Kind == "postgres" {
 			query = "SHOW server_version"

@@ -50,12 +50,15 @@ export const metricNames: Record<string, string> = {
   completed: '工作台请求',
   failed: '失败请求',
   avgMs: '平均耗时',
+  parts: '活跃 Parts',
+  mutations: '未完成 Mutation',
 }
 export const metrics: Record<Kind, string[]> = {
   mysql: ['latency', 'connections', 'active', 'waiting', 'qps', 'tps', 'slowTotal', 'cacheHit'],
   postgres: ['latency', 'connections', 'active', 'waiting', 'tps', 'slowActive', 'cacheHit'],
   redis: ['latency', 'connections', 'blocked', 'memory', 'qps', 'slowTotal', 'cacheHit'],
   sqlite: ['latency', 'connections', 'active', 'completed', 'failed', 'qps', 'avgMs', 'slowTotal'],
+  clickhouse: ['latency', 'qps', 'active', 'connections', 'slowActive', 'memory', 'parts', 'mutations'],
 }
 export function nameFor(key: string, kind: Kind) {
   if (kind === 'redis' && key === 'slowTotal') return '慢日志条数'
@@ -65,6 +68,12 @@ export function nameFor(key: string, kind: Kind) {
   if (kind === 'sqlite' && key === 'qps') return '请求速率'
   if (kind === 'mysql' && key === 'tps') return '显式事务 TPS'
   if (kind === 'mysql' && key === 'active') return '运行线程'
+  if (kind === 'clickhouse' && key === 'qps') return '查询速率'
+  if (kind === 'clickhouse' && key === 'connections') return '当前连接'
+  if (kind === 'clickhouse' && key === 'active') return '运行中查询'
+  if (kind === 'clickhouse' && key === 'slowActive') return '慢查询 ≥5s'
+  if (kind === 'clickhouse' && key === 'parts') return '活跃 Parts'
+  if (kind === 'clickhouse' && key === 'mutations') return '未完成 Mutation'
   return metricNames[key]
 }
 export function metricUnit(key: string) {

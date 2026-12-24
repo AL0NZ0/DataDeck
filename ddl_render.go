@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -55,6 +56,9 @@ var (
 )
 
 func (d ddlDialect) typeSQL(c ddlColumn) (string, error) {
+	if d.from == "clickhouse" {
+		return d.clickHouseTypeSQL(c)
+	}
 	t := strings.ToLower(c.Type)
 	m := typeParts.FindStringSubmatch(t)
 	if m == nil {
@@ -163,6 +167,211 @@ func (d ddlDialect) typeSQL(c ddlColumn) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("无法无歧义转换 %s，请手工建表", c.Type)
+}
+
+// clickHouseTypeSQL maps the scalar ClickHouse types accepted by the sync
+// validator onto MySQL or PostgreSQL columns. Composite, generated and wide
+// integer types stay manual until their value round-trip is verified.
+func (d ddlDialect) clickHouseTypeSQL(c ddlColumn) (string, error) {
+	bad := fmt.Errorf("不支持自动映射类型 %s，请手工建表", c.Type)
+	t := clickHouseTypeBase(c.Type)
+	base, args := t, ""
+	if i := strings.IndexByte(t, '('); i >= 0 {
+		if !strings.HasSuffix(t, ")") {
+			return "", bad
+		}
+		base, args = strings.TrimSpace(t[:i]), strings.TrimSpace(t[i+1:len(t)-1])
+	}
+	if args == "" && strings.ContainsAny(base, " \t") {
+		return "", bad
+	}
+	split := func() []string {
+		out := []string{}
+		for _, p := range strings.Split(args, ",") {
+			out = append(out, strings.TrimSpace(p))
+		}
+		return out
+	}
+	integer := func() (string, bool, int) {
+		// returns target-neutral kind and whether it is unsigned
+		switch base {
+		case "int8", "uint8":
+			return "8", strings.HasPrefix(base, "u"), 0
+		case "int16", "uint16":
+			return "16", strings.HasPrefix(base, "u"), 0
+		case "int32", "uint32":
+			return "32", strings.HasPrefix(base, "u"), 0
+		case "int64", "uint64":
+			return "64", strings.HasPrefix(base, "u"), 0
+		}
+		return "", false, 0
+	}
+	if width, unsigned, _ := integer(); width != "" {
+		if args != "" {
+			return "", bad
+		}
+		if d.to == "mysql" {
+			name := map[string]string{"8": "TINYINT", "16": "SMALLINT", "32": "INT", "64": "BIGINT"}[width]
+			if unsigned {
+				name += " UNSIGNED"
+			}
+			return name, nil
+		}
+		if d.to == "postgres" {
+			if width == "64" && unsigned {
+				return "NUMERIC(20,0)", nil
+			}
+			name := map[string]string{"8": "SMALLINT", "16": "SMALLINT", "32": "INTEGER", "64": "BIGINT"}[width]
+			if unsigned && (width == "16" || width == "32") {
+				name = map[string]string{"16": "INTEGER", "32": "BIGINT"}[width]
+			}
+			return name, nil
+		}
+		return "", bad
+	}
+	switch base {
+	case "float32", "float64":
+		if args != "" {
+			return "", bad
+		}
+		if d.to == "mysql" {
+			if base == "float32" {
+				return "FLOAT", nil
+			}
+			return "DOUBLE", nil
+		}
+		if d.to == "postgres" {
+			if base == "float32" {
+				return "REAL", nil
+			}
+			return "DOUBLE PRECISION", nil
+		}
+	case "bool", "boolean":
+		if args != "" {
+			return "", bad
+		}
+		if d.to == "mysql" {
+			return "TINYINT(1)", nil
+		}
+		if d.to == "postgres" {
+			return "BOOLEAN", nil
+		}
+	case "string":
+		if args != "" {
+			return "", bad
+		}
+		if d.to == "mysql" {
+			return "LONGTEXT", nil
+		}
+		if d.to == "postgres" {
+			return "TEXT", nil
+		}
+	case "enum8", "enum16":
+		if !strings.HasPrefix(args, "'") {
+			return "", bad
+		}
+		if d.to == "mysql" {
+			return "LONGTEXT", nil
+		}
+		if d.to == "postgres" {
+			return "TEXT", nil
+		}
+	case "ipv4", "ipv6":
+		if args != "" {
+			return "", bad
+		}
+		if d.to == "mysql" || d.to == "postgres" {
+			return "VARCHAR(45)", nil
+		}
+	case "uuid":
+		if args != "" {
+			return "", bad
+		}
+		if d.to == "mysql" {
+			return "CHAR(36)", nil
+		}
+		if d.to == "postgres" {
+			return "UUID", nil
+		}
+	case "date", "date32":
+		if args != "" {
+			return "", bad
+		}
+		if d.to == "mysql" || d.to == "postgres" {
+			return "DATE", nil
+		}
+	case "datetime", "datetime64":
+		precision := "0"
+		if base == "datetime64" {
+			precision = "3"
+			if args != "" {
+				precision = split()[0]
+			}
+			if !regexp.MustCompile(`^[0-9]$`).MatchString(precision) {
+				return "", bad
+			}
+		} else if args != "" {
+			return "", bad
+		}
+		if precision > "6" {
+			return "", fmt.Errorf("时间精度 %s 超过目标库 6 位，请手工建表", precision)
+		}
+		if d.to == "mysql" {
+			if precision == "0" {
+				return "DATETIME", nil
+			}
+			return "DATETIME(" + precision + ")", nil
+		}
+		if d.to == "postgres" {
+			if precision == "0" {
+				return "TIMESTAMP WITHOUT TIME ZONE", nil
+			}
+			return "TIMESTAMP(" + precision + ") WITHOUT TIME ZONE", nil
+		}
+	}
+	if strings.HasPrefix(base, "decimal") {
+		parts := split()
+		precision, scale := 0, 0
+		var err error
+		switch base {
+		case "decimal":
+			if len(parts) != 2 {
+				return "", bad
+			}
+			precision, err = strconv.Atoi(parts[0])
+			if err != nil {
+				return "", bad
+			}
+			scale, err = strconv.Atoi(parts[1])
+			if err != nil {
+				return "", bad
+			}
+		case "decimal32", "decimal64", "decimal128", "decimal256":
+			if len(parts) != 1 {
+				return "", bad
+			}
+			precision = map[string]int{"decimal32": 9, "decimal64": 18, "decimal128": 38, "decimal256": 76}[base]
+			scale, err = strconv.Atoi(parts[0])
+			if err != nil {
+				return "", bad
+			}
+		default:
+			return "", bad
+		}
+		if precision < 1 || scale < 0 || scale > precision || precision > 76 {
+			return "", bad
+		}
+		if d.to == "mysql" {
+			if precision > 65 || scale > 30 {
+				return "", fmt.Errorf("Decimal 精度 %d,%d 超出 MySQL 上限，请手工建表", precision, scale)
+			}
+			return fmt.Sprintf("DECIMAL(%d,%d)", precision, scale), nil
+		}
+		if d.to == "postgres" {
+			return fmt.Sprintf("NUMERIC(%d,%d)", precision, scale), nil
+		}
+	}
+	return "", bad
 }
 
 // Source expressions are never concatenated as executable SQL. Parse only
@@ -276,6 +485,9 @@ func (d ddlDialect) columnSQL(name string, c ddlColumn, out *ddlTable) (def, com
 	if d.from == "mysql" && d.to == "postgres" && strings.Contains(c.Type, "unsigned") {
 		out.Warnings = append(out.Warnings, c.Name+" 转为有符号类型，请核对范围，特别是 BIGINT 上限。")
 	}
+	if d.from == "clickhouse" && d.to == "postgres" && clickHouseTypeBase(c.Type) == "uint64" {
+		out.Warnings = append(out.Warnings, c.Name+" 为无符号 64 位整数，转为 NUMERIC(20,0)，请核对下游读写。")
+	}
 	if c.Comment != "" {
 		out.Comments++
 		switch d.to {
@@ -341,6 +553,16 @@ func (d ddlDialect) render(t table, shape ddlShape) (ddlTable, error) {
 	}
 	out.Statements = append([]string{stmt}, post...)
 	out.Statements = append(out.Statements, comments...)
+	if d.from == "clickhouse" {
+		out.Warnings = append(out.Warnings, "ClickHouse 的排序键不是唯一约束，未生成主键或二级索引。")
+		for _, c := range shape.Columns {
+			base := clickHouseTypeBase(c.Type)
+			if base == "date" || base == "date32" || strings.HasPrefix(base, "datetime") {
+				out.Warnings = append(out.Warnings, "时间字段将按 UTC 写入目标库，请核对目标库会话时区。")
+				break
+			}
+		}
+	}
 	return out, nil
 }
 

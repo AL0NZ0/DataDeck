@@ -1,0 +1,235 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"strings"
+	"testing"
+)
+
+// Unit tests for the ClickHouse sync source support. No ClickHouse or SQL
+// server is contacted: only pure validators and plan preconditions are used.
+
+func TestClickHouseTypeFamily(t *testing.T) {
+	cases := []struct{ in, want string }{
+		// ClickHouse scalars and Nullable/LowCardinality wrappers.
+		{"Nullable(Int64)", "int"},
+		{"Int8", "int"},
+		{"Int256", "int"},
+		{"Nullable(UInt32)", "int"},
+		{"UInt64", "int"},
+		{"UInt256", "int"},
+		{"LowCardinality(String)", "text"},
+		{"Nullable(LowCardinality(String))", "text"},
+		{"LowCardinality(Nullable(String))", "text"},
+		{"String", "text"},
+		{"FixedString(16)", "text"},
+		{"Enum8('a' = 1, 'b' = 2)", "text"},
+		{"Enum16('x' = 1)", "text"},
+		{"IPv4", "text"},
+		{"Nullable(IPv6)", "text"},
+		{"Date", "date"},
+		{"Date32", "date"},
+		{"DateTime", "date"},
+		{"DateTime('UTC')", "date"},
+		{"DateTime64(3)", "date"},
+		{"Nullable(DateTime64(3, 'UTC'))", "date"},
+		{"Float32", "float"},
+		{"Float64", "float"},
+		{"Decimal(18, 2)", "decimal"},
+		{"Decimal64(4)", "decimal"},
+		{"Decimal256(76)", "decimal"},
+		{"Bool", "boolean"},
+		{"Nullable(Bool)", "boolean"},
+		{"UUID", "uuid"},
+		{"Nullable(UUID)", "uuid"},
+		// Existing MySQL/PostgreSQL/SQLite families must not move.
+		{"tinyint(1)", "int"},
+		{"bigint unsigned", "int"},
+		{"character varying(255)", "text"},
+		{"timestamp without time zone", "date"},
+		{"numeric(18,2)", "decimal"},
+		{"double precision", "float"},
+		{"bytea", "binary"},
+		{"jsonb", "jsonb"},
+		// Composite types fall through unchanged; plan validation rejects them.
+		{"Array(UInt8)", "array(uint8)"},
+		{"Map(String, UInt64)", "map(string, uint64)"},
+	}
+	for _, c := range cases {
+		if got := typeFamily(c.in); got != c.want {
+			t.Errorf("typeFamily(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestClickHouseCompatibleColumns(t *testing.T) {
+	compatible := [][2]string{
+		{"Nullable(Int64)", "bigint"},
+		{"UInt64", "bigint unsigned"},
+		{"Int32", "int"},
+		{"String", "varchar(255)"},
+		{"Nullable(String)", "longtext"},
+		{"LowCardinality(String)", "text"},
+		{"FixedString(16)", "char(16)"},
+		{"DateTime64(3)", "datetime(6)"},
+		{"Nullable(DateTime64(3, 'UTC'))", "datetime"},
+		{"Date32", "date"},
+		{"Decimal(18, 2)", "decimal(18,2)"},
+		{"Decimal64(4)", "numeric(10,4)"},
+		{"Float64", "double"},
+		{"Nullable(Float32)", "float"},
+		{"Bool", "tinyint(1)"},
+		{"Nullable(Bool)", "tinyint(1)"},
+		{"Bool", "boolean"},
+		{"UUID", "uuid"},
+		{"UUID", "char(36)"},
+		{"Enum8('a' = 1)", "varchar(20)"},
+		{"IPv4", "varchar(45)"},
+	}
+	for _, c := range compatible {
+		if !compatibleColumn(c[0], c[1]) {
+			t.Errorf("compatibleColumn(%q, %q) = false, want true", c[0], c[1])
+		}
+	}
+	incompatible := [][2]string{
+		{"Array(UInt8)", "varchar(255)"},
+		{"Map(String, UInt64)", "text"},
+		{"String", "bigint"},
+		{"UUID", "varchar(36)"},
+		{"Bool", "bigint"},
+	}
+	for _, c := range incompatible {
+		if compatibleColumn(c[0], c[1]) {
+			t.Errorf("compatibleColumn(%q, %q) = true, want false", c[0], c[1])
+		}
+	}
+}
+
+func TestClickHouseCompositeTypesRejected(t *testing.T) {
+	composite := []string{
+		"Array(String)",
+		"Nullable(Array(UInt8))",
+		"LowCardinality(Nullable(Tuple(UInt8, String)))",
+		"Map(String, UInt64)",
+		"Tuple(String, UInt8)",
+		"Nested(a UInt8, b String)",
+		"JSON",
+		"Variant(String, UInt64)",
+		"SimpleAggregateFunction(sum, UInt64)",
+		"AggregateFunction(sum, UInt64)",
+	}
+	for _, typ := range composite {
+		if !isClickHouseCompositeType(typ) {
+			t.Errorf("isClickHouseCompositeType(%q) = false, want true", typ)
+		}
+	}
+	scalar := []string{
+		"String", "Nullable(Int64)", "LowCardinality(String)",
+		"DateTime64(3, 'UTC')", "Decimal(18, 2)", "UUID", "Bool", "IPv4",
+		"FixedString(16)", "Enum8('a' = 1)", "Int256", "UInt128",
+	}
+	for _, typ := range scalar {
+		if isClickHouseCompositeType(typ) {
+			t.Errorf("isClickHouseCompositeType(%q) = true, want false", typ)
+		}
+	}
+	err := validateClickHouseSyncTable(table{Name: "events", Fields: []field{
+		{Name: "id", Type: "Nullable(Int64)"},
+		{Name: "tags", Type: "Array(String)"},
+	}})
+	if err == nil || !strings.Contains(err.Error(), "ClickHouse 的 Array/Map/Tuple/Nested 等复合类型暂不支持同步") {
+		t.Fatalf("validateClickHouseSyncTable composite error = %v", err)
+	}
+	if err := validateClickHouseSyncTable(table{Name: "events", Fields: []field{
+		{Name: "id", Type: "Nullable(Int64)"},
+		{Name: "name", Type: "String"},
+		{Name: "at", Type: "DateTime64(3)"},
+	}}); err != nil {
+		t.Fatalf("validateClickHouseSyncTable scalar fields: %v", err)
+	}
+}
+
+func TestClickHousePairValidation(t *testing.T) {
+	// The zero *sql.DB is only a non-nil marker; validation never queries it.
+	ch := &source{Info: info{ID: "ch", Name: "ch", Kind: "clickhouse", Database: "default"}, db: &sql.DB{}}
+	mysqlSrc := &source{Info: info{ID: "my1", Name: "my1", Kind: "mysql", Writable: true, Database: "app"}, db: &sql.DB{}}
+	mysqlDst := &source{Info: info{ID: "my2", Name: "my2", Kind: "mysql", Writable: true, Database: "dw"}, db: &sql.DB{}}
+	pgSrc := &source{Info: info{ID: "pg1", Name: "pg1", Kind: "postgres", Writable: true, Database: "app"}, db: &sql.DB{}}
+	chDst := &source{Info: info{ID: "ch2", Name: "ch2", Kind: "clickhouse", Database: "dw"}, db: &sql.DB{}}
+
+	if err := validSyncPair(ch, mysqlDst); err != nil {
+		t.Errorf("ClickHouse source to MySQL target: %v", err)
+	}
+	if err := validSyncPair(ch, pgSrc); err != nil {
+		t.Errorf("ClickHouse source to PostgreSQL target: %v", err)
+	}
+	if err := validReadPair(mysqlSrc, pgSrc); err != nil {
+		t.Errorf("existing MySQL/PostgreSQL pair must stay valid: %v", err)
+	}
+	if err := validSyncPair(mysqlSrc, chDst); err != errClickHouseSyncTarget {
+		t.Errorf("ClickHouse target = %v, want %v", err, errClickHouseSyncTarget)
+	}
+	if err := validSyncPair(ch, chDst); err != errClickHouseSyncTarget {
+		t.Errorf("ClickHouse to ClickHouse target = %v, want %v", err, errClickHouseSyncTarget)
+	}
+	// Compare and automation compare share validReadPair and must reject
+	// ClickHouse on either side.
+	if err := validReadPair(ch, mysqlDst); err != errClickHouseCompare {
+		t.Errorf("validReadPair(ClickHouse, MySQL) = %v, want %v", err, errClickHouseCompare)
+	}
+	if err := validReadPair(pgSrc, ch); err != errClickHouseCompare {
+		t.Errorf("validReadPair(PostgreSQL, ClickHouse) = %v, want %v", err, errClickHouseCompare)
+	}
+	if err := validPair(ch, mysqlDst); err != errClickHouseCompare {
+		t.Errorf("validPair(ClickHouse, MySQL) = %v, want %v", err, errClickHouseCompare)
+	}
+	if _, err := openComparison(context.Background(), ch, mysqlDst, selection{Name: "events"}); err != errClickHouseCompare {
+		t.Errorf("openComparison(ClickHouse) = %v, want %v", err, errClickHouseCompare)
+	}
+}
+
+func TestClickHousePlanRejectsIncrementalAndTarget(t *testing.T) {
+	ch := &source{Info: info{ID: "ch", Name: "ch", Kind: "clickhouse", Database: "default"}, db: &sql.DB{}}
+	mysqlDst := &source{Info: info{ID: "my2", Name: "my2", Kind: "mysql", Writable: true, Database: "dw"}, db: &sql.DB{}}
+	_, _, err := planSync(context.Background(), ch, mysqlDst, syncSpec{
+		Name: "ch-sync", Source: "ch", Target: "my2", Mode: "incremental",
+		Tables: []selection{{Namespace: "default", Name: "events"}},
+	})
+	if err != errClickHouseIncremental {
+		t.Fatalf("ClickHouse incremental plan error = %v, want %v", err, errClickHouseIncremental)
+	}
+	_, _, err = planSync(context.Background(), mysqlDst, ch, syncSpec{
+		Name: "ch-target", Source: "my2", Target: "ch", Mode: "full",
+		Tables: []selection{{Name: "events"}},
+	})
+	if err != errClickHouseSyncTarget {
+		t.Fatalf("ClickHouse target plan error = %v, want %v", err, errClickHouseSyncTarget)
+	}
+}
+
+func TestClickHouseBackupBlocked(t *testing.T) {
+	ch := &source{Info: info{ID: "ch", Name: "ch", Kind: "clickhouse", Database: "default"}, db: &sql.DB{}}
+	if _, err := chooseTables(context.Background(), ch, "all", nil); err != errClickHouseBackup {
+		t.Errorf("chooseTables(ClickHouse) = %v, want %v", err, errClickHouseBackup)
+	}
+	if err := validRestore(backupEntry{Kind: "clickhouse"}, ch); err != errClickHouseBackup {
+		t.Errorf("validRestore(ClickHouse backup) = %v, want %v", err, errClickHouseBackup)
+	}
+	if err := validRestore(backupEntry{Kind: "mysql"}, ch); err != errClickHouseBackup {
+		t.Errorf("validRestore(ClickHouse target) = %v, want %v", err, errClickHouseBackup)
+	}
+}
+
+func TestClickHouseChangeBlocked(t *testing.T) {
+	ch := &source{Info: info{ID: "ch", Name: "ch", Kind: "clickhouse", Database: "default"}, db: &sql.DB{}}
+	if eligibleChange(ch) {
+		t.Error("eligibleChange(ClickHouse) = true, want false")
+	}
+	if _, err := parseChange("clickhouse", "INSERT INTO events (id) VALUES (1)"); err != errClickHouseChange {
+		t.Errorf("parseChange(clickhouse) = %v, want %v", err, errClickHouseChange)
+	}
+	if _, err := assessChange(context.Background(), ch, "INSERT INTO events (id) VALUES (1)"); err != errClickHouseChange {
+		t.Errorf("assessChange(ClickHouse) = %v, want %v", err, errClickHouseChange)
+	}
+}

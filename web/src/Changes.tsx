@@ -460,7 +460,8 @@ function Detail({
 }
 export function Changes({ sources, initial, clear }: Props) {
   const targets = sources.filter(
-    (s) => s.kind !== 'redis' && s.environment !== 'prod' && (s.writable || s.syncOnly),
+    (s) =>
+      s.kind !== 'redis' && s.kind !== 'clickhouse' && s.environment !== 'prod' && (s.writable || s.syncOnly),
   )
   const [draft, compose] = useState(initial)
   const [book, set] = useState<Book>({ orders: [], keyRequired: false })

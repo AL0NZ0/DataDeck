@@ -17,6 +17,13 @@ type tableRun struct {
 	Cursor string `json:"cursor,omitempty"`
 }
 
+// syncReader is the read side of copyMonitored. *sql.Tx is used for snapshot
+// capable engines; ClickHouse, which has no transactions, uses *sql.DB.
+type syncReader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
 func copyTables(ctx context.Context, src, dst *source, plans []copyPlan, previous map[string]string, progress func(string, int64)) ([]tableRun, map[string]string, error) {
 	return copyMonitored(ctx, src, dst, plans, previous, func(event copyProgress) {
 		if progress != nil && event.Stage == "copying" {
@@ -26,7 +33,7 @@ func copyTables(ctx context.Context, src, dst *source, plans []copyPlan, previou
 }
 
 func copyMonitored(ctx context.Context, src, dst *source, plans []copyPlan, previous map[string]string, progress func(copyProgress)) (results []tableRun, next map[string]string, err error) {
-	if err = validPair(src, dst); err != nil {
+	if err = validSyncPair(src, dst); err != nil {
 		return nil, nil, err
 	}
 	if progress == nil {
@@ -37,15 +44,22 @@ func copyMonitored(ctx context.Context, src, dst *source, plans []copyPlan, prev
 			err = ctx.Err()
 		}
 	}()
-	options := &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}
-	if src.Info.Kind == "sqlite" {
-		options = nil
+	var read syncReader
+	if clickHouseSyncSource(src) {
+		// ClickHouse has no client transactions; read directly from the pool.
+		read = src.db
+	} else {
+		options := &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}
+		if src.Info.Kind == "sqlite" {
+			options = nil
+		}
+		tx, beginErr := src.db.BeginTx(ctx, options)
+		if beginErr != nil {
+			return nil, nil, syncFailure("无法开启源库只读快照", beginErr)
+		}
+		defer tx.Rollback()
+		read = tx
 	}
-	read, err := src.db.BeginTx(ctx, options)
-	if err != nil {
-		return nil, nil, syncFailure("无法开启源库只读快照", err)
-	}
-	defer read.Rollback()
 
 	// Count only this attempt's cursor range, on the very snapshot to be
 	// copied. Keep the target transaction out of the (potentially slow) count.
@@ -183,6 +197,9 @@ func rowQuery(kind string, p copyPlan, last string) (string, []any) {
 		cast := "TEXT"
 		if kind == "mysql" {
 			cast = "CHAR"
+		} else if kind == "clickhouse" {
+			// ClickHouse has no TEXT type; String is its text type.
+			cast = "String"
 		}
 		cols = append(cols, "CAST("+col+" AS "+cast+")")
 	}
@@ -193,7 +210,7 @@ func rowQuery(kind string, p copyPlan, last string) (string, []any) {
 	}
 	return stmt, args
 }
-func copyRows(ctx context.Context, read, write *sql.Tx, sourceKind, targetKind string, p copyPlan, last string, progress func(int64)) (int64, string, error) {
+func copyRows(ctx context.Context, read syncReader, write *sql.Tx, sourceKind, targetKind string, p copyPlan, last string, progress func(int64)) (int64, string, error) {
 	stmt, args := rowQuery(sourceKind, p, last)
 	rows, err := read.QueryContext(ctx, stmt, args...)
 	if err != nil {
@@ -256,6 +273,16 @@ func copyRows(ctx context.Context, read, write *sql.Tx, sourceKind, targetKind s
 			case time.Time:
 				if targetKind == "mysql" {
 					v = data.Format("2006-01-02 15:04:05.999999")
+				}
+			default:
+				if sourceKind == "clickhouse" {
+					// clickhouse-go can return wrapper values (Decimal, UUID,
+					// net.IP, ...); their canonical text is portable.
+					if text, ok := v.(fmt.Stringer); ok {
+						s := text.String()
+						v = s
+						size += len(s)
+					}
 				}
 			}
 			batch = append(batch, v)

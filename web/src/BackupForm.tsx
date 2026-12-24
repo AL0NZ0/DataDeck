@@ -80,6 +80,9 @@ export function BackupForm({
           })
         }}
       >
+        {!sources.length && (
+          <div className="warning">当前没有可用于备份的连接：Redis 与 ClickHouse 暂不支持备份。</div>
+        )}
         <div className="backup-controls">
           <Picker
             title="源库"

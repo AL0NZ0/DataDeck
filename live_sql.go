@@ -77,7 +77,7 @@ func liveSQL(kind, raw string) string {
 	default:
 		return cmd
 	}
-	if (kind != "mysql" && kind != "postgres") || len(raw) > 8192 || !utf8.ValidString(raw) || strings.IndexByte(raw, 0) >= 0 {
+	if (kind != "mysql" && kind != "postgres" && kind != "clickhouse") || len(raw) > 8192 || !utf8.ValidString(raw) || strings.IndexByte(raw, 0) >= 0 {
 		return cmd
 	}
 	s, ok := liveSkip(kind, raw)
@@ -170,7 +170,7 @@ func liveToken(kind, s string) (string, int) {
 
 func liveQuoted(kind, s string) (string, int) {
 	q := s[0]
-	if q == '`' && kind != "mysql" {
+	if q == '`' && kind != "mysql" && kind != "clickhouse" {
 		return "", 0
 	}
 	for i := 1; i < len(s); i++ {
@@ -185,7 +185,7 @@ func liveQuoted(kind, s string) (string, int) {
 			i++
 			continue
 		}
-		if q == '`' || q == '"' && kind == "postgres" {
+		if q == '`' || q == '"' && (kind == "postgres" || kind == "clickhouse") {
 			name := s[1:i]
 			if liveSensitive.MatchString(name) {
 				return "", 0

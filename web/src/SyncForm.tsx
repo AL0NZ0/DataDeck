@@ -104,8 +104,13 @@ export function SyncForm({
     initial?.source || origins.find((s) => !s.demo)?.id || origins[0]?.id || '',
   )
   const src = origins.find((s) => s.id === origin)
+  const clickhouse = src?.kind === 'clickhouse'
   const targets = sources.filter(
-    (s) => s.id !== origin && s.kind !== 'redis' && (src?.demo ? s.syncOnly : !s.demo && s.writable),
+    (s) =>
+      s.id !== origin &&
+      s.kind !== 'redis' &&
+      s.kind !== 'clickhouse' &&
+      (src?.demo ? s.syncOnly : !s.demo && s.writable),
   )
   const [target, setTarget] = useState(initial?.target || '')
   const dest = targets.find((s) => s.id === target) || (src?.demo ? targets[0] : undefined)
@@ -128,6 +133,9 @@ export function SyncForm({
   const [loadError, setLoadError] = useState('')
   const [error, setError] = useState('')
   const locked = !!initial
+  useEffect(() => {
+    if (clickhouse) setMode('full')
+  }, [clickhouse])
   useEffect(() => {
     const abort = new AbortController()
     setLoading(true)
@@ -411,7 +419,7 @@ export function SyncForm({
               <button
                 type="button"
                 aria-pressed={mode === 'incremental'}
-                disabled={locked}
+                disabled={locked || clickhouse}
                 onClick={() => setMode('incremental')}
               >
                 <DatabaseZap size={16} />
@@ -419,9 +427,11 @@ export function SyncForm({
               </button>
             </div>
             <p>
-              {mode === 'full'
-                ? '在同一事务内替换目标表数据，任一表失败则整批回滚。'
-                : '首次合并存量。递增主键仅追新增，更新时间可同步修改。游标不可为空，不同步删除。'}
+              {clickhouse
+                ? 'ClickHouse 仅支持全量同步到 MySQL/PostgreSQL（排序键非唯一，不支持增量）。'
+                : mode === 'full'
+                  ? '在同一事务内替换目标表数据，任一表失败则整批回滚。'
+                  : '首次合并存量。递增主键仅追新增，更新时间可同步修改。游标不可为空，不同步删除。'}
             </p>
           </div>
           <label className="sync-field">

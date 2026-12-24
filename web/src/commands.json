@@ -19,6 +19,14 @@
     "键空间概览": "INFO keyspace",
     "按游标浏览键": "SCAN 0 COUNT 50"
   },
+  "clickhouse": {
+    "数据库版本": "SELECT version();",
+    "数据库列表": "SHOW DATABASES;",
+    "当前库表": "SHOW TABLES;",
+    "表容量排行": "SELECT name, engine, total_rows, total_bytes\nFROM system.tables\nWHERE database = currentDatabase()\nORDER BY total_bytes DESC\nLIMIT 20;",
+    "运行中查询": "SELECT * FROM system.processes ORDER BY elapsed DESC LIMIT 20;",
+    "常用指标": "SELECT name, value FROM system.metrics;"
+  },
   "shop_demo": {
     "按天统计销售额": "SELECT day, total, revenue\nFROM daily_sales\nORDER BY day DESC;",
     "按状态统计订单": "SELECT status, COUNT(*) AS orders, SUM(amount) AS total_amount\nFROM orders\nGROUP BY status\nORDER BY orders DESC;",

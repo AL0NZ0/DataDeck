@@ -53,6 +53,8 @@ func inspectSource(ctx context.Context, src *source, trigger string) inspectionR
 			r.inspectSQLite(ctx, src)
 		case "redis":
 			r.inspectRedis(ctx, src)
+		case "clickhouse":
+			r.inspectCH(ctx, src.db)
 		}
 	}
 	r.Health = scoreInspection(r.Items)

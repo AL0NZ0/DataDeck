@@ -438,6 +438,10 @@ kbd {
 .db-icon.mysql {
   color: #0f8eaa;
 }
+.db-icon.clickhouse {
+  color: #c89000;
+  fill: #fff6d8;
+}
 .dot {
   width: 8px;
   height: 8px;

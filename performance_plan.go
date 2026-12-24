@@ -55,7 +55,7 @@ func (s *performanceService) explain(w http.ResponseWriter, r *http.Request) {
 }
 
 func explainQuery(ctx context.Context, src *source, query string) ([]planNode, error) {
-	prefix := map[string]string{"sqlite": "EXPLAIN QUERY PLAN ", "postgres": "EXPLAIN (FORMAT JSON) ", "mysql": "EXPLAIN FORMAT=TRADITIONAL "}[src.Info.Kind]
+	prefix := map[string]string{"sqlite": "EXPLAIN QUERY PLAN ", "postgres": "EXPLAIN (FORMAT JSON) ", "mysql": "EXPLAIN FORMAT=TRADITIONAL ", "clickhouse": "EXPLAIN "}[src.Info.Kind]
 	if prefix == "" {
 		return nil, errors.New("此连接不支持 SQL 执行计划")
 	}
@@ -120,6 +120,25 @@ func explainQuery(ctx context.Context, src *source, query string) ([]planNode, e
 				levels[id] = node.Depth + 1
 				nodes = append(nodes, node)
 			}
+		case "clickhouse":
+			// One text row per step, indented by depth. Lines are parsed
+			// separately below so only structural fields leave the host.
+			var lines []string
+			for rows.Next() {
+				var line string
+				if rows.Scan(&line) != nil || len(line) > 4096 || len(lines) >= 2*maxPlanNodes {
+					return invalidPlan
+				}
+				lines = append(lines, line)
+			}
+			if rows.Err() != nil {
+				return rows.Err()
+			}
+			parsed, err := clickhousePlan(lines)
+			if err != nil {
+				return err
+			}
+			nodes = parsed
 		}
 		return rows.Err()
 	})
@@ -216,4 +235,57 @@ func sqlitePlan(detail string) planNode {
 		node.Notes = []string{"临时排序或分组"}
 	}
 	return node
+}
+
+// ClickHouse renders EXPLAIN as an indented text tree (two spaces per level in
+// 25.x). Step descriptions may carry expressions and predicate literals, so
+// only the leading step keyword and, for MergeTree reads, the relation name
+// survive. Everything else stays on the server, matching the whitelist used by
+// the PostgreSQL and MySQL parsers.
+var clickHousePlanWord = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{0,63}`)
+var clickHousePlanRelation = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$`)
+
+func clickhousePlan(lines []string) ([]planNode, error) {
+	nodes := []planNode{}
+	var indents []int
+	for _, raw := range lines {
+		line := strings.TrimRight(raw, " \r\t")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if len(nodes) >= maxPlanNodes {
+			return nil, invalidPlan
+		}
+		// Track the stack of observed indentation widths instead of assuming a
+		// fixed number of spaces per level.
+		indent := len(line) - len(strings.TrimLeft(line, " \t"))
+		for len(indents) > 0 && indent <= indents[len(indents)-1] {
+			indents = indents[:len(indents)-1]
+		}
+		if len(indents) >= 40 {
+			return nil, invalidPlan
+		}
+		depth := len(indents)
+		indents = append(indents, indent)
+		text := strings.TrimSpace(line)
+		word := clickHousePlanWord.FindString(text)
+		if word == "" {
+			return nil, invalidPlan
+		}
+		node := planNode{Depth: depth, Operation: word}
+		if word == "ReadFromMergeTree" {
+			rest := strings.TrimSpace(text[len(word):])
+			if len(rest) >= 2 && rest[0] == '(' && rest[len(rest)-1] == ')' {
+				name := strings.TrimSpace(rest[1 : len(rest)-1])
+				if len(name) <= 128 && clickHousePlanRelation.MatchString(name) {
+					node.Relation = name
+				}
+			}
+		}
+		nodes = append(nodes, node)
+	}
+	if len(nodes) == 0 {
+		return nil, invalidPlan
+	}
+	return nodes, nil
 }

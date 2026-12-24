@@ -181,10 +181,12 @@ function Details({
   j,
   inspect,
   compare,
+  comparable,
 }: {
   j: Job
   inspect: (t: Selection) => void
   compare: (s: CompareSelection) => void
+  comparable: boolean
 }) {
   return (
     <div className="sync-details">
@@ -200,20 +202,22 @@ function Details({
               {label(t)}
               {t.cursor && ' · ' + t.cursor + ' = ' + (j.cursors[i] || '尚未推进')}
             </button>
-            <button
-              title={'比对 ' + label(t)}
-              disabled={!j.connected || j.running}
-              onClick={() =>
-                compare({
-                  source: j.source,
-                  target: j.target,
-                  table: { name: t.name, namespace: t.namespace },
-                })
-              }
-            >
-              <SplitSquareHorizontal size={13} />
-              比对
-            </button>
+            {comparable && (
+              <button
+                title={'比对 ' + label(t)}
+                disabled={!j.connected || j.running}
+                onClick={() =>
+                  compare({
+                    source: j.source,
+                    target: j.target,
+                    table: { name: t.name, namespace: t.namespace },
+                  })
+                }
+              >
+                <SplitSquareHorizontal size={13} />
+                比对
+              </button>
+            )}
           </div>
         ))}
       </div>
@@ -522,7 +526,14 @@ export function SyncPage({
                         </button>
                       )}
                     </div>
-                    {show && <Details j={j} inspect={(t) => inspect(j, t)} compare={compare} />}
+                    {show && (
+                      <Details
+                        j={j}
+                        inspect={(t) => inspect(j, t)}
+                        compare={compare}
+                        comparable={sources.find((s) => s.id === j.source)?.kind !== 'clickhouse'}
+                      />
+                    )}
                   </article>
                 )
               })}

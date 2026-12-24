@@ -39,6 +39,14 @@ func alertMetrics(kind string) []alertMetric {
 		return append(m, alertMetric{"active", "运行线程", "", ">=", 30}, alertMetric{"qps", "QPS", "/s", ">=", 1000}, alertMetric{"tps", "显式事务 TPS", "/s", ">=", 500}, alertMetric{"slowRate", "慢查询增长速率", "/s", ">=", 1})
 	case "redis":
 		return append(m, alertMetric{"blocked", "阻塞客户端", "", ">=", 1}, alertMetric{"memory", "已用内存", "MiB", ">=", 1024}, alertMetric{"cacheHit", "键空间命中率", "%", "<", 80}, alertMetric{"qps", "命令速率", "/s", ">=", 10000}, alertMetric{"slowTotal", "慢日志条数", "", ">=", 10})
+	case "clickhouse":
+		return append(m,
+			alertMetric{"active", "运行中查询", "", ">=", 30},
+			alertMetric{"slowActive", "当前慢查询（≥5秒）", "", ">=", 1},
+			alertMetric{"qps", "查询速率", "/s", ">=", 1000},
+			alertMetric{"memory", "已用内存", "MiB", ">=", 1024},
+			alertMetric{"parts", "活跃 Parts", "", ">=", 10000},
+			alertMetric{"mutations", "未完成 Mutation", "", ">=", 1})
 	}
 	return nil
 }

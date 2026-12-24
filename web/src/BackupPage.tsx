@@ -528,7 +528,7 @@ export function BackupPage({
           <>
             <BackupForm
               initialSource={initialSource}
-              sources={sources.filter((s) => s.kind !== 'redis')}
+              sources={sources.filter((s) => s.kind !== 'redis' && s.kind !== 'clickhouse')}
               state={state}
               busy={busy}
               submit={submit}

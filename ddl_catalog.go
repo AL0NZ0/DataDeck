@@ -43,6 +43,8 @@ func readShape(ctx context.Context, s *source, t table) (ddlShape, error) {
 		err = readPGShape(ctx, s.db, t, &shape)
 	case "sqlite":
 		err = readSQLiteShape(ctx, s.db, t, &shape)
+	case "clickhouse":
+		err = readClickHouseShape(ctx, s.db, t, &shape)
 	}
 	if err != nil {
 		return shape, err
@@ -238,4 +240,52 @@ func readSQLiteShape(ctx context.Context, db *sql.DB, t table, d *ddlShape) erro
 		return errIndexes
 	}
 	return nil
+}
+
+func readClickHouseShape(ctx context.Context, db *sql.DB, t table, d *ddlShape) error {
+	rows, err := db.QueryContext(ctx, `SELECT name,type,comment,default_kind,default_expression
+		FROM system.columns WHERE database=currentDatabase() AND table=? ORDER BY position`, t.Name)
+	if err != nil {
+		return errColumns
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var c ddlColumn
+		var kind, expr string
+		if rows.Scan(&c.Name, &c.Type, &c.Comment, &kind, &expr) != nil {
+			return errColumns
+		}
+		switch kind {
+		case "", "DEFAULT":
+		case "MATERIALIZED", "ALIAS", "EPHEMERAL":
+			return fmt.Errorf("列 %s 为 %s 列，请手工建表", c.Name, kind)
+		default:
+			return fmt.Errorf("列 %s 含无法识别的默认值类型，请手工建表", c.Name)
+		}
+		if kind == "DEFAULT" && strings.TrimSpace(expr) != "" {
+			c.Default = sql.NullString{String: expr, Valid: true}
+		}
+		c.NotNull = !clickHouseNullable(c.Type)
+		d.Columns = append(d.Columns, c)
+	}
+	if rows.Err() != nil {
+		return errColumns
+	}
+	return nil
+}
+
+// clickHouseNullable reports whether the outer Nullable wrapper is present,
+// looking through LowCardinality wrappers.
+func clickHouseNullable(typ string) bool {
+	t := strings.ToLower(strings.TrimSpace(typ))
+	for {
+		if _, ok := unwrapClickHouseWrapper(t, "nullable("); ok {
+			return true
+		}
+		inner, ok := unwrapClickHouseWrapper(t, "lowcardinality(")
+		if !ok {
+			return false
+		}
+		t = inner
+	}
 }

@@ -1,15 +1,17 @@
-export type Kind = 'mysql' | 'postgres' | 'redis' | 'sqlite'
+export type Kind = 'mysql' | 'postgres' | 'redis' | 'sqlite' | 'clickhouse'
 export const engines: Record<Kind, string> = {
   mysql: 'MySQL',
   postgres: 'PostgreSQL',
   redis: 'Redis',
   sqlite: 'SQLite',
+  clickhouse: 'ClickHouse',
 }
 export interface Source {
   profileId?: string
   environment?: string
   id: string
   kind: Kind
+  protocol?: 'native' | 'http'
   name: string
   database: string
   demo: boolean
@@ -19,6 +21,7 @@ export interface Source {
 }
 export interface Config {
   kind: Exclude<Kind, 'sqlite'>
+  protocol?: 'native' | 'http'
   name: string
   host: string
   port: number

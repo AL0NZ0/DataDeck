@@ -147,6 +147,9 @@ func (s *source) run(ctx context.Context, q query) (result, error) {
 	// The console cannot issue a write token for SQL. Only the change service
 	// executes DML, rebuilt from the catalog after approval and backup.
 	if write {
+		if s.Info.Kind == "clickhouse" {
+			return out, errors.New("ClickHouse 当前仅支持只读查询，不支持写入或变更工单")
+		}
 		if !eligibleChange(s) {
 			return out, errors.New("当前连接为只读，禁止执行写操作")
 		}
@@ -166,7 +169,7 @@ func (s *source) withRows(ctx context.Context, stmt string, consume func(*sql.Ro
 	var reader interface {
 		QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 	} = s.db
-	if !s.Info.Demo {
+	if !s.Info.Demo && s.Info.Kind != "clickhouse" {
 		tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 		if err != nil {
 			return err
@@ -243,6 +246,9 @@ func (out *result) add(row []any, limit int) bool {
 			if math.IsNaN(value) || math.IsInf(value, 0) {
 				row[i] = fmt.Sprint(value)
 			}
+		}
+		if stringer, ok := row[i].(fmt.Stringer); ok {
+			row[i] = stringer.String()
 		}
 		if str, ok := row[i].(string); ok {
 			if !utf8.ValidString(str) {

@@ -56,30 +56,130 @@ func tableTitle(ns, name string) string {
 	return ns + "." + name
 }
 
+// unwrapClickHouseWrapper removes one Nullable(...) or LowCardinality(...)
+// wrapper when it spans the whole type string.
+func unwrapClickHouseWrapper(t, prefix string) (string, bool) {
+	if !strings.HasPrefix(t, prefix) || !strings.HasSuffix(t, ")") {
+		return "", false
+	}
+	depth := 0
+	for i := len(prefix) - 1; i < len(t); i++ {
+		switch t[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				if i != len(t)-1 {
+					return "", false
+				}
+				return strings.TrimSpace(t[len(prefix) : len(t)-1]), true
+			}
+		}
+	}
+	return "", false
+}
+
+// clickHouseTypeBase lowercases a column type and strips ClickHouse
+// Nullable/LowCardinality wrappers. Other engines' type names pass through
+// unchanged apart from lowercasing.
+func clickHouseTypeBase(typ string) string {
+	t := strings.ToLower(strings.TrimSpace(typ))
+	for {
+		inner, ok := unwrapClickHouseWrapper(t, "nullable(")
+		if !ok {
+			inner, ok = unwrapClickHouseWrapper(t, "lowcardinality(")
+		}
+		if !ok {
+			return t
+		}
+		t = inner
+	}
+}
+
 func typeFamily(typ string) string {
-	t := strings.ToLower(typ)
+	t := clickHouseTypeBase(typ)
 	base, _, _ := strings.Cut(t, "(")
 	base, _, _ = strings.Cut(base, " ")
 	switch base {
-	case "smallint", "int", "mediumint", "tinyint", "bigint", "integer", "int2", "int4", "int8":
+	case "smallint", "int", "mediumint", "tinyint", "bigint", "integer", "int2", "int4", "int8",
+		"int16", "int32", "int64", "int128", "int256",
+		"uint8", "uint16", "uint32", "uint64", "uint128", "uint256":
 		return "int"
-	case "date", "timestamp", "datetime", "timestamptz":
+	case "date", "timestamp", "datetime", "timestamptz", "date32", "datetime64":
 		return "date"
-	case "char", "character", "varchar", "text", "mediumtext", "tinytext", "longtext":
+	case "char", "character", "varchar", "text", "mediumtext", "tinytext", "longtext",
+		"string", "fixedstring", "enum8", "enum16", "ipv4", "ipv6":
 		return "text"
 	case "bytea", "blob", "binary", "varbinary", "tinyblob", "mediumblob", "longblob":
 		return "binary"
-	case "decimal", "numeric":
+	case "decimal", "numeric", "decimal32", "decimal64", "decimal128", "decimal256":
 		return "decimal"
-	case "float", "real", "double":
+	case "float", "real", "double", "float32", "float64":
 		return "float"
+	case "boolean", "bool":
+		return "boolean"
 	}
 	return t
 }
+
+// clickHouseCompositeTypes lists ClickHouse container/special types that no
+// supported sync target can hold as a single scalar value.
+var clickHouseCompositeTypes = map[string]bool{
+	"array": true, "map": true, "tuple": true, "nested": true,
+	"variant": true, "dynamic": true, "json": true, "object": true,
+	"aggregatefunction": true, "simpleaggregatefunction": true,
+	"point": true, "ring": true, "polygon": true, "multipolygon": true,
+	"linestring": true, "multilinestring": true,
+}
+
+func isClickHouseCompositeType(typ string) bool {
+	t := clickHouseTypeBase(typ)
+	base, _, _ := strings.Cut(t, "(")
+	base, _, _ = strings.Cut(base, " ")
+	return clickHouseCompositeTypes[base]
+}
+
+// validateClickHouseSyncTable rejects ClickHouse source columns whose values
+// cannot be copied into a MySQL/PostgreSQL/SQLite column.
+func validateClickHouseSyncTable(t table) error {
+	for _, f := range t.Fields {
+		if f.Generated {
+			return fmt.Errorf("字段 %s 为 MATERIALIZED/ALIAS 生成列，暂不支持同步或自动建表，请手工处理", f.Name)
+		}
+		if isClickHouseCompositeType(f.Type) {
+			return fmt.Errorf("字段 %s 的类型 %s 无法同步：ClickHouse 的 Array/Map/Tuple/Nested 等复合类型暂不支持同步", f.Name, f.Type)
+		}
+	}
+	return nil
+}
+
 func isSQL(s *source) bool {
 	return s != nil && s.db != nil && (s.Info.Kind == "mysql" || s.Info.Kind == "postgres" || s.Info.Kind == "sqlite")
 }
+
+// clickHouseKind reports whether s is a ClickHouse connection, with or
+// without an open handle.
+func clickHouseKind(s *source) bool {
+	return s != nil && s.Info.Kind == "clickhouse"
+}
+
+// clickHouseSyncSource reports whether s can serve as a read-only sync source.
+func clickHouseSyncSource(s *source) bool {
+	return clickHouseKind(s) && s.db != nil
+}
+
+var (
+	errClickHouseCompare     = errors.New("ClickHouse 暂不支持数据比对与结构修复：排序键非唯一约束且不提供事务快照")
+	errClickHouseSyncTarget  = errors.New("ClickHouse 仅支持只读接入，暂不支持作为同步目标")
+	errClickHouseIncremental = errors.New("ClickHouse 排序键不保证唯一，仅支持全量同步")
+)
+
 func validReadPair(src, dst *source) error {
+	// Shared by compare/preview/repair and automation compare checks.
+	if clickHouseKind(src) || clickHouseKind(dst) {
+		return errClickHouseCompare
+	}
 	if !isSQL(src) || !isSQL(dst) {
 		return errors.New("请连接两个 SQL 数据库")
 	}
@@ -94,6 +194,36 @@ func validReadPair(src, dst *source) error {
 
 func validPair(src, dst *source) error {
 	if err := validReadPair(src, dst); err != nil {
+		return err
+	}
+	if dst.Info.Environment == "prod" || !dst.Info.Writable && !dst.Info.SyncOnly {
+		return errors.New("目标连接只读，请使用获授权的可写连接")
+	}
+	return nil
+}
+
+// validSyncReadPair is validReadPair's sync counterpart: a ClickHouse source
+// (read-only, no transactions) may copy into an existing SQL target.
+func validSyncReadPair(src, dst *source) error {
+	if !isSQL(src) && !clickHouseSyncSource(src) || !isSQL(dst) {
+		return errors.New("请连接 ClickHouse 源库与 MySQL、PostgreSQL 或 SQLite 目标库")
+	}
+	if src == dst || src.Info.ID == dst.Info.ID || src.endpoint != "" && src.endpoint == dst.endpoint {
+		return errors.New("源库和目标库不能是同一个数据库")
+	}
+	if src.Info.SyncOnly || src.Info.Demo != dst.Info.Demo || dst.Info.Demo && (!dst.Info.SyncOnly || dst.writer == nil) {
+		return errors.New("示例库只能同步到专用的 sync_demo")
+	}
+	return nil
+}
+
+// validSyncPair accepts ClickHouse only as the source of a sync job and
+// never as its target.
+func validSyncPair(src, dst *source) error {
+	if clickHouseKind(dst) {
+		return errClickHouseSyncTarget
+	}
+	if err := validSyncReadPair(src, dst); err != nil {
 		return err
 	}
 	if dst.Info.Environment == "prod" || !dst.Info.Writable && !dst.Info.SyncOnly {
@@ -157,8 +287,8 @@ func compatibleColumn(from, to string) bool {
 	if typeFamily(from) == typeFamily(to) {
 		return true
 	}
-	switch strings.ToLower(from) {
-	case "boolean":
+	switch clickHouseTypeBase(from) {
+	case "boolean", "bool":
 		return strings.HasPrefix(to, "tinyint(1)")
 	case "uuid":
 		return to == "char(36)"
@@ -169,11 +299,15 @@ func compatibleColumn(from, to string) bool {
 }
 
 func planSync(ctx context.Context, src, dst *source, spec syncSpec) ([]copyPlan, string, error) {
-	if err := validPair(src, dst); err != nil {
+	if err := validSyncPair(src, dst); err != nil {
 		return nil, "", err
 	}
 	if spec.Mode != "full" && spec.Mode != "incremental" {
 		return nil, "", errors.New("请选择全量或增量同步")
+	}
+	// ClickHouse sorting/primary keys are not unique constraints.
+	if clickHouseKind(src) && spec.Mode != "full" {
+		return nil, "", errClickHouseIncremental
 	}
 	if len(spec.Tables) < 1 || len(spec.Tables) > 100 {
 		return nil, "", errors.New("每个任务请选择 1 至 100 张表")
@@ -195,6 +329,11 @@ func planSync(ctx context.Context, src, dst *source, spec syncSpec) ([]copyPlan,
 		t, ok := from[tableKey(item.Namespace, item.Name)]
 		if !ok {
 			return nil, "", errors.New("找不到所选源表，请刷新后重新选择")
+		}
+		if clickHouseKind(src) {
+			if err = validateClickHouseSyncTable(t); err != nil {
+				return nil, "", fmt.Errorf("%s：%w", tableTitle(t.Namespace, t.Name), err)
+			}
 		}
 		ns := targetNamespace(item.Namespace, dst)
 		k := tableKey(ns, t.Name)

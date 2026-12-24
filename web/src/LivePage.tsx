@@ -37,6 +37,8 @@ const notes: Record<Kind, string> = {
     'SQLite 示例仅统计当前服务的工作台请求和读取连接池。连接到 MySQL 或 PostgreSQL 可查看数据库会话、锁链和慢 SQL。',
   redis:
     '统计当前实例。速率含监控流量，慢日志显示当前保留条数。客户端仅展示 ID、状态、空闲时长和最近命令名。',
+  clickhouse:
+    '指标来自 system.metrics / system.events；会话列表来自 system.processes，不提供锁等待与历史慢 SQL 聚合。',
 }
 const colors = ['#296bf2', '#0f9884', '#7653ce', '#d68126', '#1788b4']
 const icons: Record<string, typeof Gauge> = {

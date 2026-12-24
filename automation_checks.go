@@ -78,8 +78,19 @@ func (v automationSpec) validate(a, b *source) error {
 	if _, err := v.Schedule.next(time.Now()); err != nil {
 		return err
 	}
-	if !isSQL(a) {
+	if a == nil || !isSQL(a) && a.Info.Kind != "clickhouse" {
 		return errors.New("请先连接 SQL 数据源")
+	}
+	// ClickHouse connections support SQL checks only. Data comparison needs a
+	// repeatable-read snapshot and replication monitoring assumes MySQL or
+	// PostgreSQL roles, neither of which exists on ClickHouse.
+	if a.Info.Kind == "clickhouse" || b != nil && b.Info.Kind == "clickhouse" {
+		if v.Kind == "compare" {
+			return errors.New("ClickHouse 暂不支持数据比对")
+		}
+	}
+	if a.Info.Kind == "clickhouse" && v.Kind == "replication" {
+		return errors.New("ClickHouse 暂不支持复制监控")
 	}
 	if v.Kind != "sql" && v.SQL != "" || v.Kind != "compare" && (v.Target != "" || len(v.Tables) > 0) {
 		return errors.New("任务参数与类型不一致")

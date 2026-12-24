@@ -35,7 +35,7 @@ func (s *alertService) list(w http.ResponseWriter, _ *http.Request) {
 		}
 	}
 	metrics := map[string][]alertMetric{}
-	for _, k := range []string{"sqlite", "mysql", "postgres", "redis"} {
+	for _, k := range []string{"sqlite", "mysql", "postgres", "redis", "clickhouse"} {
 		metrics[k] = alertMetrics(k)
 	}
 	s.mu.Lock()

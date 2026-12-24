@@ -38,6 +38,7 @@ const units: Record<Kind, string> = {
   postgres: '当前数据库磁盘占用',
   redis: '实例 used_memory 内存用量',
   sqlite: '示例库已分配页大小',
+  clickhouse: '数据分片占用（system.parts）',
 }
 const formatTime = (value: string) => new Date(value).toLocaleString('zh-CN', { hour12: false })
 function space(bytes?: number) {
@@ -131,7 +132,13 @@ function Workload({ kind, items }: { kind: Kind; items: Cost[] }) {
       <div className="perf-line">
         <h2>
           <ChartNoAxesColumn size={17} />
-          {kind === 'redis' ? '命令 CPU 耗时' : kind === 'sqlite' ? '工作台请求耗时' : '慢 SQL 聚合'}
+          {kind === 'redis'
+            ? '命令 CPU 耗时'
+            : kind === 'sqlite'
+              ? '工作台请求耗时'
+              : kind === 'clickhouse'
+                ? '查询耗时聚合'
+                : '慢 SQL 聚合'}
         </h2>
         <span className="grow" />
         <SearchBox label="筛选摘要" value={query} change={search} />
@@ -186,7 +193,11 @@ function Workload({ kind, items }: { kind: Kind; items: Cost[] }) {
         </div>
       ) : (
         <div className="perf-empty">
-          {items.length ? '没有匹配的摘要' : '暂无区间增量，需连续两次采样且期间有相同摘要的新增请求。'}
+          {items.length
+            ? '没有匹配的摘要'
+            : kind === 'clickhouse'
+              ? '暂无查询耗时聚合数据。'
+              : '暂无区间增量，需连续两次采样且期间有相同摘要的新增请求。'}
         </div>
       )}
     </section>

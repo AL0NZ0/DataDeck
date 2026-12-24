@@ -97,6 +97,11 @@ const notes: Record<Kind, Record<View, string>> = {
     locks: 'Redis 不提供 SQL 锁链。',
     slow: '按 INFO commandstats 的平均 CPU 耗时选出前 20 类命令，排除常用监控命令。此处不读取慢日志原文。',
   },
+  clickhouse: {
+    sessions: '运行中查询来自 system.processes，展示当前查询状态、持续时间和 SQL 摘要。',
+    locks: 'ClickHouse 不提供传统行锁等待信息。',
+    slow: 'ClickHouse 未聚合历史慢 SQL，请在运行中查询查看耗时。',
+  },
 }
 function sessionMatches(row: Session, q: string) {
   if (/^#\d+$/.test(q)) return '#' + row.id === q
@@ -121,14 +126,20 @@ export function LiveDetails({
   const views: [View, string, typeof Rows3, number][] = [
     [
       'sessions',
-      kind === 'redis' ? '客户端' : kind === 'sqlite' ? '正在执行' : '会话列表',
+      kind === 'redis'
+        ? '客户端'
+        : kind === 'sqlite'
+          ? '正在执行'
+          : kind === 'clickhouse'
+            ? '运行中查询'
+            : '会话列表',
       Rows3,
       data.sessions.length,
     ],
     ['locks', '锁阻塞链', Cable, chains.length],
     [
       'slow',
-      relational ? '慢 SQL' : kind === 'redis' ? '命令耗时' : '请求耗时',
+      relational ? '慢 SQL' : kind === 'redis' ? '命令耗时' : kind === 'clickhouse' ? '查询耗时' : '请求耗时',
       ChartNoAxesColumn,
       data.slow.length,
     ],
@@ -215,7 +226,15 @@ export function LiveDetails({
           />
         ) : !issue || query ? (
           <Empty
-            label={query ? '没有匹配的会话' : kind === 'redis' ? '暂无普通客户端' : '当前没有执行中的请求'}
+            label={
+              query
+                ? '没有匹配的会话'
+                : kind === 'redis'
+                  ? '暂无普通客户端'
+                  : kind === 'clickhouse'
+                    ? '当前没有运行中的查询'
+                    : '当前没有执行中的请求'
+            }
           />
         ) : null)}
       {tab === 'locks' && (
