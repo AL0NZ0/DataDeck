@@ -164,6 +164,12 @@ func clickHouseKind(s *source) bool {
 	return s != nil && s.Info.Kind == "clickhouse"
 }
 
+// dorisKind reports whether s is a SelectDB / Doris connection, with or
+// without an open handle.
+func dorisKind(s *source) bool {
+	return s != nil && s.Info.Kind == "doris"
+}
+
 // clickHouseSyncSource reports whether s can serve as a read-only sync source.
 func clickHouseSyncSource(s *source) bool {
 	return clickHouseKind(s) && s.db != nil
@@ -173,12 +179,17 @@ var (
 	errClickHouseCompare     = errors.New("ClickHouse 暂不支持数据比对与结构修复：排序键非唯一约束且不提供事务快照")
 	errClickHouseSyncTarget  = errors.New("ClickHouse 仅支持只读接入，暂不支持作为同步目标")
 	errClickHouseIncremental = errors.New("ClickHouse 排序键不保证唯一，仅支持全量同步")
+	errDorisCompare          = errors.New("SelectDB / Doris 暂不支持数据比对与结构修复：当前仅支持只读查询")
+	errDorisSync             = errors.New("SelectDB / Doris 暂不支持数据同步：当前仅支持只读查询")
 )
 
 func validReadPair(src, dst *source) error {
 	// Shared by compare/preview/repair and automation compare checks.
 	if clickHouseKind(src) || clickHouseKind(dst) {
 		return errClickHouseCompare
+	}
+	if dorisKind(src) || dorisKind(dst) {
+		return errDorisCompare
 	}
 	if !isSQL(src) || !isSQL(dst) {
 		return errors.New("请连接两个 SQL 数据库")
@@ -205,6 +216,9 @@ func validPair(src, dst *source) error {
 // validSyncReadPair is validReadPair's sync counterpart: a ClickHouse source
 // (read-only, no transactions) may copy into an existing SQL target.
 func validSyncReadPair(src, dst *source) error {
+	if dorisKind(src) || dorisKind(dst) {
+		return errDorisSync
+	}
 	if !isSQL(src) && !clickHouseSyncSource(src) || !isSQL(dst) {
 		return errors.New("请连接 SQL 或 ClickHouse 源库与 MySQL、PostgreSQL 或 SQLite 目标库")
 	}
@@ -222,6 +236,9 @@ func validSyncReadPair(src, dst *source) error {
 func validSyncPair(src, dst *source) error {
 	if clickHouseKind(dst) {
 		return errClickHouseSyncTarget
+	}
+	if dorisKind(src) || dorisKind(dst) {
+		return errDorisSync
 	}
 	if err := validSyncReadPair(src, dst); err != nil {
 		return err

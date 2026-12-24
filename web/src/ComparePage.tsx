@@ -63,7 +63,12 @@ type Pair = { from: Table; to: Table }
 type ConnectionPair = { source: string; target: string }
 export function ComparePage({ initial, sources, connect, sync, refreshSchema, toast }: Props) {
   const origins = sources.filter(
-    (s) => s.kind !== 'redis' && s.kind !== 'clickhouse' && s.kind !== 'kafka' && !s.syncOnly,
+    (s) =>
+      s.kind !== 'redis' &&
+      s.kind !== 'clickhouse' &&
+      s.kind !== 'kafka' &&
+      s.kind !== 'doris' &&
+      !s.syncOnly,
   )
   const [origin, setOrigin] = useState(initial?.source || origins.find((s) => !s.demo)?.id || 'shop_demo')
   const src = origins.find((s) => s.id === origin)
@@ -73,6 +78,7 @@ export function ComparePage({ initial, sources, connect, sync, refreshSchema, to
       s.kind !== 'redis' &&
       s.kind !== 'clickhouse' &&
       s.kind !== 'kafka' &&
+      s.kind !== 'doris' &&
       (src?.demo ? s.syncOnly : !s.demo),
   )
   const [dest, setDest] = useState(initial?.target || '')
@@ -270,6 +276,12 @@ export function ComparePage({ initial, sources, connect, sync, refreshSchema, to
             <div className="db-note">
               <Info size={15} />
               Kafka 连接不支持数据比对，不会出现在源库或目标库选择中。
+            </div>
+          )}
+          {sources.some((s) => s.kind === 'doris') && (
+            <div className="db-note">
+              <Info size={15} />
+              SelectDB / Doris 暂不支持数据比对与结构修复，不会出现在源库或目标库选择中。
             </div>
           )}
         </div>

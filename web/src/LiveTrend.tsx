@@ -24,10 +24,14 @@ export function LiveTrend({ side, kind, metric, change, points, color, step }: P
           hour12: false,
         })
       : clock(value)
+  const showCapacity =
+    kind !== 'redis' &&
+    kind !== 'kafka' &&
+    (kind !== 'doris' || points.some((p) => p.values.capacity !== undefined))
   const options = step
     ? [
         ...metrics[kind],
-        ...(kind === 'redis' || kind === 'kafka' ? [] : ['capacity']),
+        ...(showCapacity ? ['capacity'] : []),
         ...(['mysql', 'postgres'].includes(kind) ? ['deadlockDelta', 'longTx', 'oldestTx'] : []),
       ]
     : metrics[kind]

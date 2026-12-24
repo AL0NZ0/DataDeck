@@ -380,9 +380,11 @@ function InspectConnection({
                   ? '检查连接与内存占用、阻塞客户端、复制链路和慢日志条数。'
                   : src.kind === 'clickhouse'
                     ? '检查连接、运行中查询、慢查询、内存和 MergeTree 活跃 Parts。'
-                    : src.kind === 'kafka'
-                      ? '检查连接、Broker、主题、分区、副本状态与消息写入速率。'
-                      : '检查连接、锁等待、长事务、慢 SQL、大表、索引和复制状态。'}
+                    : src.kind === 'doris'
+                      ? '检查连接、会话、慢查询和集群 FE 节点健康状态。'
+                      : src.kind === 'kafka'
+                        ? '检查连接、Broker、主题、分区、副本状态与消息写入速率。'
+                        : '检查连接、锁等待、长事务、慢 SQL、大表、索引和复制状态。'}
             </p>
           </div>
         )}

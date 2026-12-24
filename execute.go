@@ -163,6 +163,9 @@ func (s *source) run(ctx context.Context, q query) (result, error) {
 		if s.Info.Kind == "clickhouse" {
 			return out, errors.New("ClickHouse 当前仅支持只读查询，不支持写入或变更工单")
 		}
+		if s.Info.Kind == "doris" {
+			return out, errors.New("SelectDB / Doris 当前仅支持只读查询，不支持写入或变更工单")
+		}
 		if !eligibleChange(s) {
 			return out, errors.New("当前连接为只读，禁止执行写操作")
 		}
@@ -182,7 +185,7 @@ func (s *source) withRows(ctx context.Context, stmt string, consume func(*sql.Ro
 	var reader interface {
 		QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 	} = s.db
-	if !s.Info.Demo && s.Info.Kind != "clickhouse" {
+	if !s.Info.Demo && s.Info.Kind != "clickhouse" && s.Info.Kind != "doris" {
 		tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 		if err != nil {
 			return err

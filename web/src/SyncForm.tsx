@@ -100,7 +100,10 @@ export function SyncForm({
   dingTalk: Snapshot['dingTalk']
 }) {
   const kafka = sources.some((s) => s.kind === 'kafka')
-  const origins = sources.filter((s) => s.kind !== 'redis' && s.kind !== 'kafka' && !s.syncOnly)
+  const doris = sources.some((s) => s.kind === 'doris')
+  const origins = sources.filter(
+    (s) => s.kind !== 'redis' && s.kind !== 'kafka' && s.kind !== 'doris' && !s.syncOnly,
+  )
   const [origin, setOrigin] = useState(
     initial?.source || origins.find((s) => !s.demo)?.id || origins[0]?.id || '',
   )
@@ -112,6 +115,7 @@ export function SyncForm({
       s.kind !== 'redis' &&
       s.kind !== 'kafka' &&
       s.kind !== 'clickhouse' &&
+      s.kind !== 'doris' &&
       (src?.demo ? s.syncOnly : !s.demo && s.writable),
   )
   const [target, setTarget] = useState(initial?.target || '')
@@ -250,6 +254,12 @@ export function SyncForm({
         <div className="db-note">
           <Info size={15} />
           Kafka 连接不支持数据同步，不会出现在源库或目标库选择中。
+        </div>
+      )}
+      {doris && (
+        <div className="db-note">
+          <Info size={15} />
+          SelectDB / Doris 连接不支持数据同步，不会出现在源库或目标库选择中。
         </div>
       )}
       <div className="sync-columns">

@@ -107,6 +107,11 @@ const notes: Record<Kind, Record<View, string>> = {
     locks: 'Kafka 不提供锁阻塞链。',
     slow: 'Kafka 不聚合语句耗时，请结合消息写入速率和分区指标查看集群状态。',
   },
+  doris: {
+    sessions: '会话列表来自 SHOW FULL PROCESSLIST，仅展示当前 FE、当前用户权限范围内的连接。',
+    locks: 'SelectDB / Doris 不提供锁阻塞链。',
+    slow: '运行 ≥ 5 秒的慢查询（当前 FE、当前用户权限范围），未聚合历史 SQL 耗时。',
+  },
 }
 function sessionMatches(row: Session, q: string) {
   if (/^#\d+$/.test(q)) return '#' + row.id === q
@@ -147,7 +152,13 @@ export function LiveDetails({
     ['locks', '锁阻塞链', Cable, chains.length],
     [
       'slow',
-      relational ? '慢 SQL' : kind === 'redis' ? '命令耗时' : kind === 'clickhouse' ? '查询耗时' : '请求耗时',
+      relational
+        ? '慢 SQL'
+        : kind === 'redis'
+          ? '命令耗时'
+          : kind === 'clickhouse' || kind === 'doris'
+            ? '查询耗时'
+            : '请求耗时',
       ChartNoAxesColumn,
       data.slow.length,
     ],
@@ -241,7 +252,9 @@ export function LiveDetails({
                   ? '暂无普通客户端'
                   : kind === 'clickhouse'
                     ? '当前没有运行中的查询'
-                    : '当前没有执行中的请求'
+                    : kind === 'doris'
+                      ? '当前没有会话'
+                      : '当前没有执行中的请求'
             }
           />
         ) : null)}
@@ -344,7 +357,15 @@ export function LiveDetails({
               </table>
             </div>
           ) : !issue || data.slow.length ? (
-            <Empty label={threshold || query ? '没有匹配的耗时记录' : '暂无耗时统计'} />
+            <Empty
+              label={
+                threshold || query
+                  ? '没有匹配的耗时记录'
+                  : kind === 'doris'
+                    ? '暂无查询耗时记录'
+                    : '暂无耗时统计'
+              }
+            />
           ) : null}
         </>
       )}

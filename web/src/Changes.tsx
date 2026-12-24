@@ -464,6 +464,7 @@ export function Changes({ sources, initial, clear }: Props) {
       s.kind !== 'redis' &&
       s.kind !== 'clickhouse' &&
       s.kind !== 'kafka' &&
+      s.kind !== 'doris' &&
       s.environment !== 'prod' &&
       (s.writable || s.syncOnly),
   )

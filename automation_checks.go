@@ -78,7 +78,7 @@ func (v automationSpec) validate(a, b *source) error {
 	if _, err := v.Schedule.next(time.Now()); err != nil {
 		return err
 	}
-	if a == nil || !isSQL(a) && a.Info.Kind != "clickhouse" {
+	if a == nil || !isSQL(a) && a.Info.Kind != "clickhouse" && a.Info.Kind != "doris" {
 		if a != nil && a.Info.Kind == "kafka" {
 			return errors.New("Kafka 暂不支持自动化检查")
 		}
@@ -94,6 +94,15 @@ func (v automationSpec) validate(a, b *source) error {
 	}
 	if a.Info.Kind == "clickhouse" && v.Kind == "replication" {
 		return errors.New("ClickHouse 暂不支持复制监控")
+	}
+	// SelectDB / Doris follows the same restricted model: SQL checks only.
+	if a.Info.Kind == "doris" || b != nil && b.Info.Kind == "doris" {
+		if v.Kind == "compare" {
+			return errors.New("SelectDB / Doris 暂不支持数据比对")
+		}
+	}
+	if a.Info.Kind == "doris" && v.Kind == "replication" {
+		return errors.New("SelectDB / Doris 暂不支持复制监控")
 	}
 	if v.Kind != "sql" && v.SQL != "" || v.Kind != "compare" && (v.Target != "" || len(v.Tables) > 0) {
 		return errors.New("任务参数与类型不一致")

@@ -47,6 +47,10 @@ func alertMetrics(kind string) []alertMetric {
 			alertMetric{"memory", "已用内存", "MiB", ">=", 1024},
 			alertMetric{"parts", "活跃 Parts", "", ">=", 10000},
 			alertMetric{"mutations", "未完成 Mutation", "", ">=", 1})
+	case "doris":
+		return append(m,
+			alertMetric{"active", "运行中查询", "", ">=", 30},
+			alertMetric{"slowActive", "当前慢查询（≥5秒）", "", ">=", 1})
 	case "kafka":
 		return []alertMetric{
 			{"unavailable", "连接探测失败", "", ">=", 1},

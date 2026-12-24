@@ -80,7 +80,7 @@ func (s *source) exportCSV(ctx context.Context, req exportRequest) ([]byte, int,
 		return nil, 0, errors.New("表或视图不存在，请刷新结构")
 	}
 	mark := "\""
-	if s.Info.Kind == "mysql" {
+	if s.Info.Kind == "mysql" || s.Info.Kind == "doris" {
 		mark = string(rune(96))
 	}
 	quote := func(v string) string { return mark + strings.ReplaceAll(v, mark, mark+mark) + mark }

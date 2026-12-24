@@ -66,6 +66,7 @@ export const metrics: Record<Kind, string[]> = {
   sqlite: ['latency', 'connections', 'active', 'completed', 'failed', 'qps', 'avgMs', 'slowTotal'],
   clickhouse: ['latency', 'qps', 'active', 'connections', 'slowActive', 'memory', 'parts', 'mutations'],
   kafka: ['latency', 'brokers', 'topics', 'partitions', 'underReplicated', 'offlinePartitions', 'messages'],
+  doris: ['latency', 'connections', 'slowActive', 'active'],
 }
 export function nameFor(key: string, kind: Kind) {
   if (kind === 'redis' && key === 'slowTotal') return '慢日志条数'
@@ -81,6 +82,10 @@ export function nameFor(key: string, kind: Kind) {
   if (kind === 'clickhouse' && key === 'slowActive') return '慢查询 ≥5s'
   if (kind === 'clickhouse' && key === 'parts') return '活跃 Parts'
   if (kind === 'clickhouse' && key === 'mutations') return '未完成 Mutation'
+  if (kind === 'doris' && key === 'latency') return '查询耗时'
+  if (kind === 'doris' && key === 'connections') return '当前连接'
+  if (kind === 'doris' && key === 'active') return '运行中查询'
+  if (kind === 'doris' && key === 'slowActive') return '慢查询 ≥5s'
   return metricNames[key]
 }
 export function metricUnit(key: string) {

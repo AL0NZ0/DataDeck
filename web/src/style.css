@@ -442,6 +442,10 @@ kbd {
   color: #c89000;
   fill: #fff6d8;
 }
+.db-icon.doris {
+  color: #6f42c1;
+  fill: #f3edff;
+}
 .db-icon.kafka {
   color: #4b5563;
   fill: #eef2ff;

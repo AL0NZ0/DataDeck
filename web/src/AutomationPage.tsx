@@ -111,7 +111,7 @@ function Editor({
       ? ['mysql', 'postgres'].includes(s.kind)
       : s.kind !== 'redis' &&
         s.kind !== 'kafka' &&
-        !(kind === 'compare' && s.kind === 'clickhouse') &&
+        !(kind === 'compare' && (s.kind === 'clickhouse' || s.kind === 'doris')) &&
         (kind !== 'compare' || !s.syncOnly),
   )
   const [name, rename] = useState(initial.name || '')
@@ -124,7 +124,7 @@ function Editor({
       s.id !== source &&
       s.demo === src?.demo &&
       (!s.demo || s.syncOnly) &&
-      !(kind === 'compare' && s.kind === 'clickhouse'),
+      !(kind === 'compare' && (s.kind === 'clickhouse' || s.kind === 'doris')),
   )
   const [target, dest] = useState(initial.target ?? targets[0]?.id ?? '')
   const [sql, edit] = useState(initial.sql || '')
@@ -263,6 +263,9 @@ function Editor({
                 : 'Kafka 连接不支持一致性校验，不会出现在源库或目标库选择中。'}
             </div>
           )}
+          {kind === 'compare' && sources.some((s) => s.kind === 'doris') && (
+            <div className="hint">SelectDB / Doris 暂不支持一致性校验，不会出现在源库或目标库选择中。</div>
+          )}
           {kind === 'sql' && (
             <>
               <label>
@@ -342,7 +345,7 @@ function Editor({
               </div>
               <small>
                 逐表读取两端快照，按主键校验。无主键或字段不匹配时标为未完整核验。只记录差异计数，不修复数据。建议在低峰期运行。
-                ClickHouse 暂不支持一致性校验。
+                ClickHouse 与 SelectDB / Doris 暂不支持一致性校验。
               </small>
             </>
           )}
@@ -723,6 +726,9 @@ export function AutomationPage({ sources, navigate }: Props) {
         })}
         {sources.some((s) => s.kind === 'kafka') && (
           <div className="db-note">Kafka 连接不支持定时 SQL 与一致性校验，可使用巡检与告警监控集群状态。</div>
+        )}
+        {sources.some((s) => s.kind === 'doris') && (
+          <div className="db-note">SelectDB / Doris 连接不支持一致性校验，定时 SQL 仍可使用。</div>
         )}
         <div className="db-note">
           服务端时间 {book.serverTime.replace('T', ' ').replace(/\.\d+/, ' ')} · 每个任务保留 30

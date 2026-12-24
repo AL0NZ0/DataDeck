@@ -17,7 +17,7 @@ import { attributes, environments, parameters, Profile, Environment } from './pr
 import { DbIcon, Modal, SearchBox, Toggle } from './ui'
 
 type Close = { close: () => void }
-const ports = { mysql: 3306, postgres: 5432, redis: 6379, clickhouse: 9000, kafka: 9092 }
+const ports = { mysql: 3306, postgres: 5432, redis: 6379, clickhouse: 9000, kafka: 9092, doris: 9030 }
 const initial: Config = {
   kind: 'mysql',
   name: '',
@@ -37,7 +37,9 @@ export function Connection({
 }: Close & { connected?: (src: Source) => void; saved?: (p: Profile) => void; profile?: Profile }) {
   const [cfg, setCfg] = useState(() => {
     const c = profile ? parameters(profile) : initial
-    return c.kind === 'clickhouse' ? { ...c, writable: false } : c
+    if (c.kind === 'clickhouse') return { ...c, writable: false }
+    if (c.kind === 'doris') return { ...c, writable: false, protocol: undefined, sasl: undefined }
+    return c
   })
   const [fields, setFields] = useState(attributes(profile))
   const [keep, setKeep] = useState(!!profile?.hasPassword)
@@ -52,6 +54,11 @@ export function Connection({
   function update(p: Partial<Config>) {
     const next = { ...cfg, ...p }
     if (next.kind === 'clickhouse') next.writable = false
+    if (next.kind === 'doris') {
+      next.writable = false
+      next.protocol = undefined
+      next.sasl = undefined
+    }
     setCfg(next)
     setFeedback({ ok: false, message: '' })
   }
@@ -88,6 +95,7 @@ export function Connection({
   const redis = cfg.kind === 'redis'
   const clickhouse = cfg.kind === 'clickhouse'
   const kafka = cfg.kind === 'kafka'
+  const doris = cfg.kind === 'doris'
   const sasl = cfg.sasl ?? 'none'
   const protocol = cfg.protocol ?? 'native'
   return (
@@ -135,6 +143,17 @@ export function Connection({
                         writable: false,
                         tls: false,
                         protocol: undefined,
+                      })
+                    } else if (kind === 'doris') {
+                      update({
+                        ...initial,
+                        kind,
+                        port: 9030,
+                        user: 'root',
+                        database: '',
+                        writable: false,
+                        protocol: undefined,
+                        sasl: undefined,
                       })
                     } else {
                       update({
@@ -298,9 +317,9 @@ export function Connection({
                 <ShieldCheck size={16} />
                 只读模式
                 <Toggle
-                  disabled={clickhouse || (persist && production)}
+                  disabled={clickhouse || doris || (persist && production)}
                   label="只读模式"
-                  on={clickhouse || !cfg.writable}
+                  on={clickhouse || doris || !cfg.writable}
                   set={(on) => update({ writable: !on })}
                 />
               </div>
@@ -309,6 +328,12 @@ export function Connection({
               <div className="warning">
                 ClickHouse
                 当前仅支持只读接入：可用于查询、导出、监控、巡检、告警与同步源，不支持写入、变更工单、数据比对与备份恢复。
+              </div>
+            )}
+            {doris && (
+              <div className="warning">
+                SelectDB / Doris 当前仅支持只读接入：可用于查询、导出、实时监控、巡检、告警与 SQL
+                自动化检查，不支持写入、变更工单、数据比对、数据同步与备份恢复。
               </div>
             )}
             {kafka && (

@@ -41,6 +41,8 @@ const notes: Record<Kind, string> = {
     '指标来自 system.metrics / system.events；会话列表来自 system.processes，不提供锁等待与历史慢 SQL 聚合。',
   kafka:
     '指标来自 Kafka 集群元数据：Broker、主题、分区与副本状态。消息写入速率为采样区间内日志末端偏移的增量，不采集会话、锁与容量数据。',
+  doris:
+    '只读监控：会话列表来自 SHOW FULL PROCESSLIST（当前 FE、当前用户权限范围），慢查询按运行 ≥ 5 秒统计；不提供锁等待信息。',
 }
 const colors = ['#296bf2', '#0f9884', '#7653ce', '#d68126', '#1788b4']
 const icons: Record<string, typeof Gauge> = {
@@ -156,7 +158,9 @@ function LiveMonitor({
   const previous = useRef(0)
   const [minutes, setMinutes] = useState(5)
   const [left, setLeft] = useState('latency')
-  const [right, setRight] = useState(kind === 'postgres' ? 'tps' : kind === 'kafka' ? 'messages' : 'qps')
+  const [right, setRight] = useState(
+    kind === 'postgres' ? 'tps' : kind === 'kafka' ? 'messages' : kind === 'doris' ? 'connections' : 'qps',
+  )
   useEffect(() => {
     const visibility = () => setHidden(document.hidden)
     document.addEventListener('visibilitychange', visibility)
@@ -251,7 +255,7 @@ function LiveMonitor({
           ['live', '实时概览'],
           ['history', kind === 'kafka' ? '历史趋势' : '历史与容量'],
           ...(['postgres', 'mysql'].includes(kind) ? [['tx', '锁与事务']] : []),
-          ...(kind !== 'redis' && kind !== 'kafka' ? [['plan', '执行计划']] : []),
+          ...(kind !== 'redis' && kind !== 'kafka' && kind !== 'doris' ? [['plan', '执行计划']] : []),
         ].map(([key, title]) => (
           <button key={key} aria-pressed={mode === key} onClick={() => choose(key)}>
             {title}

@@ -366,6 +366,16 @@ func serverVersion(parent context.Context, src *source) string {
 		if src.db.QueryRowContext(ctx, query).Scan(&raw) != nil {
 			return ""
 		}
+	case "doris":
+		// Doris answers SELECT VERSION() with the MySQL compatibility version.
+		// The build comes from @@version_comment ("Doris version doris-...").
+		var comment string
+		if src.db.QueryRowContext(ctx, "SELECT @@version_comment").Scan(&comment) != nil {
+			return ""
+		}
+		if fields := strings.Fields(comment); len(fields) > 0 {
+			raw = strings.TrimPrefix(fields[len(fields)-1], "doris-")
+		}
 	case "kafka":
 		return ""
 	}

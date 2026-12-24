@@ -28,7 +28,11 @@ export function BackupRestore({
   done: (target: string) => void
 }) {
   const targets = sources.filter(
-    (s) => s.kind !== 'kafka' && s.kind === backup.kind && (backup.demo ? s.syncOnly : !s.demo && s.writable),
+    (s) =>
+      s.kind !== 'kafka' &&
+      s.kind !== 'doris' &&
+      s.kind === backup.kind &&
+      (backup.demo ? s.syncOnly : !s.demo && s.writable),
   )
   const [id, setId] = useState(backup.demo ? targets[0]?.id || '' : '')
   const target = targets.find((s) => s.id === id)
@@ -123,11 +127,13 @@ export function BackupRestore({
             <div className="hint">
               {backup.kind === 'kafka'
                 ? 'Kafka 连接不支持备份与恢复。'
-                : backup.demo
-                  ? '示例备份仅可恢复到 sync_demo。'
-                  : targets.length
-                    ? '仅限同引擎可写连接。请确认目标库有足够空间，恢复期间暂停相关写入。'
-                    : '请先新建同引擎的可写连接。'}
+                : backup.kind === 'doris'
+                  ? 'SelectDB / Doris 连接不支持备份与恢复。'
+                  : backup.demo
+                    ? '示例备份仅可恢复到 sync_demo。'
+                    : targets.length
+                      ? '仅限同引擎可写连接。请确认目标库有足够空间，恢复期间暂停相关写入。'
+                      : '请先新建同引擎的可写连接。'}
             </div>
             <div className="sync-field">
               恢复范围

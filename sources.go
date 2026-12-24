@@ -210,7 +210,7 @@ func (c *config) normalize() error {
 	if c.Host == "" || len(c.Host) > 253 || strings.ContainsAny(c.Host, "/\\@?#, \t\n\r%") || (strings.Contains(c.Host, ":") && net.ParseIP(c.Host) == nil) || c.Port < 1 || c.Port > 65535 {
 		return errors.New("请检查主机名和端口")
 	}
-	if !slices.Contains([]string{"mysql", "postgres", "redis", "clickhouse", "kafka"}, c.Kind) {
+	if !slices.Contains([]string{"mysql", "postgres", "redis", "clickhouse", "kafka", "doris"}, c.Kind) {
 		return errors.New("不支持的数据库类型")
 	}
 	if len(c.User) > 256 || len(c.Database) > 256 || len(c.Password) > 8192 || strings.ContainsAny(c.Name+c.User+c.Database, "\r\n\x00") {
@@ -260,6 +260,9 @@ func (c *config) normalize() error {
 	} else {
 		c.Protocol = ""
 	}
+	if c.Kind == "doris" && c.Writable {
+		return errors.New("SelectDB / Doris 当前仅支持只读接入，不支持写入与变更工单")
+	}
 	return nil
 }
 func endpointKey(c config) string {
@@ -297,6 +300,21 @@ func openSource(ctx context.Context, c config) (*source, error) {
 		connector, err := mysql.NewConnector(cfg)
 		if err != nil {
 			return nil, errors.New("MySQL 连接参数有误")
+		}
+		s.db = sql.OpenDB(connector)
+	case "doris":
+		// SelectDB / Doris speaks the MySQL wire protocol. Access stays
+		// read-only: config.normalize rejects writable connections and the
+		// executor never opens change tickets or write paths for this kind.
+		cfg := mysql.NewConfig()
+		cfg.User, cfg.Passwd, cfg.Net, cfg.Addr, cfg.DBName = c.User, c.Password, "tcp", addr, c.Database
+		cfg.Timeout = 6 * time.Second
+		if c.TLS {
+			cfg.TLS = &tls.Config{ServerName: c.Host, MinVersion: tls.VersionTLS12}
+		}
+		connector, err := mysql.NewConnector(cfg)
+		if err != nil {
+			return nil, errors.New("SelectDB / Doris 连接参数有误")
 		}
 		s.db = sql.OpenDB(connector)
 	case "postgres":
@@ -422,6 +440,14 @@ func (s *source) schema(ctx context.Context) ([]table, error) {
 		c.is_in_primary_key > 0,c.default_kind IN ('MATERIALIZED','ALIAS','EPHEMERAL'),t.engine
 		FROM system.tables t JOIN system.columns c ON t.database=c.database AND t.name=c.table
 		WHERE t.database=currentDatabase() AND t.name NOT LIKE '.inner%' ORDER BY t.name,c.position LIMIT 20001`
+	case "doris":
+		// COLUMN_KEY is 'UNI' for Unique Key columns. Doris does not expose
+		// generated-column expressions in information_schema, so the flag
+		// stays false instead of guessing from EXTRA.
+		stmt = `SELECT '',t.table_name,t.table_type='VIEW',c.column_name,c.column_type,
+		c.column_key='UNI',false,coalesce(t.engine,'') FROM information_schema.tables t
+		JOIN information_schema.columns c ON t.table_schema=c.table_schema AND t.table_name=c.table_name
+		WHERE t.table_schema=DATABASE() ORDER BY t.table_name,c.ordinal_position LIMIT 20001`
 	default:
 		return []table{}, nil
 	}

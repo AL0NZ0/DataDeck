@@ -144,7 +144,7 @@ export function Sources({ sources, connect, connected, remove, open, go, toast }
       <button onClick={() => open(s)}>打开工作台</button>
       <button onClick={() => go('live', s.id)}>实时监控</button>
       <button onClick={() => go('alerts', s.id)}>告警配置</button>
-      {s.kind !== 'redis' && s.kind !== 'clickhouse' && s.kind !== 'kafka' && (
+      {s.kind !== 'redis' && s.kind !== 'clickhouse' && s.kind !== 'kafka' && s.kind !== 'doris' && (
         <button onClick={() => go('backup', s.id)}>备份</button>
       )}
       <button onClick={() => go('inspection', s.id)}>巡检</button>

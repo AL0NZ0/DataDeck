@@ -450,7 +450,7 @@ function App({ identity }: { identity: Identity }) {
             ? 'postgresql'
             : src?.kind === 'mysql'
               ? 'mysql'
-              : src?.kind === 'clickhouse'
+              : src?.kind === 'clickhouse' || src?.kind === 'doris'
                 ? 'sql'
                 : 'sqlite',
         keywordCase: 'upper',
@@ -482,6 +482,7 @@ function App({ identity }: { identity: Identity }) {
   const isRedis = src.kind === 'redis'
   const isKafka = src.kind === 'kafka'
   const commandOnly = isRedis || isKafka
+  const planSupported = !commandOnly && src.kind !== 'doris'
   const presets: Record<string, Record<string, string>> = commands
   return (
     <>
@@ -636,7 +637,7 @@ function App({ identity }: { identity: Identity }) {
                     运行<kbd>{navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'} ↵</kbd>
                   </button>
                 )}
-                {!commandOnly && (
+                {planSupported && (
                   <button
                     className="tool plan-button"
                     title="分析执行计划"
@@ -861,7 +862,7 @@ function App({ identity }: { identity: Identity }) {
           }}
         />
       )}
-      {plan && (
+      {plan && plan.source.kind !== 'doris' && (
         <Modal title="分析选中或当前 SQL" wide close={() => showPlan(undefined)}>
           <div className="modal-body">
             <QueryPlan source={plan.source} initial={plan.sql} />

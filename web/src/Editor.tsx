@@ -41,7 +41,7 @@ function language(kind: Kind, tables?: Table[]) {
           ? PostgreSQL
           : kind === 'mysql'
             ? MySQL
-            : kind === 'clickhouse'
+            : kind === 'clickhouse' || kind === 'doris'
               ? StandardSQL
               : SQLite,
       schema,

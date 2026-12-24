@@ -162,10 +162,12 @@ func (src *source) collectLive(parent context.Context, mode sampleMode) liveSnap
 		src.workbench.sample(src, &r)
 	case "clickhouse":
 		sampleClickHouse(ctx, src, &r)
+	case "doris":
+		sampleDoris(ctx, src, &r)
 	case "kafka":
 		sampleKafka(ctx, src, &r)
 	}
-	if src.Info.Kind == "mysql" || src.Info.Kind == "postgres" || src.Info.Kind == "clickhouse" {
+	if src.Info.Kind == "mysql" || src.Info.Kind == "postgres" || src.Info.Kind == "clickhouse" || src.Info.Kind == "doris" {
 		// Raw SQL must never enter the shared cache, JSON or numeric history.
 		for i, v := range r.Sessions {
 			r.Sessions[i].SQL = liveSQL(src.Info.Kind, v.SQL)

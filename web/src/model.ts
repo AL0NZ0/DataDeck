@@ -1,4 +1,4 @@
-export type Kind = 'mysql' | 'postgres' | 'redis' | 'sqlite' | 'clickhouse' | 'kafka'
+export type Kind = 'mysql' | 'postgres' | 'redis' | 'sqlite' | 'clickhouse' | 'kafka' | 'doris'
 export type Sasl = 'none' | 'plain' | 'scram-sha-256' | 'scram-sha-512'
 export const engines: Record<Kind, string> = {
   mysql: 'MySQL',
@@ -7,6 +7,7 @@ export const engines: Record<Kind, string> = {
   sqlite: 'SQLite',
   clickhouse: 'ClickHouse',
   kafka: 'Kafka',
+  doris: 'SelectDB / Doris',
 }
 export interface Source {
   profileId?: string
@@ -115,7 +116,7 @@ export function tableLabel(t: Table) {
   return t.namespace && t.namespace !== 'public' ? t.namespace + '.' + t.name : t.name
 }
 export function preview(src: Source, t: Table, limit = 100) {
-  const mark = src.kind === 'mysql' ? String.fromCharCode(96) : '"'
+  const mark = src.kind === 'mysql' || src.kind === 'doris' ? String.fromCharCode(96) : '"'
   const name = [t.namespace, t.name]
     .filter(Boolean)
     .map((v) => mark + v.replaceAll(mark, mark + mark) + mark)

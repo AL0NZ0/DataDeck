@@ -51,7 +51,7 @@ func liveSkip(kind, s string) (string, bool) {
 			}
 			s = s[end+4:]
 		case strings.HasPrefix(s, "--"), kind != "postgres" && strings.HasPrefix(s, "#"):
-			if kind == "mysql" && strings.HasPrefix(s, "--") && len(s) > 2 && s[2] > ' ' {
+			if (kind == "mysql" || kind == "doris") && strings.HasPrefix(s, "--") && len(s) > 2 && s[2] > ' ' {
 				return "", false
 			}
 			line, rest, _ := strings.Cut(s, "\n")
@@ -77,7 +77,7 @@ func liveSQL(kind, raw string) string {
 	default:
 		return cmd
 	}
-	if (kind != "mysql" && kind != "postgres" && kind != "clickhouse") || len(raw) > 8192 || !utf8.ValidString(raw) || strings.IndexByte(raw, 0) >= 0 {
+	if (kind != "mysql" && kind != "postgres" && kind != "clickhouse" && kind != "doris") || len(raw) > 8192 || !utf8.ValidString(raw) || strings.IndexByte(raw, 0) >= 0 {
 		return cmd
 	}
 	s, ok := liveSkip(kind, raw)
@@ -170,7 +170,7 @@ func liveToken(kind, s string) (string, int) {
 
 func liveQuoted(kind, s string) (string, int) {
 	q := s[0]
-	if q == '`' && kind != "mysql" && kind != "clickhouse" {
+	if q == '`' && kind != "mysql" && kind != "clickhouse" && kind != "doris" {
 		return "", 0
 	}
 	for i := 1; i < len(s); i++ {

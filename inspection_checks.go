@@ -57,6 +57,8 @@ func inspectSource(ctx context.Context, src *source, trigger string) inspectionR
 			r.inspectRedis(ctx, src)
 		case "clickhouse":
 			r.inspectCH(ctx, src.db)
+		case "doris":
+			r.inspectDoris(ctx, src.db)
 		case "kafka":
 			r.inspectKafka(ctx, src)
 		}

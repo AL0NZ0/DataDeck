@@ -40,6 +40,7 @@ const units: Record<Kind, string> = {
   sqlite: '示例库已分配页大小',
   clickhouse: '数据分片占用（system.parts）',
   kafka: 'Kafka 不统计容量与空间增长',
+  doris: '库表占用（information_schema）',
 }
 const formatTime = (value: string) => new Date(value).toLocaleString('zh-CN', { hour12: false })
 function space(bytes?: number) {
@@ -137,7 +138,7 @@ function Workload({ kind, items }: { kind: Kind; items: Cost[] }) {
             ? '命令 CPU 耗时'
             : kind === 'sqlite'
               ? '工作台请求耗时'
-              : kind === 'clickhouse'
+              : kind === 'clickhouse' || kind === 'doris'
                 ? '查询耗时聚合'
                 : '慢 SQL 聚合'}
         </h2>
@@ -196,7 +197,7 @@ function Workload({ kind, items }: { kind: Kind; items: Cost[] }) {
         <div className="perf-empty">
           {items.length
             ? '没有匹配的摘要'
-            : kind === 'clickhouse'
+            : kind === 'clickhouse' || kind === 'doris'
               ? '暂无查询耗时聚合数据。'
               : '暂无区间增量，需连续两次采样且期间有相同摘要的新增请求。'}
         </div>
@@ -215,7 +216,13 @@ export function PerformanceHistory({ src }: { src: Source }) {
   const [peak, toggle] = useState(false)
   const [left, a] = useState('latency')
   const [right, b] = useState(
-    src.kind === 'redis' ? 'memory' : src.kind === 'kafka' ? 'messages' : 'capacity',
+    src.kind === 'redis'
+      ? 'memory'
+      : src.kind === 'kafka'
+        ? 'messages'
+        : src.kind === 'doris'
+          ? 'connections'
+          : 'capacity',
   )
   const read = useRef<AbortController>()
   const path = 'performance/' + src.id
@@ -371,7 +378,7 @@ export function PerformanceHistory({ src }: { src: Source }) {
       </section>
       {src.kind !== 'kafka' && (
         <>
-          <Capacity kind={src.kind} item={data?.capacity} />
+          {(src.kind !== 'doris' || data?.capacity) && <Capacity kind={src.kind} item={data?.capacity} />}
           <Workload kind={src.kind} items={data?.top ?? []} />
         </>
       )}

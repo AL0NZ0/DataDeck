@@ -27,7 +27,7 @@ export function BackupForm({
   busy: boolean
   submit: (spec: BackupSpec) => void
 }) {
-  const available = sources.filter((s) => s.kind !== 'kafka')
+  const available = sources.filter((s) => s.kind !== 'kafka' && s.kind !== 'doris')
   const [source, setSource] = useState(initialSource || '')
   const from =
     available.find((s) => s.id === source) ||
@@ -82,7 +82,9 @@ export function BackupForm({
         }}
       >
         {!available.length && (
-          <div className="warning">当前没有可用于备份的连接：Redis、ClickHouse 与 Kafka 暂不支持备份。</div>
+          <div className="warning">
+            当前没有可用于备份的连接：Redis、ClickHouse、Kafka 与 Doris 暂不支持备份。
+          </div>
         )}
         <div className="backup-controls">
           <Picker

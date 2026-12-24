@@ -27,6 +27,15 @@
     "运行中查询": "SELECT * FROM system.processes ORDER BY elapsed DESC LIMIT 20;",
     "常用指标": "SELECT name, value FROM system.metrics;"
   },
+  "doris": {
+    "数据库版本": "SELECT VERSION();",
+    "数据库列表": "SHOW DATABASES;",
+    "当前库表": "SHOW TABLES;",
+    "当前连接": "SHOW FULL PROCESSLIST;",
+    "库表占用": "SELECT TABLE_SCHEMA, TABLE_NAME, ROUND((DATA_LENGTH + INDEX_LENGTH)/1048576, 2) AS SIZE_MB FROM information_schema.tables WHERE table_schema = DATABASE() ORDER BY DATA_LENGTH + INDEX_LENGTH DESC LIMIT 20;",
+    "集群节点": "SHOW FRONTENDS;",
+    "Tablet 状态": "SHOW PROC '/cluster_health/tablet_health';"
+  },
   "kafka": {
     "主题列表": "TOPICS",
     "集群 Broker": "BROKERS",

@@ -45,6 +45,8 @@ func readShape(ctx context.Context, s *source, t table) (ddlShape, error) {
 		err = readSQLiteShape(ctx, s.db, t, &shape)
 	case "clickhouse":
 		err = readClickHouseShape(ctx, s.db, t, &shape)
+	case "doris":
+		return shape, errors.New("SelectDB / Doris 暂不支持自动建表与结构迁移")
 	}
 	if err != nil {
 		return shape, err
