@@ -52,6 +52,12 @@ export const metricNames: Record<string, string> = {
   avgMs: '平均耗时',
   parts: '活跃 Parts',
   mutations: '未完成 Mutation',
+  brokers: 'Broker 数量',
+  topics: '主题数量',
+  partitions: '分区数量',
+  underReplicated: '副本不足分区',
+  offlinePartitions: '离线分区',
+  messages: '消息写入速率',
 }
 export const metrics: Record<Kind, string[]> = {
   mysql: ['latency', 'connections', 'active', 'waiting', 'qps', 'tps', 'slowTotal', 'cacheHit'],
@@ -59,6 +65,7 @@ export const metrics: Record<Kind, string[]> = {
   redis: ['latency', 'connections', 'blocked', 'memory', 'qps', 'slowTotal', 'cacheHit'],
   sqlite: ['latency', 'connections', 'active', 'completed', 'failed', 'qps', 'avgMs', 'slowTotal'],
   clickhouse: ['latency', 'qps', 'active', 'connections', 'slowActive', 'memory', 'parts', 'mutations'],
+  kafka: ['latency', 'brokers', 'topics', 'partitions', 'underReplicated', 'offlinePartitions', 'messages'],
 }
 export function nameFor(key: string, kind: Kind) {
   if (kind === 'redis' && key === 'slowTotal') return '慢日志条数'
@@ -78,7 +85,7 @@ export function nameFor(key: string, kind: Kind) {
 }
 export function metricUnit(key: string) {
   if (key === 'latency' || key === 'avgMs') return 'ms'
-  if (key === 'qps' || key === 'tps') return '/s'
+  if (key === 'qps' || key === 'tps' || key === 'messages') return '/s'
   if (key === 'oldestTx') return 's'
   if (key === 'memory' || key === 'capacity') return 'MiB'
   if (key === 'cacheHit') return '%'

@@ -81,6 +81,8 @@ import commands from './commands.json'
 import './style.css'
 import { LoginGate, TeamPage, Account, Identity } from './Team'
 
+const isCommandKind = (kind: string) => kind === 'redis' || kind === 'kafka'
+
 const navigation = [
   ['work', '工作台', SquareTerminal],
   ['sources', '数据源', Database],
@@ -347,18 +349,21 @@ function App({ identity }: { identity: Identity }) {
     if (innerWidth <= 820) setSidebar(false)
     requestAnimationFrame(() => editor.current?.focus())
   }
+  function openCommand(s: Source, text: string) {
+    create(makeTab(s.id, text.split(' ')[0], text))
+  }
   function newQuery(s: Source) {
     create(
       makeTab(
         s.id,
-        (s.kind === 'redis' ? '命令 ' : '查询 ') + counter.current++,
-        s.kind === 'redis' ? 'PING' : '',
+        (isCommandKind(s.kind) ? '命令 ' : '查询 ') + counter.current++,
+        s.kind === 'redis' ? 'PING' : s.kind === 'kafka' ? 'TOPICS' : '',
       ),
     )
   }
   function changeSource(s: Source) {
     if (s.id === current.source) return
-    if (s.kind === 'redis' || src?.kind === 'redis') {
+    if (isCommandKind(s.kind) || (src && isCommandKind(src.kind))) {
       newQuery(s)
       return
     }
@@ -372,6 +377,10 @@ function App({ identity }: { identity: Identity }) {
     })
   }
   function showTable(s: Source, t: Table) {
+    if (s.kind === 'kafka') {
+      openCommand(s, 'MESSAGES ' + t.name + ' LIMIT 10')
+      return
+    }
     const title = tableLabel(t)
     const tab = makeTab(s.id, title, preview(s, t), title)
     create(tab)
@@ -432,7 +441,7 @@ function App({ identity }: { identity: Identity }) {
     setDialog('favorite')
   }
   async function format() {
-    if (src?.kind === 'redis' || !current.text.trim()) return
+    if ((src && isCommandKind(src.kind)) || !current.text.trim()) return
     try {
       const { format } = await import('sql-formatter')
       const text = format(current.text, {
@@ -471,6 +480,8 @@ function App({ identity }: { identity: Identity }) {
     window.addEventListener('pointercancel', end)
   }
   const isRedis = src.kind === 'redis'
+  const isKafka = src.kind === 'kafka'
+  const commandOnly = isRedis || isKafka
   const presets: Record<string, Record<string, string>> = commands
   return (
     <>
@@ -526,7 +537,7 @@ function App({ identity }: { identity: Identity }) {
           onPreview={showTable}
           onInsert={(text) => editor.current?.insert(text)}
           onCreate={() => setDialog('connect')}
-          onRedis={(s, text) => create(makeTab(s.id, text.split(' ')[0], text))}
+          onRedis={openCommand}
         />
         <div className="workspace">
           <div className="tab-strip">
@@ -548,7 +559,7 @@ function App({ identity }: { identity: Identity }) {
                   >
                     {t.running ? (
                       <LoaderCircle className="spin" size={15} />
-                    ) : sources.find((s) => s.id === t.source)?.kind === 'redis' ? (
+                    ) : isCommandKind(sources.find((s) => s.id === t.source)?.kind ?? '') ? (
                       <Braces size={16} />
                     ) : (
                       <FileCode2 size={16} />
@@ -562,7 +573,11 @@ function App({ identity }: { identity: Identity }) {
                 </div>
               ))}
             </div>
-            <button className="icon new-tab" title="新建查询" onClick={() => newQuery(src)}>
+            <button
+              className="icon new-tab"
+              title={commandOnly ? '新建命令' : '新建查询'}
+              onClick={() => newQuery(src)}
+            >
               <Plus />
             </button>
           </div>
@@ -621,7 +636,7 @@ function App({ identity }: { identity: Identity }) {
                     运行<kbd>{navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'} ↵</kbd>
                   </button>
                 )}
-                {!isRedis && (
+                {!commandOnly && (
                   <button
                     className="tool plan-button"
                     title="分析执行计划"
@@ -634,7 +649,7 @@ function App({ identity }: { identity: Identity }) {
                     <GitBranch size={16} />
                   </button>
                 )}
-                {!isRedis && (
+                {!commandOnly && (
                   <button className="tool" title="格式化 SQL" disabled={!current.text} onClick={format}>
                     <AlignLeft size={17} />
                     <span>格式化</span>
@@ -682,7 +697,7 @@ function App({ identity }: { identity: Identity }) {
                     src.demo
                       ? '本地 SQLite 示例库'
                       : src.writable
-                        ? isRedis
+                        ? commandOnly
                           ? '每次写入需单独确认'
                           : 'SQL 变更需审批后执行'
                         : '写操作已禁用'

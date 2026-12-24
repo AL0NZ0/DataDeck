@@ -13,7 +13,7 @@ import {
   Table2,
   Terminal,
 } from 'lucide-react'
-import { engines, quickRedis, Schema, Source, Tab, Table, tableLabel } from './model'
+import { engines, quickKafka, quickRedis, Schema, Source, Tab, Table, tableLabel } from './model'
 import { DbIcon, SearchBox } from './ui'
 
 interface Props {
@@ -76,7 +76,12 @@ export function Explorer({
     const tables = (state?.tables || []).filter(
       (t) => all || matches(tableLabel(t)) || t.fields.some((f) => matches(f.name)),
     )
-    const commands = s.kind === 'redis' ? quickRedis.filter((c) => all || matches(c)) : []
+    const commands =
+      s.kind === 'redis'
+        ? quickRedis.filter((c) => all || matches(c))
+        : s.kind === 'kafka'
+          ? quickKafka.filter((c) => all || matches(c))
+          : []
     if (term && !all && !tables.length && !commands.length) return null
     const expanded = !!term || open[s.id]
     return (
@@ -106,6 +111,40 @@ export function Explorer({
                   {cmd}
                 </button>
               ))
+            ) : s.kind === 'kafka' ? (
+              <>
+                {commands.map((cmd) => (
+                  <button className="tree-row command" key={'cmd:' + cmd} onClick={() => onRedis(s, cmd)}>
+                    <Terminal size={15} />
+                    {cmd}
+                  </button>
+                ))}
+                {state?.error ? (
+                  <div className="schema-state error">{state.error}</div>
+                ) : state?.loading || !state?.tables ? (
+                  <div className="schema-state">正在读取主题…</div>
+                ) : !tables.length ? (
+                  term && !all ? null : (
+                    <div className="schema-state">未找到主题</div>
+                  )
+                ) : (
+                  tables.map((t) => {
+                    const name = tableLabel(t),
+                      command = 'MESSAGES ' + name + ' LIMIT 10'
+                    return (
+                      <button
+                        className="tree-row command"
+                        key={'topic:' + name}
+                        title={'抽样 ' + name + ' 最近 10 条消息'}
+                        onClick={() => onRedis(s, command)}
+                      >
+                        <Terminal size={15} />
+                        <span className="ellipsis">{name}</span>
+                      </button>
+                    )
+                  })
+                )}
+              </>
             ) : state?.error ? (
               <div className="schema-state error">{state.error}</div>
             ) : state?.loading || !state?.tables ? (
@@ -204,7 +243,7 @@ export function Explorer({
           <ChevronsDownUp />
         </button>
       </div>
-      <SearchBox label="搜索库、表或字段" value={search} change={setSearch} inputRef={input} />
+      <SearchBox label="搜索库、表、主题或命令" value={search} change={setSearch} inputRef={input} />
       <div className="tree">
         {groups.some(Boolean) ? groups : <div className="nothing">没有匹配的资源</div>}
       </div>

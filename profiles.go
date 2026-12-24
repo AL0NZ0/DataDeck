@@ -366,6 +366,8 @@ func serverVersion(parent context.Context, src *source) string {
 		if src.db.QueryRowContext(ctx, query).Scan(&raw) != nil {
 			return ""
 		}
+	case "kafka":
+		return ""
 	}
 	version, _, _ := strings.Cut(strings.TrimSpace(raw), " ")
 	if len(version) > 64 || strings.ContainsAny(version, "\t\n\r") {

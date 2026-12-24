@@ -34,7 +34,9 @@ func inspectSource(ctx context.Context, src *source, trigger string) inspectionR
 	r := inspectionReport{Kind: src.Info.Kind, Trigger: trigger, Started: time.Now()}
 	ping, stop := context.WithTimeout(ctx, 4*time.Second)
 	var err error
-	if src.Info.Kind == "redis" {
+	if src.Info.Kind == "kafka" {
+		err = src.kafkaRaw.Ping(ping)
+	} else if src.Info.Kind == "redis" {
 		err = src.cache.Ping(ping).Err()
 	} else {
 		err = src.db.PingContext(ping)
@@ -55,6 +57,8 @@ func inspectSource(ctx context.Context, src *source, trigger string) inspectionR
 			r.inspectRedis(ctx, src)
 		case "clickhouse":
 			r.inspectCH(ctx, src.db)
+		case "kafka":
+			r.inspectKafka(ctx, src)
 		}
 	}
 	r.Health = scoreInspection(r.Items)

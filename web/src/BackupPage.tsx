@@ -8,6 +8,7 @@ import {
   Download,
   FileArchive,
   HardDrive,
+  Info,
   LoaderCircle,
   Pause,
   Play,
@@ -526,9 +527,17 @@ export function BackupPage({
           )
         ) : (
           <>
+            {sources.some((s) => s.kind === 'kafka') && (
+              <div className="db-note">
+                <Info size={15} />
+                Kafka 连接不支持逻辑备份与恢复，不会出现在备份源选择中。
+              </div>
+            )}
             <BackupForm
               initialSource={initialSource}
-              sources={sources.filter((s) => s.kind !== 'redis' && s.kind !== 'clickhouse')}
+              sources={sources.filter(
+                (s) => s.kind !== 'redis' && s.kind !== 'clickhouse' && s.kind !== 'kafka',
+              )}
               state={state}
               busy={busy}
               submit={submit}

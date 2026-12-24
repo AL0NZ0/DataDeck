@@ -99,7 +99,8 @@ export function SyncForm({
   serverTime: string
   dingTalk: Snapshot['dingTalk']
 }) {
-  const origins = sources.filter((s) => s.kind !== 'redis' && !s.syncOnly)
+  const kafka = sources.some((s) => s.kind === 'kafka')
+  const origins = sources.filter((s) => s.kind !== 'redis' && s.kind !== 'kafka' && !s.syncOnly)
   const [origin, setOrigin] = useState(
     initial?.source || origins.find((s) => !s.demo)?.id || origins[0]?.id || '',
   )
@@ -109,6 +110,7 @@ export function SyncForm({
     (s) =>
       s.id !== origin &&
       s.kind !== 'redis' &&
+      s.kind !== 'kafka' &&
       s.kind !== 'clickhouse' &&
       (src?.demo ? s.syncOnly : !s.demo && s.writable),
   )
@@ -244,6 +246,12 @@ export function SyncForm({
           </button>
         )}
       </div>
+      {kafka && (
+        <div className="db-note">
+          <Info size={15} />
+          Kafka 连接不支持数据同步，不会出现在源库或目标库选择中。
+        </div>
+      )}
       <div className="sync-columns">
         <section className="sync-card mapping">
           <div className="sync-head">

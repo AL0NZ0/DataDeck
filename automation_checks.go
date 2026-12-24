@@ -79,6 +79,9 @@ func (v automationSpec) validate(a, b *source) error {
 		return err
 	}
 	if a == nil || !isSQL(a) && a.Info.Kind != "clickhouse" {
+		if a != nil && a.Info.Kind == "kafka" {
+			return errors.New("Kafka 暂不支持自动化检查")
+		}
 		return errors.New("请先连接 SQL 数据源")
 	}
 	// ClickHouse connections support SQL checks only. Data comparison needs a

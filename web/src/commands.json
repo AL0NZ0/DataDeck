@@ -27,6 +27,16 @@
     "运行中查询": "SELECT * FROM system.processes ORDER BY elapsed DESC LIMIT 20;",
     "常用指标": "SELECT name, value FROM system.metrics;"
   },
+  "kafka": {
+    "主题列表": "TOPICS",
+    "集群 Broker": "BROKERS",
+    "消费组": "GROUPS",
+    "消费积压": "LAG",
+    "查看主题配置": "CONFIGS TOPIC orders",
+    "抽样最近消息": "MESSAGES orders LIMIT 10",
+    "创建主题": "CREATE TOPIC orders_v2 PARTITIONS 3 REPLICATION 1",
+    "删除主题": "DELETE TOPIC orders_v2"
+  },
   "shop_demo": {
     "按天统计销售额": "SELECT day, total, revenue\nFROM daily_sales\nORDER BY day DESC;",
     "按状态统计订单": "SELECT status, COUNT(*) AS orders, SUM(amount) AS total_amount\nFROM orders\nGROUP BY status\nORDER BY orders DESC;",

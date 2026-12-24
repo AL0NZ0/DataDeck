@@ -442,6 +442,10 @@ kbd {
   color: #c89000;
   fill: #fff6d8;
 }
+.db-icon.kafka {
+  color: #4b5563;
+  fill: #eef2ff;
+}
 .dot {
   width: 8px;
   height: 8px;

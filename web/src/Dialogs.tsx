@@ -17,7 +17,7 @@ import { attributes, environments, parameters, Profile, Environment } from './pr
 import { DbIcon, Modal, SearchBox, Toggle } from './ui'
 
 type Close = { close: () => void }
-const ports = { mysql: 3306, postgres: 5432, redis: 6379, clickhouse: 9000 }
+const ports = { mysql: 3306, postgres: 5432, redis: 6379, clickhouse: 9000, kafka: 9092 }
 const initial: Config = {
   kind: 'mysql',
   name: '',
@@ -87,6 +87,8 @@ export function Connection({
   }
   const redis = cfg.kind === 'redis'
   const clickhouse = cfg.kind === 'clickhouse'
+  const kafka = cfg.kind === 'kafka'
+  const sasl = cfg.sasl ?? 'none'
   const protocol = cfg.protocol ?? 'native'
   return (
     <Modal
@@ -119,6 +121,20 @@ export function Connection({
                         user: 'default',
                         database: 'default',
                         writable: false,
+                        sasl: undefined,
+                      })
+                    } else if (kind === 'kafka') {
+                      update({
+                        ...initial,
+                        kind,
+                        port: 9092,
+                        user: '',
+                        password: '',
+                        database: '',
+                        sasl: 'none',
+                        writable: false,
+                        tls: false,
+                        protocol: undefined,
                       })
                     } else {
                       update({
@@ -127,6 +143,7 @@ export function Connection({
                         port: ports[kind],
                         database: kind === 'redis' ? '0' : '',
                         protocol: undefined,
+                        sasl: undefined,
                       })
                     }
                   }}
@@ -187,24 +204,64 @@ export function Connection({
                 </select>
               </label>
             )}
+            {kafka && (
+              <label>
+                SASL 认证
+                <select
+                  aria-label="SASL 认证"
+                  value={sasl}
+                  onChange={(e) => {
+                    const value = e.target.value as NonNullable<Config['sasl']>
+                    update({
+                      sasl: value,
+                      ...(value === 'none' ? { user: '', password: '' } : {}),
+                    })
+                  }}
+                >
+                  <option value="none">无认证（PLAINTEXT / TLS）</option>
+                  <option value="plain">SASL/PLAIN</option>
+                  <option value="scram-sha-256">SCRAM-SHA-256</option>
+                  <option value="scram-sha-512">SCRAM-SHA-512</option>
+                </select>
+              </label>
+            )}
             <div className="form-row">
               <label>
-                用户名
+                {kafka ? 'Kafka/SASL 用户名' : '用户名'}
                 <input
-                  required={!redis}
-                  placeholder={redis ? '可选，默认 default' : '数据库用户'}
+                  required={kafka ? sasl !== 'none' : !redis}
+                  disabled={kafka && sasl === 'none'}
+                  placeholder={
+                    kafka
+                      ? sasl === 'none'
+                        ? '可选（启用 SASL 时填写）'
+                        : 'SASL 用户名'
+                      : redis
+                        ? '可选，默认 default'
+                        : '数据库用户'
+                  }
                   value={cfg.user}
                   onChange={(e) => update({ user: e.target.value })}
                 />
               </label>
               <label>
-                密码
+                {kafka ? 'Kafka/SASL 密码' : '密码'}
                 <div className="password">
                   <input
                     autoComplete="new-password"
                     type={show ? 'text' : 'password'}
+                    disabled={kafka && sasl === 'none'}
+                    required={kafka && sasl !== 'none' && !(profile?.hasPassword && keep)}
                     value={cfg.password}
-                    placeholder={profile?.hasPassword && keep ? '留空保留原密码' : '数据库密码'}
+                    placeholder={
+                      kafka && sasl === 'none'
+                        ? '可选（启用 SASL 时填写）'
+                        : profile?.hasPassword && keep
+                          ? '留空保留原密码'
+                          : kafka
+                            ? 'SASL 密码'
+                            : '数据库密码'
+                    }
                     onChange={(e) => update({ password: e.target.value })}
                   />
                   <button
@@ -218,17 +275,19 @@ export function Connection({
                 </div>
               </label>
             </div>
-            <label>
-              {redis ? 'DB 编号' : '数据库名'}
-              <input
-                required
-                type={redis ? 'number' : 'text'}
-                min={0}
-                placeholder="要连接的数据库"
-                value={cfg.database}
-                onChange={(e) => update({ database: e.target.value })}
-              />
-            </label>
+            {!kafka && (
+              <label>
+                {redis ? 'DB 编号' : '数据库名'}
+                <input
+                  required
+                  type={redis ? 'number' : 'text'}
+                  min={0}
+                  placeholder="要连接的数据库"
+                  value={cfg.database}
+                  onChange={(e) => update({ database: e.target.value })}
+                />
+              </label>
+            )}
             <div className="switches">
               <div>
                 <LockKeyhole size={15} />
@@ -252,10 +311,20 @@ export function Connection({
                 当前仅支持只读接入：可用于查询、导出、监控、巡检、告警与同步源，不支持写入、变更工单、数据比对与备份恢复。
               </div>
             )}
+            {kafka && (
+              <div className="warning">
+                Kafka
+                连接支持命令行管理主题、消费组与消息抽样；写入类管理命令仅在关闭只读模式后可用，且每次执行前需确认。
+              </div>
+            )}
             {persist && production && <p className="warning">生产资产强制只读，同一目标不能另建可写连接。</p>}
             {cfg.writable && (
               <div className="warning">
-                {redis ? 'Redis 写命令需再次确认。' : '工作台 SQL 写入需提交变更工单，执行前自动备份。'}
+                {redis
+                  ? 'Redis 写命令需再次确认。'
+                  : kafka
+                    ? 'Kafka 管理命令需再次确认。'
+                    : '工作台 SQL 写入需提交变更工单，执行前自动备份。'}
               </div>
             )}
             {!cfg.tls && <div className="warning">未启用 TLS，请仅在可信网络中连接。</div>}

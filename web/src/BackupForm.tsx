@@ -27,10 +27,11 @@ export function BackupForm({
   busy: boolean
   submit: (spec: BackupSpec) => void
 }) {
+  const available = sources.filter((s) => s.kind !== 'kafka')
   const [source, setSource] = useState(initialSource || '')
   const from =
-    sources.find((s) => s.id === source) ||
-    (!source ? sources.find((s) => s.id === 'shop_demo') || sources[0] : undefined)
+    available.find((s) => s.id === source) ||
+    (!source ? available.find((s) => s.id === 'shop_demo') || available[0] : undefined)
   const [byTable, setByTable] = useState(false)
   const [remote, setRemote] = useState(false)
   const [daily, setDaily] = useState(false)
@@ -80,13 +81,13 @@ export function BackupForm({
           })
         }}
       >
-        {!sources.length && (
-          <div className="warning">当前没有可用于备份的连接：Redis 与 ClickHouse 暂不支持备份。</div>
+        {!available.length && (
+          <div className="warning">当前没有可用于备份的连接：Redis、ClickHouse 与 Kafka 暂不支持备份。</div>
         )}
         <div className="backup-controls">
           <Picker
             title="源库"
-            options={sources}
+            options={available}
             value={from?.id || ''}
             change={(v) => {
               setSource(v)

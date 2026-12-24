@@ -21,6 +21,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/redis/go-redis/v9"
+	"github.com/twmb/franz-go/pkg/kadm"
+	"github.com/twmb/franz-go/pkg/kgo"
 )
 
 type info struct {
@@ -34,6 +36,7 @@ type info struct {
 	Demo        bool   `json:"demo"`
 	TLS         bool   `json:"tls"`
 	Protocol    string `json:"protocol,omitempty"`
+	SASL        string `json:"sasl,omitempty"`
 	SyncOnly    bool   `json:"syncOnly,omitempty"`
 }
 
@@ -47,6 +50,7 @@ type config struct {
 	Database string `json:"database"`
 	TLS      bool   `json:"tls"`
 	Protocol string `json:"protocol,omitempty"`
+	SASL     string `json:"sasl,omitempty"`
 	Writable bool   `json:"writable"`
 }
 
@@ -60,6 +64,9 @@ type source struct {
 	endpoint      string
 	identity      string
 	cache         *redis.Client
+	kafkaRaw      *kgo.Client
+	kafka         *kadm.Client
+	dial          []kgo.Opt
 	confirmMu     sync.Mutex
 	pending       map[string]challenge
 }
@@ -73,6 +80,9 @@ func (s *source) close() {
 	}
 	if s.cache != nil {
 		_ = s.cache.Close()
+	}
+	if s.kafkaRaw != nil {
+		s.kafkaRaw.Close()
 	}
 }
 
@@ -200,14 +210,31 @@ func (c *config) normalize() error {
 	if c.Host == "" || len(c.Host) > 253 || strings.ContainsAny(c.Host, "/\\@?#, \t\n\r%") || (strings.Contains(c.Host, ":") && net.ParseIP(c.Host) == nil) || c.Port < 1 || c.Port > 65535 {
 		return errors.New("请检查主机名和端口")
 	}
-	if c.Kind != "redis" && (c.User == "" || c.Database == "") {
-		return errors.New("请输入用户名和数据库名")
-	}
-	if !slices.Contains([]string{"mysql", "postgres", "redis", "clickhouse"}, c.Kind) {
+	if !slices.Contains([]string{"mysql", "postgres", "redis", "clickhouse", "kafka"}, c.Kind) {
 		return errors.New("不支持的数据库类型")
 	}
 	if len(c.User) > 256 || len(c.Database) > 256 || len(c.Password) > 8192 || strings.ContainsAny(c.Name+c.User+c.Database, "\r\n\x00") {
 		return errors.New("连接参数长度或格式无效")
+	}
+	if c.Kind == "kafka" {
+		c.Database = ""
+		c.SASL = strings.ToLower(strings.TrimSpace(c.SASL))
+		if c.SASL == "" {
+			c.SASL = "none"
+		}
+		if c.SASL != "none" && c.SASL != "plain" && c.SASL != "scram-sha-256" && c.SASL != "scram-sha-512" {
+			return errors.New("Kafka SASL 认证方式仅支持 none、plain、scram-sha-256 或 scram-sha-512")
+		}
+		if c.SASL == "none" {
+			c.User, c.Password = "", ""
+		} else if c.User == "" || c.Password == "" {
+			return errors.New("启用 Kafka SASL 认证时请填写用户名和密码")
+		}
+	} else {
+		c.SASL = ""
+		if c.Kind != "redis" && (c.User == "" || c.Database == "") {
+			return errors.New("请输入用户名和数据库名")
+		}
 	}
 	if c.Kind == "redis" {
 		index, err := strconv.Atoi(c.Database)
@@ -237,18 +264,26 @@ func (c *config) normalize() error {
 }
 func endpointKey(c config) string {
 	addr := net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(c.Kind+"\x00"+strings.ToLower(addr)+"\x00"+c.Database)))
+	database := c.Database
+	if c.Kind == "kafka" {
+		database = ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(c.Kind+"\x00"+strings.ToLower(addr)+"\x00"+database)))
 }
 
 func connectionIdentity(c config) string {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(endpointKey(c)+"\x00"+c.User+"\x00"+strconv.FormatBool(c.TLS))))
+	raw := endpointKey(c) + "\x00" + c.User + "\x00" + strconv.FormatBool(c.TLS)
+	if c.SASL != "" {
+		raw += "\x00" + c.SASL
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(raw)))
 }
 func openSource(ctx context.Context, c config) (*source, error) {
 	if err := c.normalize(); err != nil {
 		return nil, err
 	}
 	addr := net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
-	s := &source{Info: info{ID: rand.Text(), Name: c.Name, Kind: c.Kind, Database: c.Database, Writable: c.Writable, TLS: c.TLS, Protocol: c.Protocol}}
+	s := &source{Info: info{ID: rand.Text(), Name: c.Name, Kind: c.Kind, Database: c.Database, Writable: c.Writable, TLS: c.TLS, Protocol: c.Protocol, SASL: c.SASL}}
 	s.endpoint = endpointKey(c)
 	s.identity = connectionIdentity(c)
 	switch c.Kind {
@@ -305,11 +340,25 @@ func openSource(ctx context.Context, c config) (*source, error) {
 			opts.TLS = &tls.Config{ServerName: c.Host, MinVersion: tls.VersionTLS12}
 		}
 		s.db = clickhouse.OpenDB(opts)
+	case "kafka":
+		opts, err := kafkaClientOpts(c)
+		if err != nil {
+			return nil, err
+		}
+		s.dial = opts
+		cl, err := kgo.NewClient(append(slices.Clone(opts), kgo.ClientID("datadeck"))...)
+		if err != nil {
+			return nil, errors.New("Kafka 连接参数有误")
+		}
+		s.kafkaRaw = cl
+		s.kafka = kadm.NewClient(cl)
 	default:
 		return nil, errors.New("不支持的数据库类型")
 	}
 	var err error
-	if s.db != nil {
+	if s.kafka != nil {
+		err = s.kafkaRaw.Ping(ctx)
+	} else if s.db != nil {
 		s.db.SetMaxOpenConns(4)
 		s.db.SetMaxIdleConns(2)
 		s.db.SetConnMaxLifetime(10 * time.Minute)
@@ -322,6 +371,9 @@ func openSource(ctx context.Context, c config) (*source, error) {
 		var network *net.OpError
 		if errors.As(err, &network) {
 			return nil, errors.New("无法连接数据库，请检查网络、主机和端口")
+		}
+		if s.Info.Kind == "kafka" {
+			return nil, errors.New("连接失败，请检查 Broker 地址、SASL 认证与 TLS 配置")
 		}
 		return nil, errors.New("连接失败，请检查账号、密码、库名和 TLS 配置")
 	}
@@ -343,6 +395,9 @@ type field struct {
 }
 
 func (s *source) schema(ctx context.Context) ([]table, error) {
+	if s.Info.Kind == "kafka" {
+		return s.kafkaSchema(ctx)
+	}
 	var stmt string
 	switch s.Info.Kind {
 	case "sqlite":

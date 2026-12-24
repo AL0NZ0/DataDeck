@@ -39,6 +39,7 @@ const units: Record<Kind, string> = {
   redis: '实例 used_memory 内存用量',
   sqlite: '示例库已分配页大小',
   clickhouse: '数据分片占用（system.parts）',
+  kafka: 'Kafka 不统计容量与空间增长',
 }
 const formatTime = (value: string) => new Date(value).toLocaleString('zh-CN', { hour12: false })
 function space(bytes?: number) {
@@ -213,7 +214,9 @@ export function PerformanceHistory({ src }: { src: Source }) {
   const [confirm, ask] = useState(false)
   const [peak, toggle] = useState(false)
   const [left, a] = useState('latency')
-  const [right, b] = useState(src.kind === 'redis' ? 'memory' : 'capacity')
+  const [right, b] = useState(
+    src.kind === 'redis' ? 'memory' : src.kind === 'kafka' ? 'messages' : 'capacity',
+  )
   const read = useRef<AbortController>()
   const path = 'performance/' + src.id
   const get = useCallback(async () => {
@@ -290,7 +293,9 @@ export function PerformanceHistory({ src }: { src: Source }) {
           </button>
         </div>
         <p>
-          保留最近 30 天的汇总指标和脱敏摘要。开启后关闭页面仍会采样，断开期间不补采。手动采样也会写入历史。
+          {src.kind === 'kafka'
+            ? '保留最近 30 天的 Kafka 指标汇总。开启后关闭页面仍会采样，断开期间不补采。手动采样也会写入历史。'
+            : '保留最近 30 天的汇总指标和脱敏摘要。开启后关闭页面仍会采样，断开期间不补采。手动采样也会写入历史。'}
         </p>
         {[error, actionError, data?.warning, ...new Set(Object.values(data?.last?.issues ?? {}))].map(
           (v, i) =>
@@ -364,13 +369,19 @@ export function PerformanceHistory({ src }: { src: Source }) {
           </p>
         )}
       </section>
-      <Capacity kind={src.kind} item={data?.capacity} />
-      <Workload kind={src.kind} items={data?.top ?? []} />
+      {src.kind !== 'kafka' && (
+        <>
+          <Capacity kind={src.kind} item={data?.capacity} />
+          <Workload kind={src.kind} items={data?.top ?? []} />
+        </>
+      )}
       {confirm && (
         <Modal title="开启历史采样" close={() => ask(false)}>
           <div className="modal-body">
-            每 5 分钟只读采集「{src.name}
-            」的性能、空间和语句统计。脱敏摘要仍可能包含表名、列名。匹配的连接重建后继续采集，随时可停止。
+            每 5 分钟只读采集「{src.name}」
+            {src.kind === 'kafka'
+              ? ' 的集群性能指标。匹配的连接重建后继续采集，随时可停止。'
+              : ' 的性能、空间和语句统计。脱敏摘要仍可能包含表名、列名。匹配的连接重建后继续采集，随时可停止。'}
           </div>
           <div className="modal-footer">
             <button className="outline" onClick={() => ask(false)}>

@@ -71,7 +71,9 @@ export function ProfileImport({ close, done }: { close: () => void; done: (count
                     {p.name} · {environments[p.environment]}
                   </b>
                   <br />
-                  {engines[p.kind]} · {p.host}:{p.port} / {p.database} · {p.tls ? 'TLS' : '未加密连接'}
+                  {engines[p.kind]} · {p.host}:{p.port} ·{' '}
+                  {p.kind === 'kafka' ? 'SASL ' + (p.sasl ?? 'none') : p.database} ·{' '}
+                  {p.tls ? 'TLS' : '未加密连接'}
                 </div>
               ))}
             </div>

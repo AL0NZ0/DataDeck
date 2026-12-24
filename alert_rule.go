@@ -47,6 +47,15 @@ func alertMetrics(kind string) []alertMetric {
 			alertMetric{"memory", "已用内存", "MiB", ">=", 1024},
 			alertMetric{"parts", "活跃 Parts", "", ">=", 10000},
 			alertMetric{"mutations", "未完成 Mutation", "", ">=", 1})
+	case "kafka":
+		return []alertMetric{
+			{"unavailable", "连接探测失败", "", ">=", 1},
+			{"latency", "探测延迟", "ms", ">=", 200},
+			{"brokers", "Broker 数量", "", "<", 1},
+			{"underReplicated", "副本不足分区", "", ">=", 1},
+			{"offlinePartitions", "离线分区", "", ">=", 1},
+			{"messages", "消息写入速率", "/s", ">=", 1000},
+		}
 	}
 	return nil
 }

@@ -27,7 +27,7 @@ export function LiveTrend({ side, kind, metric, change, points, color, step }: P
   const options = step
     ? [
         ...metrics[kind],
-        ...(kind === 'redis' ? [] : ['capacity']),
+        ...(kind === 'redis' || kind === 'kafka' ? [] : ['capacity']),
         ...(['mysql', 'postgres'].includes(kind) ? ['deadlockDelta', 'longTx', 'oldestTx'] : []),
       ]
     : metrics[kind]
@@ -47,7 +47,7 @@ export function LiveTrend({ side, kind, metric, change, points, color, step }: P
     groups[groups.length - 1].push(i)
   })
   const current = hover === undefined ? points.length - 1 : Math.min(hover, points.length - 1)
-  const rate = metric === 'qps' || metric === 'tps'
+  const rate = metric === 'qps' || metric === 'tps' || metric === 'messages'
   const unit = metricUnit(metric)
   const label = nameFor(metric, kind)
   return (

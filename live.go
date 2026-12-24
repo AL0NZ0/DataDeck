@@ -130,7 +130,9 @@ func (src *source) collectLive(parent context.Context, mode sampleMode) liveSnap
 	started := time.Now()
 	probe, stop := context.WithTimeout(ctx, 2*time.Second)
 	var err error
-	if src.Info.Kind == "redis" {
+	if src.Info.Kind == "kafka" {
+		err = src.kafkaRaw.Ping(probe)
+	} else if src.Info.Kind == "redis" {
 		err = src.cache.Ping(probe).Err()
 	} else {
 		err = src.db.PingContext(probe)
@@ -160,6 +162,8 @@ func (src *source) collectLive(parent context.Context, mode sampleMode) liveSnap
 		src.workbench.sample(src, &r)
 	case "clickhouse":
 		sampleClickHouse(ctx, src, &r)
+	case "kafka":
+		sampleKafka(ctx, src, &r)
 	}
 	if src.Info.Kind == "mysql" || src.Info.Kind == "postgres" || src.Info.Kind == "clickhouse" {
 		// Raw SQL must never enter the shared cache, JSON or numeric history.

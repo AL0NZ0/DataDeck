@@ -174,6 +174,10 @@ func (u teamUser) canQuery(src *source, q query) bool {
 		_, write, err := parseRedis(q.Text)
 		return err == nil && !write
 	}
+	if src.Info.Kind == "kafka" {
+		cmd, err := parseKafka(q.Text)
+		return err == nil && !cmd.write
+	}
 	return validateCheckSQL(q.Text) == nil
 }
 func (u teamUser) scoped() bool { return u.Name != "" && u.Role != "admin" }

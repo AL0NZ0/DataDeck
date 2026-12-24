@@ -144,7 +144,7 @@ export function Sources({ sources, connect, connected, remove, open, go, toast }
       <button onClick={() => open(s)}>打开工作台</button>
       <button onClick={() => go('live', s.id)}>实时监控</button>
       <button onClick={() => go('alerts', s.id)}>告警配置</button>
-      {s.kind !== 'redis' && s.kind !== 'clickhouse' && (
+      {s.kind !== 'redis' && s.kind !== 'clickhouse' && s.kind !== 'kafka' && (
         <button onClick={() => go('backup', s.id)}>备份</button>
       )}
       <button onClick={() => go('inspection', s.id)}>巡检</button>
@@ -317,7 +317,8 @@ export function Sources({ sources, connect, connected, remove, open, go, toast }
                     <div>
                       引擎与地址
                       <b>
-                        {engines[p.kind]} {last?.version} · {p.host}:{p.port} / {p.database}
+                        {engines[p.kind]} {last?.version} · {p.host}:{p.port}
+                        {p.kind === 'kafka' ? ' · SASL ' + (p.sasl ?? 'none') : ' / ' + p.database}
                       </b>
                     </div>
                     <div>
@@ -383,8 +384,15 @@ export function Sources({ sources, connect, connected, remove, open, go, toast }
                   <DbIcon kind={s.kind} />
                   <strong>{s.name}</strong>
                   <small>
-                    {engines[s.kind]} · {s.demo ? (s.syncOnly ? '同步专用示例' : '本地示例') : s.database} ·{' '}
-                    {s.writable ? '可写' : '只读'}
+                    {engines[s.kind]} ·{' '}
+                    {s.demo
+                      ? s.syncOnly
+                        ? '同步专用示例'
+                        : '本地示例'
+                      : s.kind === 'kafka'
+                        ? 'SASL ' + (s.sasl ?? 'none')
+                        : s.database}{' '}
+                    · {s.writable ? '可写' : '只读'}
                   </small>
                 </div>
                 <div className="grow" />

@@ -123,6 +123,19 @@ func (s *source) run(ctx context.Context, q query) (result, error) {
 	if strings.TrimSpace(q.Text) == "" {
 		return out, errors.New("命令不能为空")
 	}
+	if s.Info.Kind == "kafka" {
+		cmd, err := parseKafka(q.Text)
+		if err != nil {
+			return out, err
+		}
+		if cmd.write {
+			out.Token, err = s.authorize(q)
+			if err != nil || out.Token != "" {
+				return out, err
+			}
+		}
+		return s.kafkaExec(ctx, cmd)
+	}
 	var write bool
 	var args []any
 	var err error

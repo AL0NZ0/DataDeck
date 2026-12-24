@@ -39,6 +39,8 @@ const notes: Record<Kind, string> = {
     '统计当前实例。速率含监控流量，慢日志显示当前保留条数。客户端仅展示 ID、状态、空闲时长和最近命令名。',
   clickhouse:
     '指标来自 system.metrics / system.events；会话列表来自 system.processes，不提供锁等待与历史慢 SQL 聚合。',
+  kafka:
+    '指标来自 Kafka 集群元数据：Broker、主题、分区与副本状态。消息写入速率为采样区间内日志末端偏移的增量，不采集会话、锁与容量数据。',
 }
 const colors = ['#296bf2', '#0f9884', '#7653ce', '#d68126', '#1788b4']
 const icons: Record<string, typeof Gauge> = {
@@ -52,11 +54,17 @@ const icons: Record<string, typeof Gauge> = {
   failed: CircleAlert,
   memory: Layers,
   blocked: LockKeyhole,
+  brokers: Database,
+  topics: Layers,
+  messages: Zap,
+  underReplicated: CircleAlert,
+  offlinePartitions: CircleAlert,
 }
 
 function Metrics({ data, kind }: { data: Snapshot; kind: Kind }) {
   const { values: v } = data
-  const warn = (key: string) => ['waiting', 'blocked', 'failed'].includes(key) && !!v[key]
+  const warn = (key: string) =>
+    ['waiting', 'blocked', 'failed', 'underReplicated', 'offlinePartitions'].includes(key) && !!v[key]
   const keys = metrics[kind]
   return (
     <>
@@ -148,7 +156,7 @@ function LiveMonitor({
   const previous = useRef(0)
   const [minutes, setMinutes] = useState(5)
   const [left, setLeft] = useState('latency')
-  const [right, setRight] = useState(kind === 'postgres' ? 'tps' : 'qps')
+  const [right, setRight] = useState(kind === 'postgres' ? 'tps' : kind === 'kafka' ? 'messages' : 'qps')
   useEffect(() => {
     const visibility = () => setHidden(document.hidden)
     document.addEventListener('visibilitychange', visibility)
@@ -216,7 +224,11 @@ function LiveMonitor({
               </span>
             )}
           </div>
-          <p>查看实时负载、历史趋势和容量预测，按需诊断数据库性能。</p>
+          <p>
+            {kind === 'kafka'
+              ? '查看实时负载与历史趋势，按需诊断集群状态。'
+              : '查看实时负载、历史趋势和容量预测，按需诊断数据库性能。'}
+          </p>
         </div>
         {current && (
           <button
@@ -237,9 +249,9 @@ function LiveMonitor({
       <div className="perf-tabs">
         {[
           ['live', '实时概览'],
-          ['history', '历史与容量'],
+          ['history', kind === 'kafka' ? '历史趋势' : '历史与容量'],
           ...(['postgres', 'mysql'].includes(kind) ? [['tx', '锁与事务']] : []),
-          ...(kind !== 'redis' ? [['plan', '执行计划']] : []),
+          ...(kind !== 'redis' && kind !== 'kafka' ? [['plan', '执行计划']] : []),
         ].map(([key, title]) => (
           <button key={key} aria-pressed={mode === key} onClick={() => choose(key)}>
             {title}
@@ -346,13 +358,15 @@ function LiveMonitor({
                   </section>
                 </>
               )}
-              <LiveDetails key={mode} data={data} kind={kind} locksFirst={mode === 'tx'} />
+              {kind !== 'kafka' && (
+                <LiveDetails key={mode} data={data} kind={kind} locksFirst={mode === 'tx'} />
+              )}
             </>
           )}
           <div className="live-note live-foot">
             <Clock3 size={14} />
-            离开此页后停止实时刷新。实时趋势在内存中保留 15
-            分钟，历史采样在「历史与容量」独立控制。快照可能包含表名和字段名。
+            离开此页后停止实时刷新。实时趋势在内存中保留 15 分钟，历史采样在「
+            {kind === 'kafka' ? '历史趋势' : '历史与容量'}」独立控制。快照可能包含表名和字段名。
           </div>
         </>
       )}

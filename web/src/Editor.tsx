@@ -32,6 +32,7 @@ const dialect = new Compartment(),
   wrap = new Compartment()
 function language(kind: Kind, tables?: Table[]) {
   if (kind === 'redis') return placeholder('输入 Redis 命令，例如 PING')
+  if (kind === 'kafka') return placeholder('输入 Kafka 管理命令，例如 TOPICS')
   const schema = Object.fromEntries((tables || []).map((t) => [t.name, t.fields.map((f) => f.name)]))
   return [
     sql({

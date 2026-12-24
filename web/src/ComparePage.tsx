@@ -62,12 +62,18 @@ function TableInfo({ title, table }: { title: string; table: Table }) {
 type Pair = { from: Table; to: Table }
 type ConnectionPair = { source: string; target: string }
 export function ComparePage({ initial, sources, connect, sync, refreshSchema, toast }: Props) {
-  const origins = sources.filter((s) => s.kind !== 'redis' && s.kind !== 'clickhouse' && !s.syncOnly)
+  const origins = sources.filter(
+    (s) => s.kind !== 'redis' && s.kind !== 'clickhouse' && s.kind !== 'kafka' && !s.syncOnly,
+  )
   const [origin, setOrigin] = useState(initial?.source || origins.find((s) => !s.demo)?.id || 'shop_demo')
   const src = origins.find((s) => s.id === origin)
   const targets = sources.filter(
     (s) =>
-      s.id !== origin && s.kind !== 'redis' && s.kind !== 'clickhouse' && (src?.demo ? s.syncOnly : !s.demo),
+      s.id !== origin &&
+      s.kind !== 'redis' &&
+      s.kind !== 'clickhouse' &&
+      s.kind !== 'kafka' &&
+      (src?.demo ? s.syncOnly : !s.demo),
   )
   const [dest, setDest] = useState(initial?.target || '')
   const target = targets.find((s) => s.id === dest) || (src?.demo ? targets[0] : undefined)
@@ -258,6 +264,12 @@ export function ComparePage({ initial, sources, connect, sync, refreshSchema, to
             <div className="db-note">
               <Info size={15} />
               ClickHouse 暂不支持数据比对，不会出现在源库或目标库选择中。
+            </div>
+          )}
+          {sources.some((s) => s.kind === 'kafka') && (
+            <div className="db-note">
+              <Info size={15} />
+              Kafka 连接不支持数据比对，不会出现在源库或目标库选择中。
             </div>
           )}
         </div>

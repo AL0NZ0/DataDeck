@@ -1,10 +1,12 @@
-export type Kind = 'mysql' | 'postgres' | 'redis' | 'sqlite' | 'clickhouse'
+export type Kind = 'mysql' | 'postgres' | 'redis' | 'sqlite' | 'clickhouse' | 'kafka'
+export type Sasl = 'none' | 'plain' | 'scram-sha-256' | 'scram-sha-512'
 export const engines: Record<Kind, string> = {
   mysql: 'MySQL',
   postgres: 'PostgreSQL',
   redis: 'Redis',
   sqlite: 'SQLite',
   clickhouse: 'ClickHouse',
+  kafka: 'Kafka',
 }
 export interface Source {
   profileId?: string
@@ -18,6 +20,7 @@ export interface Source {
   syncOnly?: boolean
   writable: boolean
   tls: boolean
+  sasl?: Sasl
 }
 export interface Config {
   kind: Exclude<Kind, 'sqlite'>
@@ -30,6 +33,7 @@ export interface Config {
   password: string
   tls: boolean
   writable: boolean
+  sasl?: Sasl
 }
 export interface Field {
   primary?: boolean
@@ -84,6 +88,7 @@ export interface RecordItem {
 export const defaults = { font: 15, limit: 500, timeout: 15, pageSize: 50, wrap: true }
 export type Prefs = typeof defaults
 export const quickRedis = ['PING', 'INFO server', 'INFO memory', 'DBSIZE', 'SCAN 0 COUNT 50', 'TIME']
+export const quickKafka = ['TOPICS', 'BROKERS', 'GROUPS', 'LAG', 'MESSAGES orders LIMIT 10']
 export const primaryQuery = [
   '-- 查询最近的订单记录',
   'SELECT',

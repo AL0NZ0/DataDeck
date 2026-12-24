@@ -206,7 +206,7 @@ func validPair(src, dst *source) error {
 // (read-only, no transactions) may copy into an existing SQL target.
 func validSyncReadPair(src, dst *source) error {
 	if !isSQL(src) && !clickHouseSyncSource(src) || !isSQL(dst) {
-		return errors.New("请连接 ClickHouse 源库与 MySQL、PostgreSQL 或 SQLite 目标库")
+		return errors.New("请连接 SQL 或 ClickHouse 源库与 MySQL、PostgreSQL 或 SQLite 目标库")
 	}
 	if src == dst || src.Info.ID == dst.Info.ID || src.endpoint != "" && src.endpoint == dst.endpoint {
 		return errors.New("源库和目标库不能是同一个数据库")

@@ -768,8 +768,13 @@ function MemberMetrics({ source }: { source: Source }) {
   )
 }
 function MemberQuery({ source }: { source: Source }) {
+  const commandKind = source.kind === 'redis' || source.kind === 'kafka'
   const [tab, set] = useState(() =>
-    makeTab(source.id, '查询', source.kind === 'redis' ? 'PING' : 'SELECT 1;'),
+    makeTab(
+      source.id,
+      commandKind ? '命令' : '查询',
+      source.kind === 'redis' ? 'PING' : source.kind === 'kafka' ? 'TOPICS' : 'SELECT 1;',
+    ),
   )
   const [tables, load] = useState<Table[]>([])
   const [size, page] = useState(50)
@@ -779,6 +784,7 @@ function MemberQuery({ source }: { source: Source }) {
   const ctrl = useRef<AbortController>()
   useEffect(() => {
     const c = new AbortController()
+    load([])
     if (source.kind !== 'redis')
       api<Table[]>('sources/' + source.id + '/schema', undefined, c.signal)
         .then(load)
@@ -808,16 +814,22 @@ function MemberQuery({ source }: { source: Source }) {
   return (
     <section className="sync-card team-work">
       <div className="team-line">
-        <h2>只读查询</h2>
+        <h2>{source.kind === 'kafka' ? '只读命令' : '只读查询'}</h2>
         {tables.length > 0 && (
           <select
             aria-label="生成查询"
             value=""
             onChange={(e) => {
-              if (e.target.value) set({ ...tab, text: preview(source, tables[Number(e.target.value)]) })
+              if (!e.target.value) return
+              const table = tables[Number(e.target.value)]
+              set({
+                ...tab,
+                text:
+                  source.kind === 'kafka' ? 'MESSAGES ' + table.name + ' LIMIT 10' : preview(source, table),
+              })
             }}
           >
-            <option value="">选择表生成查询</option>
+            <option value="">{source.kind === 'kafka' ? '选择主题抽样' : '选择表生成查询'}</option>
             {tables.map((t, i) => (
               <option key={i} value={i}>
                 {tableLabel(t)}
@@ -834,7 +846,7 @@ function MemberQuery({ source }: { source: Source }) {
         ) : (
           <button className="primary" onClick={run}>
             <Play size={14} />
-            运行查询
+            {source.kind === 'kafka' ? '运行命令' : '运行查询'}
           </button>
         )}
       </div>

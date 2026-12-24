@@ -69,6 +69,11 @@ func samplePerformance(parent context.Context, src *source) liveSnapshot {
 	if snap.Issues["connection"] != "" {
 		return snap
 	}
+	if src.Info.Kind == "kafka" {
+		// Kafka has no disk-usage capacity analogue; rates and broker counts
+		// are sampled above and stored in history.
+		return snap
+	}
 	var size sql.NullFloat64
 	var query string
 	switch src.Info.Kind {

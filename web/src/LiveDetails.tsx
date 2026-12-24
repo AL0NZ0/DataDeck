@@ -102,6 +102,11 @@ const notes: Record<Kind, Record<View, string>> = {
     locks: 'ClickHouse 不提供传统行锁等待信息。',
     slow: 'ClickHouse 未聚合历史慢 SQL，请在运行中查询查看耗时。',
   },
+  kafka: {
+    sessions: 'Kafka 不提供会话列表，集群状态请查看 Broker、主题与分区指标。',
+    locks: 'Kafka 不提供锁阻塞链。',
+    slow: 'Kafka 不聚合语句耗时，请结合消息写入速率和分区指标查看集群状态。',
+  },
 }
 function sessionMatches(row: Session, q: string) {
   if (/^#\d+$/.test(q)) return '#' + row.id === q
@@ -117,7 +122,10 @@ export function LiveDetails({
   locksFirst?: boolean
 }) {
   const relational = kind === 'mysql' || kind === 'postgres'
-  const [tab, setTab] = useState<View>(locksFirst ? 'locks' : kind === 'sqlite' ? 'slow' : 'sessions')
+  const kafka = kind === 'kafka'
+  const [tab, setTab] = useState<View>(
+    locksFirst ? 'locks' : kind === 'sqlite' || kafka ? 'slow' : 'sessions',
+  )
   const [search, setSearch] = useState('')
   const [sort, setSort] = useState<Sort>('avgMs')
   const [threshold, setThreshold] = useState(0)
@@ -175,7 +183,7 @@ export function LiveDetails({
       <div className="live-detail-head">
         <div className="live-tabs">
           {views.map(([id, title, Icon, count]) =>
-            id === 'locks' && !relational ? null : (
+            id === 'locks' && !relational ? null : id === 'sessions' && kafka ? null : (
               <button key={id} aria-pressed={tab === id} aria-label={title} onClick={() => change(id)}>
                 <Icon size={16} />
                 {title}
@@ -184,7 +192,7 @@ export function LiveDetails({
             ),
           )}
         </div>
-        <SearchBox label="筛选会话或 SQL" value={search} change={setSearch} />
+        <SearchBox label={kafka ? '筛选管理命令' : '筛选会话或 SQL'} value={search} change={setSearch} />
       </div>
       <div className="live-detail-info">
         <span>{notes[kind][tab]}</span>
@@ -305,7 +313,15 @@ export function LiveDetails({
               <table className="live-statements">
                 <thead>
                   <tr>
-                    <th>{kind === 'redis' ? '命令' : kind === 'sqlite' ? '语句类别' : 'SQL 摘要'}</th>
+                    <th>
+                      {kind === 'redis'
+                        ? '命令'
+                        : kind === 'sqlite'
+                          ? '语句类别'
+                          : kind === 'kafka'
+                            ? '管理命令'
+                            : 'SQL 摘要'}
+                    </th>
                     <th>调用次数</th>
                     <th>平均耗时</th>
                     {kind !== 'redis' && <th>最大耗时</th>}
