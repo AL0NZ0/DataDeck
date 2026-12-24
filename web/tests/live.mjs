@@ -1,3 +1,4 @@
+import { adminEnv, authenticate } from './admin.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -10,7 +11,7 @@ await mkdir('test-results', { recursive: true })
 const dir = await mkdtemp(join(tmpdir(), 'datadeck-live-'))
 const service = spawn('../datadeck', ['-port', '0', '-sync-state', join(dir, 'tasks.json')], {
   stdio: ['ignore', 'pipe', 'inherit'],
-  env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('DATADECK_'))),
+  env: adminEnv,
 })
 
 function postgresFixture(restricted) {
@@ -111,6 +112,7 @@ try {
   const desktop = { width: 1440, height: 1060 }
   const mobile = { width: 390, height: 844 }
   const page = await browser.newPage({ viewport: desktop })
+  const headers = await authenticate(page.context(), origin)
   page.setDefaultTimeout(10000)
   const errors = []
   const fixture = {
@@ -183,7 +185,7 @@ try {
   const secondSample = watch('shop_demo')
   // Make the next rate non-zero with real read-only work on the local in-memory database.
   const query = await page.request.post(origin + '/api/query', {
-    headers: { 'X-DataDeck': '1' },
+    headers,
     data: { source: 'shop_demo', text: "SELECT 'private-live-test' AS tag" },
   })
   assert(query.ok())

@@ -8,11 +8,13 @@ services:
         GOPROXY: ${GOPROXY:-https://mirrors.aliyun.com/goproxy/,https://goproxy.cn}
     command: ["-container-network", "-sync-state", "/data/sync.json", "-backup-dir", "/data/backups"]
     ports:
-      - "127.0.0.1:${DATADECK_PORT:-7788}:7788"
+      - "${DATADECK_BIND_IP:-127.0.0.1}:${DATADECK_PORT:-7788}:7788"
     volumes:
       - state:/data
     environment:
       TZ: ${TZ:-Asia/Shanghai}
+      DATADECK_BIND_IP: "${DATADECK_BIND_IP:-}"
+      DATADECK_TLS_FILE: "${DATADECK_TLS_FILE:-}"
       DATADECK_TEAM_REQUIRED: "${DATADECK_TEAM_REQUIRED:-false}"
       DATADECK_ADMIN_PASSWORD: ${DATADECK_ADMIN_PASSWORD:-}
       DATADECK_CHANGE_APPROVAL_KEY: ${DATADECK_CHANGE_APPROVAL_KEY:-}

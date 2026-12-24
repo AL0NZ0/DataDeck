@@ -1,3 +1,4 @@
+import { adminEnv, authenticate } from './admin.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -11,7 +12,7 @@ const dir = await mkdtemp(join(tmpdir(), 'datadeck-auto-'))
 const service = spawn('../datadeck', ['-port', '0', '-sync-state', join(dir, 'tasks.json')], {
   stdio: ['ignore', 'pipe', 'inherit'],
   cwd: process.cwd(),
-  env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('DATADECK_'))),
+  env: adminEnv,
 })
 let browser
 try {
@@ -24,6 +25,7 @@ try {
       process.env.BROWSER_PATH || '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
   })
   const page = await browser.newPage({ viewport: { width: 1440, height: 960 } })
+  const headers = await authenticate(page.context(), origin)
   page.setDefaultTimeout(8000)
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
@@ -94,12 +96,14 @@ try {
   await button('确认删除').click()
   await check.waitFor({ state: 'detached' })
   assert.deepEqual(errors, [])
+  const [cookie] = await page.context().cookies(origin + '/api/')
+  headers.Cookie = cookie.name + '=' + cookie.value
   await page.close()
   const deadline = Date.now() + 72000
   let run
   do {
     await new Promise((resolve) => setTimeout(resolve, 1500))
-    const res = await fetch(origin + '/api/automation', { headers: { 'X-DataDeck': '1' } })
+    const res = await fetch(origin + '/api/automation', { headers })
     assert.equal(res.status, 200)
     const data = await res.json()
     assert.equal(data.jobs.length, 1)

@@ -38,6 +38,7 @@ type loginFailures struct {
 	Until time.Time
 }
 type teamService struct {
+	personal    bool
 	db          *sql.DB
 	mu          sync.Mutex
 	users       map[string]teamUser
@@ -78,9 +79,8 @@ func (u *teamUser) setPassword(p string) {
 	u.Hash = teamDigest(p, u.Salt)
 }
 
-// An existing database always requires login. A missing or corrupt file in
-// required mode cannot silently start an unauthenticated instance.
-func newTeam(path, bootstrap string, required bool) (*teamService, error) {
+// Both modes require login. A missing database cannot start without a bootstrap password.
+func newTeam(path, bootstrap string, teamMode bool) (*teamService, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, teamStorageError
@@ -88,11 +88,8 @@ func newTeam(path, bootstrap string, required bool) (*teamService, error) {
 	st, err := os.Lstat(abs)
 	fresh := os.IsNotExist(err)
 	if fresh {
-		if bootstrap == "" && !required {
-			return nil, nil
-		}
 		if !validPassword(bootstrap) {
-			return nil, errors.New("首次启用团队模式请设置 DATADECK_ADMIN_PASSWORD，至少 12 个字符，最多 256 字节")
+			return nil, errors.New("首次启动请设置 DATADECK_ADMIN_PASSWORD，至少 12 个字符，最多 256 字节")
 		}
 		if os.MkdirAll(filepath.Dir(abs), 0700) != nil {
 			return nil, teamStorageError
@@ -110,10 +107,14 @@ func newTeam(path, bootstrap string, required bool) (*teamService, error) {
 		return nil, teamStorageError
 	}
 	db.SetMaxOpenConns(1)
-	s := &teamService{db: db, users: map[string]teamUser{}, sessions: map[string]teamSession{}, failures: map[string]loginFailures{}, invalidated: map[string]time.Time{}}
+	s := &teamService{personal: !teamMode, db: db, users: map[string]teamUser{}, sessions: map[string]teamSession{}, failures: map[string]loginFailures{}, invalidated: map[string]time.Time{}}
 	if s.load(fresh, bootstrap) != nil {
 		db.Close()
 		return nil, teamStorageError
+	}
+	if u := s.users["admin"]; s.personal && (u.Disabled || u.Role != "admin") {
+		db.Close()
+		return nil, errors.New("个人模式要求原 admin 账号仍有管理员权限且未停用，请先在团队模式恢复账号")
 	}
 	return s, nil
 }
@@ -168,31 +169,13 @@ func (s *teamService) load(fresh bool, bootstrap string) error {
 func (s *teamService) login(name, password string) (string, string, teamUser, time.Time, error) {
 	s.credentials.Lock()
 	defer s.credentials.Unlock()
+	u, err := s.verify(name, password)
+	if err != nil {
+		return "", "", teamUser{}, time.Time{}, err
+	}
 	now := time.Now()
 	s.mu.Lock()
-	u, ok := s.users[name]
-	bucket := name
-	if !ok {
-		bucket = ""
-		u = s.users["admin"]
-	}
-	f := s.failures[bucket]
-	s.mu.Unlock()
-	if !now.Before(f.Until) {
-		f = loginFailures{Until: now.Add(5 * time.Minute)}
-	}
-	if f.Count >= 5 {
-		return "", "", teamUser{}, time.Time{}, errLoginLimited
-	}
-	matched := subtle.ConstantTimeCompare(teamDigest(password, u.Salt), u.Hash) == 1
-	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !ok || u.Disabled || !matched {
-		f.Count++
-		s.failures[bucket] = f
-		return "", "", teamUser{}, time.Time{}, teamLoginError
-	}
-	delete(s.failures, bucket)
 	count := 0
 	var oldest string
 	for k, v := range s.sessions {
@@ -214,6 +197,43 @@ func (s *teamService) login(name, password string) (string, string, teamUser, ti
 	until := now.Add(8 * time.Hour)
 	s.sessions[id] = teamSession{name, sha256.Sum256([]byte(secret)), until}
 	return id, secret, u, until, nil
+}
+
+// Caller holds credentials. Reauthentication shares login throttling without creating a session.
+func (s *teamService) verify(name, password string) (teamUser, error) {
+	now := time.Now()
+	s.mu.Lock()
+	u, ok := s.users[name]
+	bucket := name
+	if !ok || (s.personal && name != "admin") {
+		ok = false
+		bucket = ""
+		u = s.users["admin"]
+	}
+	f := s.failures[bucket]
+	s.mu.Unlock()
+	if !now.Before(f.Until) {
+		f = loginFailures{Until: now.Add(5 * time.Minute)}
+	}
+	if f.Count >= 5 {
+		return teamUser{}, errLoginLimited
+	}
+	matched := subtle.ConstantTimeCompare(teamDigest(password, u.Salt), u.Hash) == 1
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !ok || u.Disabled || !matched {
+		f.Count++
+		s.failures[bucket] = f
+		return teamUser{}, teamLoginError
+	}
+	delete(s.failures, bucket)
+	return u, nil
+}
+func (s *teamService) recheck(password string) error {
+	s.credentials.Lock()
+	defer s.credentials.Unlock()
+	_, err := s.verify("admin", password)
+	return err
 }
 
 var errLoginLimited = errors.New("尝试次数过多，请稍后再试")
@@ -249,6 +269,9 @@ type teamEdit struct {
 }
 
 func (s *teamService) edit(actor string, in teamEdit, create bool, assets []teamAsset) error {
+	if s.personal {
+		return teamDenied
+	}
 	if !teamName.MatchString(in.Name) || !validTeamRole(in.Role) {
 		return errors.New("账号以小写字母开头，限 3 至 32 位小写字母、数字、点、下划线和短横线，请选择有效角色")
 	}

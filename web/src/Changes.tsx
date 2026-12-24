@@ -46,7 +46,7 @@ type Rollback = {
   expires: string
   tables: { targetRows: number; rows: number; statements: string[] }[]
 }
-type Book = { orders: Order[]; keyRequired: boolean }
+type Book = { personal?: boolean; orders: Order[]; keyRequired: boolean }
 export type Draft = { source: string; sql: string }
 type Props = { sources: Source[]; initial?: Draft; clear: () => void }
 function RiskView({ v }: { v: Risk }) {
@@ -204,11 +204,13 @@ function NewOrder({
 function Detail({
   v,
   source,
+  personal,
   needsKey,
   reload,
 }: {
   v: Order
   source?: Source
+  personal?: boolean
   needsKey: boolean
   reload: () => void
 }) {
@@ -272,7 +274,7 @@ function Detail({
     }
   }
   const submit = !actor.trim() || busy
-  const noReview = submit || !sql || !note.trim() || (needsKey && !key)
+  const noReview = submit || !sql || !note.trim() || ((personal || needsKey) && !key)
   return (
     <section className="sync-card cr-detail">
       <div className="cr-line">
@@ -314,8 +316,17 @@ function Detail({
       </ol>
       {(pending || approved) && (
         <small>
-          有效期至 {date(v.expires)}。{needsKey ? '审批须提供独立口令。' : '当前未配置审批口令。'}
-          {account ? '使用当前登录账号，申请人不能自行审批。' : '人工署名不代表已验证身份。'}
+          有效期至 {date(v.expires)}。
+          {needsKey
+            ? '审批须提供独立口令。'
+            : personal
+              ? '请重新输入 admin 登录密码。'
+              : '当前未配置审批口令。'}
+          {personal
+            ? '个人模式由 admin 二次确认。'
+            : account
+              ? '使用当前登录账号，申请人不能自行审批。'
+              : '人工署名不代表已验证身份。'}
         </small>
       )}
       {success && !plan && (
@@ -380,9 +391,9 @@ function Detail({
               </label>
             )}
           </div>
-          {pending && needsKey && (
+          {pending && (personal || needsKey) && (
             <label>
-              审批口令
+              {needsKey ? '审批口令' : '登录密码'}
               <input
                 type="password"
                 autoComplete="off"
@@ -557,6 +568,7 @@ export function Changes({ sources, initial, clear }: Props) {
             <Detail
               key={current.id + current.status}
               v={current}
+              personal={book.personal}
               needsKey={book.keyRequired}
               source={targets.find((s) => s.name === current.name && s.kind === current.kind)}
               reload={get}

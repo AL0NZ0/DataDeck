@@ -1,4 +1,4 @@
-import { useActor } from './Team'
+import { useTeamMode } from './Team'
 import { apiFetch } from './model'
 import { useEffect, useRef, useState } from 'react'
 import {
@@ -341,7 +341,7 @@ export function Connection({
   )
 }
 export function Settings({ prefs, save, close }: Close & { prefs: Prefs; save: (p: Prefs) => void }) {
-  const team = useActor()
+  const team = useTeamMode()
   const [p, set] = useState(prefs)
   return (
     <Modal title="工作台设置" close={close}>
@@ -419,7 +419,7 @@ interface LibraryProps {
   clear: () => void
 }
 export function Library({ history, items, open, remove, clear }: LibraryProps) {
-  const team = useActor()
+  const team = useTeamMode()
   const [q, set] = useState('')
   const [confirm, setConfirm] = useState(false)
   const filtered = items.filter((i) =>
@@ -516,7 +516,7 @@ export function NameDialog({
   save,
   favorite,
 }: Close & { name: string; save: (name: string) => void; favorite: boolean }) {
-  const team = useActor()
+  const team = useTeamMode()
   const [value, set] = useState(name)
   return (
     <Modal title={favorite ? '添加到收藏夹' : '重命名标签'} close={close}>

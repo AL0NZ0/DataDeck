@@ -54,7 +54,7 @@ func (s *teamService) routes(h *hub, mux *http.ServeMux) {
 			return
 		}
 		u, until := s.authenticate(r)
-		respond(w, 200, map[string]any{"enabled": true, "name": u.Name, "role": u.Role, "until": until})
+		respond(w, 200, map[string]any{"enabled": true, "personal": s.personal, "name": u.Name, "role": u.Role, "until": until})
 	})
 	if s == nil {
 		return
@@ -81,15 +81,15 @@ func (s *teamService) routes(h *hub, mux *http.ServeMux) {
 			return
 		}
 		teamTarget(r, u.Name)
-		http.SetCookie(w, &http.Cookie{Name: "dd_" + id, Value: secret, Path: "/api/", HttpOnly: true, SameSite: http.SameSiteStrictMode, Expires: until})
-		respond(w, 200, map[string]any{"enabled": true, "name": u.Name, "role": u.Role, "until": until, "session": id})
+		http.SetCookie(w, &http.Cookie{Name: "dd_" + id, Value: secret, Secure: r.TLS != nil, Path: "/api/", HttpOnly: true, SameSite: http.SameSiteStrictMode, Expires: until})
+		respond(w, 200, map[string]any{"enabled": true, "personal": s.personal, "name": u.Name, "role": u.Role, "until": until, "session": id})
 	})
 	mux.HandleFunc("POST /api/team/logout", func(w http.ResponseWriter, r *http.Request) {
 		id := r.Header.Get("X-DataDeck-Session")
 		s.mu.Lock()
 		delete(s.sessions, id)
 		s.mu.Unlock()
-		clearTeamCookie(w, id)
+		clearTeamCookie(w, id, r.TLS != nil)
 		respond(w, 200, true)
 	})
 	mux.HandleFunc("POST /api/team/password", func(w http.ResponseWriter, r *http.Request) {
@@ -104,9 +104,13 @@ func (s *teamService) routes(h *hub, mux *http.ServeMux) {
 			fail(w, 400, err)
 			return
 		}
-		clearTeamCookie(w, r.Header.Get("X-DataDeck-Session"))
+		clearTeamCookie(w, r.Header.Get("X-DataDeck-Session"), r.TLS != nil)
 		respond(w, 200, true)
 	})
+	mux.HandleFunc("GET /api/team/audit", s.auditList)
+	if s.personal {
+		return
+	}
 	mux.HandleFunc("GET /api/team", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		users := make([]teamUser, 0, len(s.users))
@@ -142,10 +146,10 @@ func (s *teamService) routes(h *hub, mux *http.ServeMux) {
 			respond(w, 200, true)
 		})
 	}
-	mux.HandleFunc("GET /api/team/audit", s.auditList)
+
 }
-func clearTeamCookie(w http.ResponseWriter, id string) {
-	http.SetCookie(w, &http.Cookie{Name: "dd_" + id, Value: "", Path: "/api/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})
+func clearTeamCookie(w http.ResponseWriter, id string, secure bool) {
+	http.SetCookie(w, &http.Cookie{Name: "dd_" + id, Value: "", Secure: secure, Path: "/api/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})
 }
 func (u teamUser) permitted(pattern string) bool {
 	if u.Role == "admin" {

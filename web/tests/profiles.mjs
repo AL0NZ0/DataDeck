@@ -1,3 +1,4 @@
+import { adminEnv, authenticate } from './admin.mjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
@@ -34,15 +35,17 @@ async function stop() {
     await exit
   }
 }
+let headers
 async function start() {
   service = spawn('../datadeck', ['-port', '0', '-sync-state', state], {
-    env,
+    env: adminEnv,
     stdio: ['ignore', 'pipe', 'inherit'],
   })
   const line = String((await once(service.stdout, 'data', { signal: AbortSignal.timeout(10000) }))[0])
   origin = line.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0]
   assert(origin)
   page = await browser.newPage({ viewport: { width: 1440, height: 960 } })
+  headers = await authenticate(page.context(), origin)
   page.setDefaultTimeout(9000)
   page.on('pageerror', (e) => errors.push(e.message))
   await page.goto(origin + '/#sources')
@@ -60,7 +63,7 @@ const fits = async () =>
     ),
   )
 const read = async (name) => {
-  const r = await page.request.get(origin + '/api/' + name, { headers: { 'X-DataDeck': '1' } })
+  const r = await page.request.get(origin + '/api/' + name, { headers })
   assert(r.ok())
   const data = await r.json()
   assert(!JSON.stringify(data).includes(secret))

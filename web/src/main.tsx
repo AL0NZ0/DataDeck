@@ -187,11 +187,11 @@ function App({ identity }: { identity: Identity }) {
   const [active, setActive] = useState(initialTabs[0].id)
   const [history, setHistory] = useState<RecordItem[]>([])
   const [favorites, setFavorites] = useState<RecordItem[]>(() =>
-    identity.enabled ? [] : readLocal('favorites', []),
+    identity.enabled && !identity.personal ? [] : readLocal('favorites', []),
   )
   const [prefs, setPrefs] = useState<Prefs>(() => ({
     ...defaults,
-    ...(identity.enabled ? {} : readLocal('prefs', {})),
+    ...(identity.enabled && !identity.personal ? {} : readLocal('prefs', {})),
   }))
   const [sidebar, setSidebar] = useState(window.innerWidth > 820)
   const [zoom, setZoom] = useState<'editor' | 'result' | null>(null)
@@ -217,7 +217,7 @@ function App({ identity }: { identity: Identity }) {
   }
   const close = () => setDialog(undefined)
   function saveLocal(key: string, value: unknown) {
-    if (identity.enabled) return true
+    if (identity.enabled && !identity.personal) return true
     try {
       localStorage.setItem('dd:' + key, JSON.stringify(value))
       return true
@@ -485,7 +485,7 @@ function App({ identity }: { identity: Identity }) {
                 }}
               >
                 <Icon size={17} />
-                {label}
+                {key === 'team' && identity.personal ? '操作审计' : label}
               </button>
             ))}
         </nav>

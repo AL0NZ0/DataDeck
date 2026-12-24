@@ -218,7 +218,7 @@ func TestValuesAndLimits(t *testing.T) {
 func TestLocalHealthProbe(t *testing.T) {
 	srv := httptest.NewServer(handler(&hub{}))
 	defer srv.Close()
-	if err := checkHealth(srv.Listener.Addr().(*net.TCPAddr).Port); err != nil {
+	if err := (accessConfig{}).probe(srv.Listener.Addr().(*net.TCPAddr).Port); err != nil {
 		t.Fatal(err)
 	}
 	req := httptest.NewRequest(http.MethodGet, "http://example.org:7788/healthz", nil)
@@ -231,7 +231,7 @@ func TestLocalHealthProbe(t *testing.T) {
 		http.Redirect(w, r, srv.URL+"/healthz", http.StatusTemporaryRedirect)
 	}))
 	defer other.Close()
-	if err := checkHealth(other.Listener.Addr().(*net.TCPAddr).Port); err == nil {
+	if err := (accessConfig{}).probe(other.Listener.Addr().(*net.TCPAddr).Port); err == nil {
 		t.Fatal("redirect unexpectedly accepted")
 	}
 }

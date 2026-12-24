@@ -1,3 +1,9 @@
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { adminEnv, authenticate } from './admin.mjs'
 import { chromium } from 'playwright-core'
 import assert from 'node:assert/strict'
 import { readFile, mkdir } from 'node:fs/promises'
@@ -8,8 +14,17 @@ const browser = await chromium.launch({
   executablePath:
     process.env.BROWSER_PATH || '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
 })
+const dir = await mkdtemp(join(tmpdir(), 'datadeck-workbench-'))
+const service = spawn('../datadeck', ['-port', '0', '-sync-state', join(dir, 'state')], {
+  env: adminEnv,
+  stdio: ['ignore', 'pipe', 'inherit'],
+})
 try {
+  const line = String((await once(service.stdout, 'data', { signal: AbortSignal.timeout(10000) }))[0])
+  const origin = line.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0]
+  assert(origin)
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, acceptDownloads: true })
+  await authenticate(page.context(), origin)
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
   page.on('response', (res) => {
@@ -19,7 +34,7 @@ try {
   const title = (t) => page.getByTitle(t, { exact: true })
   const button = (s) => page.getByRole('button', { name: s, exact: true })
   const rows = page.locator('.data-grid tbody tr')
-  await page.goto('http://127.0.0.1:' + (process.env.PORT || 7788))
+  await page.goto(origin)
   await rows.first().waitFor()
   await page.locator('.table-row.selected').waitFor()
   await page.screenshot({ path: 'test-results/datadeck-desktop.png' })
@@ -101,4 +116,10 @@ try {
   )
 } finally {
   await browser.close()
+  if (service.exitCode === null && service.signalCode === null) {
+    const stopped = once(service, 'exit')
+    service.kill('SIGINT')
+    await stopped
+  }
+  await rm(dir, { recursive: true, force: true })
 }

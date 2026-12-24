@@ -1,3 +1,4 @@
+import { adminEnv, authenticate } from './admin.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -11,7 +12,7 @@ const dir = await mkdtemp(join(tmpdir(), 'datadeck-compare-'))
 const state = join(dir, 'tasks.json')
 const service = spawn('../datadeck', ['-port', '0', '-sync-state', state], {
   stdio: ['ignore', 'pipe', 'inherit'],
-  env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('DATADECK_'))),
+  env: adminEnv,
 })
 let browser
 try {
@@ -26,6 +27,7 @@ try {
   const desktop = { width: 1440, height: 900 }
   const mobile = { width: 390, height: 844 }
   const page = await browser.newPage({ viewport: { ...desktop, height: 1100 } })
+  const headers = await authenticate(page.context(), origin)
   page.setDefaultTimeout(8000)
   const errors = []
   const endpoint = origin + '/api/sync/compare'
@@ -45,7 +47,7 @@ try {
   }
   const products = async (source) => {
     const res = await page.request.post(origin + '/api/query', {
-      headers: { 'X-DataDeck': '1' },
+      headers,
       data: { source, text: 'SELECT id, name, category, price FROM products ORDER BY id' },
     })
     assert(res.ok())

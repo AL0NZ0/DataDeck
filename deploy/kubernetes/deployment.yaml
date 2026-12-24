@@ -47,12 +47,12 @@ spec:
               memory: 1Gi
           readinessProbe:
             exec:
-              command: ["/usr/local/bin/datadeck", "-healthcheck"]
+              command: ["/usr/local/bin/datadeck", "-healthcheck", "-sync-state", "/data/sync.json"]
             periodSeconds: 10
             timeoutSeconds: 5
           livenessProbe:
             exec:
-              command: ["/usr/local/bin/datadeck", "-healthcheck"]
+              command: ["/usr/local/bin/datadeck", "-healthcheck", "-sync-state", "/data/sync.json"]
             periodSeconds: 30
             timeoutSeconds: 5
             failureThreshold: 3

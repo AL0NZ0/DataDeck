@@ -74,6 +74,7 @@ func (s *source) close() {
 }
 
 type hub struct {
+	access      accessConfig
 	team        *teamService
 	automation  *automationService
 	changes     *changeService

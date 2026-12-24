@@ -26,8 +26,8 @@ integration:
 minio-integration:
 	go test -tags=minio -race -count=1 -timeout=100s -run '^TestBackupMinIO$$' -v .
 
-smoke: web/node_modules/.package-lock.json
-	PORT=$(PORT) npm --prefix web test
+smoke: build
+	npm --prefix web test
 
 sync-smoke: build
 	cd web && node tests/sync.mjs

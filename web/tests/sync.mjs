@@ -1,3 +1,4 @@
+import { adminEnv, authenticate } from './admin.mjs'
 import { chromium } from 'playwright-core'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -11,7 +12,7 @@ const dir = await mkdtemp(join(tmpdir(), 'datadeck-sync-'))
 const path = join(dir, 'tasks.json')
 const service = spawn('../datadeck', ['-port', '0', '-sync-state', path], {
   stdio: ['ignore', 'pipe', 'inherit'],
-  env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('DATADECK_'))),
+  env: adminEnv,
 })
 let browser
 try {
@@ -24,6 +25,7 @@ try {
       process.env.BROWSER_PATH || '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
   })
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+  const headers = await authenticate(page.context(), origin)
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
   page.on('response', (r) => {
@@ -52,7 +54,7 @@ try {
   const choose = (t) => page.getByLabel('选择 ' + t, { exact: true })
   const schema = async () => {
     const r = await page.request.get(origin + '/api/sources/sync_demo/schema', {
-      headers: { 'X-DataDeck': '1' },
+      headers,
     })
     assert(r.ok())
     return (await r.json()).map((t) => t.name)
@@ -85,7 +87,7 @@ try {
   await button('创建任务').waitFor()
   assert((await schema()).includes('inventory'))
   const res = await page.request.post(origin + '/api/query', {
-    headers: { 'X-DataDeck': '1' },
+    headers,
     data: { source: 'sync_demo', text: 'SELECT count(*) FROM inventory' },
   })
   assert.equal((await res.json()).rows[0][0], 0)

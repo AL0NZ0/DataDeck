@@ -220,7 +220,16 @@ func (s *changeService) review(id string, in changeRequest) (any, error) {
 		if s.approvalKey != "" && subtle.ConstantTimeCompare([]byte(in.Key), []byte(s.approvalKey)) != 1 {
 			return nil, errors.New("审批口令不正确")
 		}
-		if strings.EqualFold(in.Actor, r.Events[0].Actor) {
+		if team := s.h.team; team != nil && team.personal {
+			if in.Actor != "admin" {
+				return nil, teamDenied
+			}
+			if s.approvalKey == "" {
+				if err := team.recheck(in.Key); err != nil {
+					return nil, err
+				}
+			}
+		} else if strings.EqualFold(in.Actor, r.Events[0].Actor) {
 			return nil, errors.New("申请人与复核人不能同名")
 		}
 		if in.Note == "" {
@@ -424,7 +433,7 @@ func (s *changeService) routes(mux *http.ServeMux) {
 			fail(w, 500, err)
 			return
 		}
-		respond(w, 200, map[string]any{"orders": list, "keyRequired": s.approvalKey != ""})
+		respond(w, 200, map[string]any{"orders": list, "keyRequired": s.approvalKey != "", "personal": s.h.team != nil && s.h.team.personal})
 	})
 	mux.HandleFunc("GET /api/changes/{id}", func(w http.ResponseWriter, req *http.Request) {
 		s.mu.Lock()

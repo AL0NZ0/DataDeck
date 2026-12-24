@@ -1,3 +1,4 @@
+import { adminEnv, authenticate } from './admin.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -14,7 +15,7 @@ const service = spawn('../datadeck', ['-port', '0', '-sync-state', join(dir, 'ta
   stdio: ['ignore', 'pipe', 'inherit'],
   env: {
     DATADECK_CHANGE_APPROVAL_KEY: key,
-    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('DATADECK_'))),
+    ...adminEnv,
   },
 })
 let browser
@@ -30,6 +31,7 @@ try {
   const desktop = { width: 1440, height: 930 }
   const errors = []
   const context = await browser.newContext({ viewport: desktop })
+  const headers = await authenticate(context, origin)
   const open = async () => {
     const p = await context.newPage()
     p.setDefaultTimeout(8000)
@@ -37,7 +39,6 @@ try {
     await p.goto(origin + '/#changes')
     return p
   }
-  const headers = { 'X-DataDeck': '1' }
   const page = await open()
   const btn = (name) => page.getByRole('button', { name, exact: true })
   const input = (name) => page.getByLabel(name, { exact: true })
@@ -65,19 +66,19 @@ try {
   await btn('填入演练 SQL').click()
   await btn('评估风险').click()
   await btn('提交审批').waitFor()
-  await input('申请人').fill('业务运维')
+  assert.equal(await input('申请人').inputValue(), 'admin')
   await input('变更原因').fill('核对演练库商品价格')
   await fits()
   await page.screenshot({ path: 'test-results/changes-form.png' })
   await btn('提交审批').click()
-  await input('审批人').fill('值班复核')
+  assert.equal(await input('审批人').inputValue(), 'admin')
   await input('审批意见').fill('已核对目标和影响行数')
   await input('审批口令').fill('invalid-fixture')
   await btn('审批通过').click()
   await page.getByText('审批口令不正确').waitFor()
   await input('审批口令').fill(key)
   await btn('审批通过').click()
-  await input('操作人').fill('执行值班')
+  assert.equal(await input('操作人').inputValue(), 'admin')
   await page.locator('input[type="datetime-local"]').waitFor()
   await input('确认连接名称').fill('wrong')
   assert(await btn('备份并执行').isDisabled())
@@ -92,7 +93,7 @@ try {
   await btn('确认回滚').waitFor()
   await page.setViewportSize({ width: 390, height: 844 })
   await fits()
-  await input('操作人').fill('执行值班')
+  assert.equal(await input('操作人').inputValue(), 'admin')
   await input('确认连接名称').fill('sync_demo')
   await page.screenshot({ path: 'test-results/changes-mobile.png' })
   await btn('确认回滚').click()
@@ -109,11 +110,11 @@ try {
   await page.getByTitle('运行选中内容或全部命令').click()
   await page.getByRole('dialog').waitFor()
   assert.equal(await input('变更 SQL').inputValue(), 'DELETE FROM products WHERE id=2')
-  await input('申请人').fill('业务运维')
+  assert.equal(await input('申请人').inputValue(), 'admin')
   await input('变更原因').fill('演练删除')
   await btn('评估风险').click()
   await btn('提交审批').click()
-  await input('审批人').fill('复核')
+  assert.equal(await input('审批人').inputValue(), 'admin')
   await input('审批意见').fill('暂不执行')
   await input('审批口令').fill(key)
   await btn('驳回').click()
@@ -131,15 +132,15 @@ try {
   assert(!JSON.stringify(report).includes(key))
   await btn('新建工单').click()
   await btn('填入演练 SQL').click()
-  await input('申请人').fill('运维')
+  assert.equal(await input('申请人').inputValue(), 'admin')
   await input('变更原因').fill('预约演练')
   await btn('评估风险').click()
   await btn('提交审批').click()
-  await input('审批人').fill('复核')
+  assert.equal(await input('审批人').inputValue(), 'admin')
   await input('审批意见').fill('已核对')
   await input('审批口令').fill(key)
   await btn('审批通过').click()
-  await input('操作人').fill('值班')
+  assert.equal(await input('操作人').inputValue(), 'admin')
   await input('确认连接名称').fill('sync_demo')
   const at = new Date(Date.now() + 5000)
   const stamp = new Date(at.getTime() - at.getTimezoneOffset() * 60000).toISOString().slice(0, 19)

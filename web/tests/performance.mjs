@@ -1,3 +1,4 @@
+import { adminEnv, authenticate } from './admin.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -11,7 +12,7 @@ await mkdir('test-results', { recursive: true })
 const dir = await mkdtemp(join(tmpdir(), 'datadeck-performance-'))
 const service = spawn('../datadeck', ['-port', '0', '-sync-state', join(dir, 'tasks.json')], {
   stdio: ['ignore', 'pipe', 'inherit'],
-  env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('DATADECK_'))),
+  env: adminEnv,
 })
 let browser
 try {
@@ -26,6 +27,7 @@ try {
   const desktop = { width: 1440, height: 930 }
   const errors = []
   const context = await browser.newContext({ viewport: desktop })
+  const headers = await authenticate(context, origin)
   const open = async () => {
     const p = await context.newPage()
     p.setDefaultTimeout(8000)
@@ -33,7 +35,6 @@ try {
     await p.goto(origin + '/#live')
     return p
   }
-  const headers = { 'X-DataDeck': '1' }
   const path = origin + '/api/performance/shop_demo'
   const history = async () => {
     const res = await context.request.get(path + '?range=24h', { headers })

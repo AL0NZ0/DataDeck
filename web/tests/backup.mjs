@@ -1,3 +1,4 @@
+import { adminEnv, authenticate } from './admin.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -15,7 +16,7 @@ const service = spawn(
   ['-port', '0', '-sync-state', join(dir, 'tasks.json'), '-backup-dir', archives],
   {
     stdio: ['ignore', 'pipe', 'inherit'],
-    env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('DATADECK_'))),
+    env: adminEnv,
   },
 )
 let browser
@@ -32,6 +33,7 @@ try {
   const desktop = { width: 1440, height: 960 }
   const mobile = { width: 390, height: 844 }
   const page = await browser.newPage({ viewport: desktop })
+  const headers = await authenticate(page.context(), origin)
   page.setDefaultTimeout(10000)
   const errors = []
   let restores = 0
@@ -61,7 +63,6 @@ try {
       }),
     )
   }
-  const headers = { 'X-DataDeck': '1' }
   const read = async (path) => {
     const response = await page.request.get(origin + '/api/' + path, { headers })
     assert(response.ok())

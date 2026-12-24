@@ -1,3 +1,4 @@
+import { adminEnv, authenticate } from './admin.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -11,7 +12,7 @@ const dir = await mkdtemp(join(tmpdir(), 'datadeck-monitor-'))
 const statePath = join(dir, 'jobs.json')
 const service = spawn('../datadeck', ['-port', '0', '-sync-state', statePath], {
   stdio: ['ignore', 'pipe', 'inherit'],
-  env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('DATADECK_'))),
+  env: adminEnv,
 })
 let browser
 try {
@@ -25,6 +26,7 @@ try {
   })
   const desktop = { width: 1440, height: 1050 }
   const page = await browser.newPage({ viewport: desktop })
+  const headers = await authenticate(page.context(), origin)
   page.setDefaultTimeout(8000)
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
@@ -39,7 +41,7 @@ try {
   }
   const sync = origin + '/api/sync'
   const snapshot = async () => {
-    const r = await page.request.get(sync, { headers: { 'X-DataDeck': '1' } })
+    const r = await page.request.get(sync, { headers })
     assert(r.ok())
     return r.json()
   }

@@ -151,8 +151,8 @@ func TestTeamPolicy(t *testing.T) {
 
 func TestTeamPersistence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "team.sqlite")
-	if s, err := newTeam(path, "", false); s != nil || err != nil {
-		t.Fatal("unexpected activation")
+	if s, err := newTeam(path, "", false); s != nil || err == nil {
+		t.Fatal("personal mode requires bootstrap")
 	}
 	if _, err := newTeam(path, "", true); err == nil {
 		t.Fatal("required mode started without database")

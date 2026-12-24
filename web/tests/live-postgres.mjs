@@ -1,3 +1,4 @@
+import { adminEnv, authenticate } from './admin.mjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -126,7 +127,7 @@ try {
   const readyAt = Date.now()
   service = spawn('../datadeck', ['-port', '0', '-sync-state', join(dir, 'tasks.json')], {
     stdio: ['ignore', 'pipe', 'ignore'],
-    env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('DATADECK_'))),
+    env: adminEnv,
   })
   const line = String((await once(service.stdout, 'data', { signal: AbortSignal.timeout(10000) }))[0])
   const origin = line.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0]
@@ -137,6 +138,7 @@ try {
       process.env.BROWSER_PATH || '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
   })
   const page = await browser.newPage({ viewport: { width: 1440, height: 1150 } })
+  const headers = await authenticate(page.context(), origin)
   page.setDefaultTimeout(10000)
   const errors = []
   page.on('pageerror', () => errors.push('browser error'))
@@ -147,7 +149,7 @@ try {
     new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
   )
   const added = await page.request.post(origin + '/api/sources', {
-    headers: { 'X-DataDeck': '1' },
+    headers,
     data: {
       kind: 'postgres',
       name: '库存库 · 本地联调',

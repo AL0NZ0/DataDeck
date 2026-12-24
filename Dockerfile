@@ -25,6 +25,6 @@ RUN mkdir -m 0700 /data && chown 10001:10001 /data
 USER 10001:10001
 WORKDIR /data
 EXPOSE 7788
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD ["/usr/local/bin/datadeck","-healthcheck"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD ["/usr/local/bin/datadeck","-healthcheck", "-container-network", "-sync-state", "/data/sync.json"]
 ENTRYPOINT ["/usr/local/bin/datadeck"]
 CMD ["-sync-state", "/data/sync.json", "-backup-dir", "/data/backups"]

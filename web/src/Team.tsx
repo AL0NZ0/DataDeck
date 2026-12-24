@@ -31,7 +31,16 @@ import './team.css'
 
 const roles = { admin: '管理员', analyst: '查询员', observer: '观察员' }
 type Role = keyof typeof roles
-export type Identity = { enabled: boolean; name: string; role: Role; until: string; session?: string }
+export type Identity = {
+  personal?: boolean
+  enabled: boolean
+  name: string
+  role: Role
+  until: string
+  session?: string
+}
+const TeamMode = createContext(false)
+export const useTeamMode = () => useContext(TeamMode)
 const Actor = createContext('')
 export const useActor = () => useContext(Actor)
 type Member = { name: string; role: Role; grants: string[]; disabled: boolean }
@@ -41,7 +50,7 @@ type Entry = { id: number; at: string; actor: string; route: string; target: str
 const time = (v: string) => new Date(v).toLocaleString('zh-CN', { hour12: false })
 const exit = () => window.dispatchEvent(new Event('dd:expired'))
 
-function Login({ done }: { done: (u: Identity) => void }) {
+function Login({ personal, done }: { personal: boolean; done: (u: Identity) => void }) {
   const [error, fail] = useState('')
   const [busy, set] = useState(false)
   return (
@@ -71,14 +80,28 @@ function Login({ done }: { done: (u: Identity) => void }) {
           <img src="/logo.svg" width="36" alt="" />
           DataDeck
         </div>
-        <h1>登录团队工作区</h1>
+        <h1>{personal ? '登录个人工作台' : '登录团队工作区'}</h1>
         <label>
           账号
-          <input autoFocus required name="name" autoComplete="username" maxLength={32} />
+          <input
+            autoFocus={!personal}
+            readOnly={personal}
+            defaultValue={personal ? 'admin' : ''}
+            required
+            name="name"
+            autoComplete="username"
+            maxLength={32}
+          />
         </label>
         <label>
           密码
-          <input required type="password" name="password" autoComplete="current-password" />
+          <input
+            autoFocus={personal}
+            required
+            type="password"
+            name="password"
+            autoComplete="current-password"
+          />
         </label>
         {error && (
           <div role="alert" className="query-error">
@@ -88,7 +111,7 @@ function Login({ done }: { done: (u: Identity) => void }) {
         <button className="primary" disabled={busy}>
           {busy ? '登录中…' : '登录'}
         </button>
-        <small>使用管理员分配的账号。登录有效期为 8 小时。</small>
+        <small>{personal ? '请输入管理员密码。' : '使用管理员分配的账号。'}登录有效期为 8 小时。</small>
       </form>
     </main>
   )
@@ -106,7 +129,7 @@ export function LoginGate({ children }: { children: (u: Identity) => ReactNode }
       .catch((e) => fail(e.message))
     const expire = () => {
       setSessionID('')
-      set({ enabled: true, name: '', role: 'observer', until: '' })
+      set((prev) => ({ personal: prev?.personal, enabled: true, name: '', role: 'observer', until: '' }))
     }
     window.addEventListener('dd:expired', expire)
     return () => {
@@ -143,11 +166,13 @@ export function LoginGate({ children }: { children: (u: Identity) => ReactNode }
       </div>
     )
   if (!user) return <div className="startup">正在打开工作区…</div>
-  if (user.enabled && !user.name) return <Login done={set} />
+  if (user.enabled && !user.name) return <Login personal={!!user.personal} done={set} />
   return (
-    <Actor.Provider value={user.name || ''}>
-      {!user.enabled || user.role === 'admin' ? children(user) : <MemberWorkspace user={user} />}
-    </Actor.Provider>
+    <TeamMode.Provider value={user.enabled && !user.personal}>
+      <Actor.Provider value={user.name || ''}>
+        {!user.enabled || user.role === 'admin' ? children(user) : <MemberWorkspace user={user} />}
+      </Actor.Provider>
+    </TeamMode.Provider>
   )
 }
 
@@ -411,7 +436,7 @@ export function TeamPage({ user }: { user: Identity }) {
   const [events, load] = useState<Entry[]>([])
   const [editing, edit] = useState<Member>()
   const [error, fail] = useState('')
-  const [audit, toggle] = useState(false)
+  const [audit, toggle] = useState(!!user.personal)
   const [query, search] = useState('')
   const [limit, more] = useState(50)
   const controller = useRef<AbortController>()
@@ -443,11 +468,13 @@ export function TeamPage({ user }: { user: Identity }) {
       <div className="page-inner team-page">
         <div className="page-title">
           <div>
-            <h1>团队权限</h1>
+            <h1>{user.personal ? '操作审计' : '团队权限'}</h1>
             <p>
-              {user.enabled
-                ? '管理员可访问全部数据源。查询员和观察员只能访问获授权的只读资产。'
-                : '当前为本地单人模式。请按部署文档启用团队登录。'}
+              {user.personal
+                ? '查看 admin 的登录、查询、导出和变更记录。'
+                : user.enabled
+                  ? '管理员可访问全部数据源。查询员和观察员只能访问获授权的只读资产。'
+                  : '当前为本地单人模式。请按部署文档启用团队登录。'}
             </p>
           </div>
           {user.enabled && !audit && (
@@ -463,30 +490,31 @@ export function TeamPage({ user }: { user: Identity }) {
         {user.enabled && (
           <>
             <div className="team-line team-tools">
-              {[false, true].map((v) => (
-                <button
-                  className={audit === v ? 'team-selected' : 'plain'}
-                  aria-pressed={audit === v}
-                  key={String(v)}
-                  onClick={() => {
-                    toggle(v)
-                    more(50)
-                    search('')
-                  }}
-                >
-                  {v ? (
-                    <>
-                      <ClipboardList size={16} />
-                      操作审计
-                    </>
-                  ) : (
-                    <>
-                      <Users size={16} />
-                      成员管理
-                    </>
-                  )}
-                </button>
-              ))}
+              {!user.personal &&
+                [false, true].map((v) => (
+                  <button
+                    className={audit === v ? 'team-selected' : 'plain'}
+                    aria-pressed={audit === v}
+                    key={String(v)}
+                    onClick={() => {
+                      toggle(v)
+                      more(50)
+                      search('')
+                    }}
+                  >
+                    {v ? (
+                      <>
+                        <ClipboardList size={16} />
+                        操作审计
+                      </>
+                    ) : (
+                      <>
+                        <Users size={16} />
+                        成员管理
+                      </>
+                    )}
+                  </button>
+                ))}
               <span className="grow" />
               <SearchBox
                 value={query}

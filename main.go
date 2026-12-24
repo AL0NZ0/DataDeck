@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -25,13 +26,21 @@ var assets embed.FS
 
 func main() {
 	port := flag.Int("port", 7788, "local HTTP port")
-	bridge := flag.Bool("container-network", false, "listen on the container network (publish to host loopback only)")
+	bridge := flag.Bool("container-network", false, "listen inside a container with host port publishing")
 	check := flag.Bool("healthcheck", false, "check a running local instance and exit")
 	backupDir := flag.String("backup-dir", "", "private archive and catalog directory")
 	state := flag.String("sync-state", "", "sync state path (default .datadeck/sync-PORT.json)")
 	flag.Parse()
+	if *state == "" {
+		*state = fmt.Sprintf(".datadeck/sync-%d.json", *port)
+	}
+	bundle := os.Getenv("DATADECK_TLS_FILE")
+	access, err := newAccess(*state, os.Getenv("DATADECK_BIND_IP"), bundle, *bridge)
+	if err != nil {
+		log.Fatal(err)
+	}
 	if *check {
-		if err := checkHealth(*port); err != nil {
+		if err := access.probe(*port); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -44,29 +53,28 @@ func main() {
 		log.Fatal(err)
 	}
 	defer hub.close()
-	host := "127.0.0.1"
-	if *bridge {
-		host = "0.0.0.0"
-		log.Print("容器网络监听已开启。端口只可发布到宿主机回环地址。")
+	hub.access = access
+	srv := &http.Server{Addr: access.address(*port), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 75 * time.Second, IdleTimeout: 60 * time.Second}
+	if access.ip != "" {
+		cert, err := access.certificate(bundle == "")
+		if err != nil {
+			log.Fatal(err)
+		}
+		srv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
 	}
-	addr := net.JoinHostPort(host, strconv.Itoa(*port))
-	srv := &http.Server{Addr: addr, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 75 * time.Second, IdleTimeout: 60 * time.Second}
-	listener, err := net.Listen("tcp", addr)
+	listener, err := net.Listen("tcp4", srv.Addr)
 	if err != nil {
 		log.Fatal(err)
-	}
-	if *state == "" {
-		*state = fmt.Sprintf(".datadeck/sync-%d.json", *port)
 	}
 	mode := os.Getenv("DATADECK_TEAM_REQUIRED")
 	if mode == "" {
 		mode = "false"
 	}
-	required, err := strconv.ParseBool(mode)
+	teamMode, err := strconv.ParseBool(mode)
 	if err != nil {
 		log.Fatal("DATADECK_TEAM_REQUIRED 应为 true 或 false")
 	}
-	hub.team, err = newTeam(*state+".team.sqlite", os.Getenv("DATADECK_ADMIN_PASSWORD"), required)
+	hub.team, err = newTeam(*state+".team.sqlite", os.Getenv("DATADECK_ADMIN_PASSWORD"), teamMode)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -110,27 +118,16 @@ func main() {
 		_ = srv.Shutdown(shutdown)
 		close(done)
 	}()
-	fmt.Printf("DataDeck · http://%s\n", listener.Addr())
-	if err = srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	fmt.Printf("DataDeck · %s://%s\n", access.scheme(), listener.Addr())
+	if access.ip != "" {
+		err = srv.ServeTLS(listener, "", "")
+	} else {
+		err = srv.Serve(listener)
+	}
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
 	<-done
-}
-
-func checkHealth(port int) error {
-	client := &http.Client{
-		Timeout:       3 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	resp, err := client.Get("http://127.0.0.1:" + strconv.Itoa(port) + "/healthz")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusNoContent {
-		return errors.New("DataDeck 健康检查失败")
-	}
-	return nil
 }
 
 func respond(w http.ResponseWriter, status int, data any) {
@@ -312,12 +309,8 @@ func handler(h *hub) http.Handler {
 		http.ServeFileFS(w, r, assets, "web/static/logo.svg")
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		host, _, err := net.SplitHostPort(r.Host)
-		origin := r.Header.Get("Origin")
-		if err != nil || (host != "127.0.0.1" && host != "localhost") ||
-			(origin != "" && origin != "http://"+r.Host) ||
-			(strings.HasPrefix(r.URL.Path, "/api/") && r.Header.Get("X-DataDeck") != "1") {
-			http.Error(w, "仅允许本机同源访问", 403)
+		if !h.access.allowed(r) || (strings.HasPrefix(r.URL.Path, "/api/") && r.Header.Get("X-DataDeck") != "1") {
+			http.Error(w, "请求地址或来源不受信任", 403)
 			return
 		}
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
