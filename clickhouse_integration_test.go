@@ -226,12 +226,18 @@ func TestClickHouseSyncIntegration(t *testing.T) {
 	if _, err := ch.db.ExecContext(ctx, `CREATE TABLE `+tbl+` (id UInt64, order_no String, customer Nullable(String), amount Decimal(18,2), status LowCardinality(String), created_at DateTime64(3, 'UTC')) ENGINE=MergeTree ORDER BY id`); err != nil {
 		t.Fatalf("create ch table: %v", err)
 	}
-	t.Cleanup(func() { _, _ = ch.db.Exec("DROP TABLE IF EXISTS " + tbl) })
 	if _, err := ch.db.ExecContext(ctx, `INSERT INTO `+tbl+` VALUES (1,'A-1','张三',12.50,'已完成','2026-01-02 03:04:05.678'),(2,'A-2',NULL,0.01,'待支付','2026-01-03 00:00:00.000'),(3,'A-3','李四',99999.99,'已完成','2026-02-01 12:30:00.250')`); err != nil {
 		t.Fatalf("insert: %v", err)
 	}
 
 	h, s := testSync(t, "")
+	// Register after testSync so this cleanup runs before h.close (t.Cleanup
+	// is LIFO); h.close also closes sources appended to h, including ch.
+	t.Cleanup(func() {
+		if _, err := ch.db.Exec("DROP TABLE IF EXISTS " + tbl); err != nil {
+			t.Errorf("drop clickhouse table: %v", err)
+		}
+	})
 	// The demo sync_demo target only accepts demo sources; flag this throwaway
 	// test source accordingly so the whole job pipeline can be exercised.
 	ch.Info.Demo = true
