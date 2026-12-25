@@ -378,6 +378,12 @@ func serverVersion(parent context.Context, src *source) string {
 		}
 	case "kafka":
 		return ""
+	case "elasticsearch":
+		info, err := src.es.info(ctx)
+		if err != nil {
+			return ""
+		}
+		raw = info.Version.Number
 	}
 	version, _, _ := strings.Cut(strings.TrimSpace(raw), " ")
 	if len(version) > 64 || strings.ContainsAny(version, "\t\n\r") {

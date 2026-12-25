@@ -46,6 +46,14 @@
     "创建主题": "CREATE TOPIC orders_v2 PARTITIONS 3 REPLICATION 1",
     "删除主题": "DELETE TOPIC orders_v2"
   },
+  "elasticsearch": {
+    "集群健康": "CLUSTER",
+    "节点列表": "NODES",
+    "索引列表": "CAT INDICES LIMIT 20",
+    "文档计数": "COUNT orders",
+    "抽样文档": "SEARCH orders LIMIT 10",
+    "索引映射": "MAPPING orders"
+  },
   "shop_demo": {
     "按天统计销售额": "SELECT day, total, revenue\nFROM daily_sales\nORDER BY day DESC;",
     "按状态统计订单": "SELECT status, COUNT(*) AS orders, SUM(amount) AS total_amount\nFROM orders\nGROUP BY status\nORDER BY orders DESC;",

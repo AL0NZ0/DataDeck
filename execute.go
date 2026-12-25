@@ -136,6 +136,13 @@ func (s *source) run(ctx context.Context, q query) (result, error) {
 		}
 		return s.kafkaExec(ctx, cmd)
 	}
+	if s.Info.Kind == "elasticsearch" {
+		cmd, err := parseElasticsearch(q.Text)
+		if err != nil {
+			return out, err
+		}
+		return s.esExec(ctx, cmd)
+	}
 	var write bool
 	var args []any
 	var err error

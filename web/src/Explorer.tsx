@@ -13,7 +13,18 @@ import {
   Table2,
   Terminal,
 } from 'lucide-react'
-import { engines, quickKafka, quickRedis, Schema, Source, Tab, Table, tableLabel } from './model'
+import {
+  engines,
+  Kind,
+  quickElasticsearch,
+  quickKafka,
+  quickRedis,
+  Schema,
+  Source,
+  Tab,
+  Table,
+  tableLabel,
+} from './model'
 import { DbIcon, SearchBox } from './ui'
 
 interface Props {
@@ -23,7 +34,7 @@ interface Props {
   visible: boolean
   onRefresh: (id: string) => void
   onPreview: (s: Source, t: Table) => void
-  onInsert: (v: string) => void
+  onInsert: (v: string, kind: Kind) => void
   onExport: (s: Source, t: Table) => void
   onCreate: () => void
   onRedis: (src: Source, cmd: string) => void
@@ -81,7 +92,9 @@ export function Explorer({
         ? quickRedis.filter((c) => all || matches(c))
         : s.kind === 'kafka'
           ? quickKafka.filter((c) => all || matches(c))
-          : []
+          : s.kind === 'elasticsearch'
+            ? quickElasticsearch.filter((c) => all || matches(c))
+            : []
     if (term && !all && !tables.length && !commands.length) return null
     const expanded = !!term || open[s.id]
     return (
@@ -141,6 +154,66 @@ export function Explorer({
                         <Terminal size={15} />
                         <span className="ellipsis">{name}</span>
                       </button>
+                    )
+                  })
+                )}
+              </>
+            ) : s.kind === 'elasticsearch' ? (
+              <>
+                {commands.map((cmd) => (
+                  <button className="tree-row command" key={'cmd:' + cmd} onClick={() => onRedis(s, cmd)}>
+                    <Terminal size={15} />
+                    {cmd}
+                  </button>
+                ))}
+                {state?.error ? (
+                  <div className="schema-state error">{state.error}</div>
+                ) : state?.loading || !state?.tables ? (
+                  <div className="schema-state">正在读取索引…</div>
+                ) : !tables.length ? (
+                  term && !all ? null : (
+                    <div className="schema-state">未找到索引</div>
+                  )
+                ) : (
+                  tables.map((t) => {
+                    const name = tableLabel(t),
+                      full = s.id + ':index:' + name,
+                      selected = tab.source === s.id && tab.table === name
+                    const fields = open[full] || (!!term && !all && !matches(name))
+                    return (
+                      <div className="table-wrap" key={full}>
+                        <div className={'tree-row table-row' + (selected ? ' selected' : '')}>
+                          <button
+                            className="reveal"
+                            title={(fields ? '收起' : '展开') + name + ' 字段'}
+                            aria-expanded={!!fields}
+                            onClick={() => toggle(full)}
+                          >
+                            <Arrow active={fields} />
+                          </button>
+                          <button
+                            className="table-name"
+                            title={'抽样查看 ' + name + ' 文档'}
+                            onClick={() => onPreview(s, t)}
+                          >
+                            <Table2 size={16} />
+                            <span className="ellipsis">{name}</span>
+                          </button>
+                        </div>
+                        {fields &&
+                          t.fields.map((f) => (
+                            <button
+                              className="tree-row field"
+                              key={f.name}
+                              title={'复制字段名 ' + f.name}
+                              onClick={() => onInsert(f.name, s.kind)}
+                            >
+                              <Columns3 size={13} />
+                              <span className="ellipsis">{f.name}</span>
+                              <small className="ellipsis">{f.type}</small>
+                            </button>
+                          ))}
+                      </div>
                     )
                   })
                 )}
@@ -206,7 +279,7 @@ export function Explorer({
                                   className="tree-row field"
                                   key={f.name}
                                   title={'插入字段 ' + f.name}
-                                  onClick={() => onInsert(f.name)}
+                                  onClick={() => onInsert(f.name, s.kind)}
                                 >
                                   <Columns3 size={13} />
                                   <span className="ellipsis">{f.name}</span>

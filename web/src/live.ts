@@ -58,6 +58,20 @@ export const metricNames: Record<string, string> = {
   underReplicated: '副本不足分区',
   offlinePartitions: '离线分区',
   messages: '消息写入速率',
+  clusterStatus: '集群状态',
+  nodes: '节点数量',
+  dataNodes: '数据节点',
+  indices: '索引数量',
+  docs: '文档数量',
+  activeShards: '活跃分片',
+  unassignedShards: '未分配分片',
+  relocatingShards: '重定位分片',
+  initializingShards: '初始化分片',
+  pendingTasks: '待处理任务',
+  activeShardsPercent: '活跃分片占比',
+  storeBytes: '集群存储占用',
+  jvmHeapUsedPercent: 'JVM 堆占用',
+  diskUsedPercent: '磁盘占用',
 }
 export const metrics: Record<Kind, string[]> = {
   mysql: ['latency', 'connections', 'active', 'waiting', 'qps', 'tps', 'slowTotal', 'cacheHit'],
@@ -67,6 +81,23 @@ export const metrics: Record<Kind, string[]> = {
   clickhouse: ['latency', 'qps', 'active', 'connections', 'slowActive', 'memory', 'parts', 'mutations'],
   kafka: ['latency', 'brokers', 'topics', 'partitions', 'underReplicated', 'offlinePartitions', 'messages'],
   doris: ['latency', 'connections', 'slowActive', 'active'],
+  elasticsearch: [
+    'latency',
+    'clusterStatus',
+    'nodes',
+    'unassignedShards',
+    'jvmHeapUsedPercent',
+    'diskUsedPercent',
+    'indices',
+    'docs',
+    'activeShards',
+    'relocatingShards',
+    'initializingShards',
+    'pendingTasks',
+    'activeShardsPercent',
+    'storeBytes',
+    'dataNodes',
+  ],
 }
 export function nameFor(key: string, kind: Kind) {
   if (kind === 'redis' && key === 'slowTotal') return '慢日志条数'
@@ -86,6 +117,7 @@ export function nameFor(key: string, kind: Kind) {
   if (kind === 'doris' && key === 'connections') return '当前连接'
   if (kind === 'doris' && key === 'active') return '运行中查询'
   if (kind === 'doris' && key === 'slowActive') return '慢查询 ≥5s'
+  if (kind === 'elasticsearch' && key === 'latency') return '集群探测延迟'
   return metricNames[key]
 }
 export function metricUnit(key: string) {
@@ -93,7 +125,13 @@ export function metricUnit(key: string) {
   if (key === 'qps' || key === 'tps' || key === 'messages') return '/s'
   if (key === 'oldestTx') return 's'
   if (key === 'memory' || key === 'capacity') return 'MiB'
-  if (key === 'cacheHit') return '%'
+  if (
+    key === 'cacheHit' ||
+    key === 'jvmHeapUsedPercent' ||
+    key === 'diskUsedPercent' ||
+    key === 'activeShardsPercent'
+  )
+    return '%'
   return ''
 }
 export function number(n?: number) {
@@ -102,7 +140,15 @@ export function number(n?: number) {
   return n.toLocaleString('zh-CN', { maximumFractionDigits: n < 1 ? 3 : 2 })
 }
 export function valueFor(key: string, n?: number) {
+  if (key === 'storeBytes') return bytes(n)
   return number((key === 'memory' || key === 'capacity') && n !== undefined ? n / 1048576 : n)
+}
+export function bytes(n?: number) {
+  if (n == null || !Number.isFinite(n) || n < 0) return '—'
+  if (n >= 1073741824) return number(n / 1073741824) + ' GiB'
+  if (n >= 1048576) return number(n / 1048576) + ' MiB'
+  if (n >= 1024) return number(n / 1024) + ' KiB'
+  return number(n) + ' B'
 }
 export function clock(at: string) {
   return new Date(at).toLocaleTimeString('zh-CN', { hour12: false })

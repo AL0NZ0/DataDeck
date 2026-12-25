@@ -72,8 +72,12 @@ export function ProfileImport({ close, done }: { close: () => void; done: (count
                   </b>
                   <br />
                   {engines[p.kind]} · {p.host}:{p.port} ·{' '}
-                  {p.kind === 'kafka' ? 'SASL ' + (p.sasl ?? 'none') : p.database} ·{' '}
-                  {p.tls ? 'TLS' : '未加密连接'}
+                  {p.kind === 'kafka'
+                    ? 'SASL ' + (p.sasl ?? 'none')
+                    : p.kind === 'elasticsearch'
+                      ? p.database || '全部索引'
+                      : p.database}{' '}
+                  · {p.tls ? 'TLS' : '未加密连接'}
                 </div>
               ))}
             </div>

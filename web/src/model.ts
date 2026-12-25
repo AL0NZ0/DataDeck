@@ -1,4 +1,5 @@
-export type Kind = 'mysql' | 'postgres' | 'redis' | 'sqlite' | 'clickhouse' | 'kafka' | 'doris'
+export type Kind =
+  'mysql' | 'postgres' | 'redis' | 'sqlite' | 'clickhouse' | 'kafka' | 'doris' | 'elasticsearch'
 export type Sasl = 'none' | 'plain' | 'scram-sha-256' | 'scram-sha-512'
 export const engines: Record<Kind, string> = {
   mysql: 'MySQL',
@@ -8,6 +9,7 @@ export const engines: Record<Kind, string> = {
   clickhouse: 'ClickHouse',
   kafka: 'Kafka',
   doris: 'SelectDB / Doris',
+  elasticsearch: 'Elasticsearch',
 }
 export interface Source {
   profileId?: string
@@ -90,6 +92,14 @@ export const defaults = { font: 15, limit: 500, timeout: 15, pageSize: 50, wrap:
 export type Prefs = typeof defaults
 export const quickRedis = ['PING', 'INFO server', 'INFO memory', 'DBSIZE', 'SCAN 0 COUNT 50', 'TIME']
 export const quickKafka = ['TOPICS', 'BROKERS', 'GROUPS', 'LAG', 'MESSAGES orders LIMIT 10']
+export const quickElasticsearch = [
+  'CLUSTER',
+  'NODES',
+  'CAT INDICES LIMIT 20',
+  'HELP',
+  'COUNT orders',
+  'SEARCH orders LIMIT 10',
+]
 export const primaryQuery = [
   '-- 查询最近的订单记录',
   'SELECT',
@@ -116,6 +126,7 @@ export function tableLabel(t: Table) {
   return t.namespace && t.namespace !== 'public' ? t.namespace + '.' + t.name : t.name
 }
 export function preview(src: Source, t: Table, limit = 100) {
+  if (src.kind === 'elasticsearch') return 'SEARCH ' + t.name + ' LIMIT ' + Math.min(limit, 100)
   const mark = src.kind === 'mysql' || src.kind === 'doris' ? String.fromCharCode(96) : '"'
   const name = [t.namespace, t.name]
     .filter(Boolean)

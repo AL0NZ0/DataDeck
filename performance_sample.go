@@ -74,6 +74,14 @@ func samplePerformance(parent context.Context, src *source) liveSnapshot {
 		// are sampled above and stored in history.
 		return snap
 	}
+	if src.Info.Kind == "elasticsearch" {
+		if v, ok := snap.Values["storeBytes"]; ok && v >= 0 {
+			snap.Values["capacity"] = v
+		} else {
+			snap.Issues["capacity"] = "无法读取空间占用，请检查统计权限和采样耗时"
+		}
+		return snap
+	}
 	var size sql.NullFloat64
 	var query string
 	switch src.Info.Kind {

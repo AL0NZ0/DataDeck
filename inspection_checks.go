@@ -38,6 +38,8 @@ func inspectSource(ctx context.Context, src *source, trigger string) inspectionR
 		err = src.kafkaRaw.Ping(ping)
 	} else if src.Info.Kind == "redis" {
 		err = src.cache.Ping(ping).Err()
+	} else if src.Info.Kind == "elasticsearch" {
+		err = src.es.ping(ping)
 	} else {
 		err = src.db.PingContext(ping)
 	}
@@ -61,6 +63,8 @@ func inspectSource(ctx context.Context, src *source, trigger string) inspectionR
 			r.inspectDoris(ctx, src.db)
 		case "kafka":
 			r.inspectKafka(ctx, src)
+		case "elasticsearch":
+			r.inspectElasticsearch(ctx, src)
 		}
 	}
 	r.Health = scoreInspection(r.Items)

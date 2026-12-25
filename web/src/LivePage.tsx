@@ -43,6 +43,8 @@ const notes: Record<Kind, string> = {
     '指标来自 Kafka 集群元数据：Broker、主题、分区与副本状态。消息写入速率为采样区间内日志末端偏移的增量，不采集会话、锁与容量数据。',
   doris:
     '只读监控：会话列表来自 SHOW FULL PROCESSLIST（当前 FE、当前用户权限范围），慢查询按运行 ≥ 5 秒统计；不提供锁等待信息。',
+  elasticsearch:
+    '只读监控：仅采集集群健康、节点、分片、JVM 堆与磁盘占用等集群级统计，不读取文档内容，也不提供会话列表、锁等待或慢查询表。',
 }
 const colors = ['#296bf2', '#0f9884', '#7653ce', '#d68126', '#1788b4']
 const icons: Record<string, typeof Gauge> = {
@@ -61,12 +63,24 @@ const icons: Record<string, typeof Gauge> = {
   messages: Zap,
   underReplicated: CircleAlert,
   offlinePartitions: CircleAlert,
+  clusterStatus: CircleAlert,
+  nodes: Database,
+  unassignedShards: CircleAlert,
+  jvmHeapUsedPercent: Layers,
+  diskUsedPercent: Gauge,
 }
 
 function Metrics({ data, kind }: { data: Snapshot; kind: Kind }) {
   const { values: v } = data
   const warn = (key: string) =>
-    ['waiting', 'blocked', 'failed', 'underReplicated', 'offlinePartitions'].includes(key) && !!v[key]
+    (['waiting', 'blocked', 'failed', 'underReplicated', 'offlinePartitions'].includes(key) && !!v[key]) ||
+    (key === 'unassignedShards' && !!v[key]) ||
+    (key === 'clusterStatus' && v[key] != null && v[key]! < 2)
+  const text = (key: string) => {
+    if (key !== 'clusterStatus') return valueFor(key, v[key])
+    const status = v[key]
+    return status == null ? '—' : status === 2 ? '绿' : status === 1 ? '黄' : status === 0 ? '红' : '—'
+  }
   const keys = metrics[kind]
   return (
     <>
@@ -79,7 +93,7 @@ function Metrics({ data, kind }: { data: Snapshot; kind: Kind }) {
               <div>
                 <span>{nameFor(key, kind)}</span>
                 <strong style={{ color: warn(key) ? color : undefined }}>
-                  {valueFor(key, v[key])}
+                  {text(key)}
                   {v[key] != null && (
                     <small>
                       {key === 'connections' && v.maxConnections ? ' / ' + v.maxConnections : metricUnit(key)}
@@ -99,7 +113,7 @@ function Metrics({ data, kind }: { data: Snapshot; kind: Kind }) {
           <span key={key}>
             {nameFor(key, kind)}
             <strong>
-              {valueFor(key, v[key])}
+              {text(key)}
               {v[key] != null && metricUnit(key)}
             </strong>
           </span>
@@ -157,9 +171,17 @@ function LiveMonitor({
   const [manual, setManual] = useState(0)
   const previous = useRef(0)
   const [minutes, setMinutes] = useState(5)
-  const [left, setLeft] = useState('latency')
+  const [left, setLeft] = useState(kind === 'elasticsearch' ? 'unassignedShards' : 'latency')
   const [right, setRight] = useState(
-    kind === 'postgres' ? 'tps' : kind === 'kafka' ? 'messages' : kind === 'doris' ? 'connections' : 'qps',
+    kind === 'postgres'
+      ? 'tps'
+      : kind === 'kafka'
+        ? 'messages'
+        : kind === 'doris'
+          ? 'connections'
+          : kind === 'elasticsearch'
+            ? 'jvmHeapUsedPercent'
+            : 'qps',
   )
   useEffect(() => {
     const visibility = () => setHidden(document.hidden)
@@ -229,9 +251,11 @@ function LiveMonitor({
             )}
           </div>
           <p>
-            {kind === 'kafka'
-              ? '查看实时负载与历史趋势，按需诊断集群状态。'
-              : '查看实时负载、历史趋势和容量预测，按需诊断数据库性能。'}
+            {kind === 'elasticsearch'
+              ? '查看集群健康、节点、分片与容量指标，按需诊断集群状态。'
+              : kind === 'kafka'
+                ? '查看实时负载与历史趋势，按需诊断集群状态。'
+                : '查看实时负载、历史趋势和容量预测，按需诊断数据库性能。'}
           </p>
         </div>
         {current && (
@@ -255,7 +279,9 @@ function LiveMonitor({
           ['live', '实时概览'],
           ['history', kind === 'kafka' ? '历史趋势' : '历史与容量'],
           ...(['postgres', 'mysql'].includes(kind) ? [['tx', '锁与事务']] : []),
-          ...(kind !== 'redis' && kind !== 'kafka' && kind !== 'doris' ? [['plan', '执行计划']] : []),
+          ...(kind !== 'redis' && kind !== 'kafka' && kind !== 'doris' && kind !== 'elasticsearch'
+            ? [['plan', '执行计划']]
+            : []),
         ].map(([key, title]) => (
           <button key={key} aria-pressed={mode === key} onClick={() => choose(key)}>
             {title}
@@ -362,7 +388,7 @@ function LiveMonitor({
                   </section>
                 </>
               )}
-              {kind !== 'kafka' && (
+              {kind !== 'kafka' && kind !== 'elasticsearch' && (
                 <LiveDetails key={mode} data={data} kind={kind} locksFirst={mode === 'tx'} />
               )}
             </>
@@ -370,7 +396,10 @@ function LiveMonitor({
           <div className="live-note live-foot">
             <Clock3 size={14} />
             离开此页后停止实时刷新。实时趋势在内存中保留 15 分钟，历史采样在「
-            {kind === 'kafka' ? '历史趋势' : '历史与容量'}」独立控制。快照可能包含表名和字段名。
+            {kind === 'kafka' ? '历史趋势' : '历史与容量'}」独立控制。
+            {kind === 'elasticsearch'
+              ? '快照仅包含集群级指标与历史趋势，不读取文档内容。'
+              : '快照可能包含表名和字段名。'}
           </div>
         </>
       )}

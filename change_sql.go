@@ -20,6 +20,7 @@ var changedTarget = errors.New("目标连接、表结构或数据已变化，请
 var readOnlyChange = errors.New("生产资产和只读连接禁止变更，请选择可写的非生产 SQL 连接或 sync_demo")
 var errClickHouseChange = errors.New("ClickHouse 不支持变更工单：无传统事务与同步更新语义")
 var errDorisChange = errors.New("SelectDB / Doris 不支持变更工单：当前仅支持只读查询")
+var errElasticsearchChange = errors.New("Elasticsearch 不支持变更工单：当前仅支持只读查询与命令控制台")
 
 const changeLimit = 1000
 
@@ -81,6 +82,9 @@ func parseChange(kind, text string) (changePlan, error) {
 	}
 	if kind == "doris" {
 		return c, errDorisChange
+	}
+	if kind == "elasticsearch" {
+		return c, errElasticsearchChange
 	}
 	if len(text) > 32768 || strings.ContainsRune(text, 0) || forbiddenSQL.MatchString(text) {
 		return c, invalidChange
@@ -303,6 +307,9 @@ func assessChange(ctx context.Context, src *source, text string) (changeAssessme
 	}
 	if dorisKind(src) {
 		return a, errDorisChange
+	}
+	if elasticsearchKind(src) {
+		return a, errElasticsearchChange
 	}
 	if !eligibleChange(src) {
 		return a, readOnlyChange

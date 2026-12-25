@@ -109,7 +109,7 @@ export function Sources({ sources, connect, connected, remove, open, go, toast }
     }
   }
   function attempt(p: Profile, op: Trial['op']) {
-    if (p.hasPassword) void run({ op, p })
+    if (p.hasPassword || (p.kind === 'elasticsearch' && !p.user)) void run({ op, p })
     else ask({ op, p })
   }
   async function checkAll() {
@@ -144,9 +144,11 @@ export function Sources({ sources, connect, connected, remove, open, go, toast }
       <button onClick={() => open(s)}>打开工作台</button>
       <button onClick={() => go('live', s.id)}>实时监控</button>
       <button onClick={() => go('alerts', s.id)}>告警配置</button>
-      {s.kind !== 'redis' && s.kind !== 'clickhouse' && s.kind !== 'kafka' && s.kind !== 'doris' && (
-        <button onClick={() => go('backup', s.id)}>备份</button>
-      )}
+      {s.kind !== 'redis' &&
+        s.kind !== 'clickhouse' &&
+        s.kind !== 'kafka' &&
+        s.kind !== 'doris' &&
+        s.kind !== 'elasticsearch' && <button onClick={() => go('backup', s.id)}>备份</button>}
       <button onClick={() => go('inspection', s.id)}>巡检</button>
       {!s.demo && (
         <button onClick={() => leave(s)}>
@@ -318,7 +320,11 @@ export function Sources({ sources, connect, connected, remove, open, go, toast }
                       引擎与地址
                       <b>
                         {engines[p.kind]} {last?.version} · {p.host}:{p.port}
-                        {p.kind === 'kafka' ? ' · SASL ' + (p.sasl ?? 'none') : ' / ' + p.database}
+                        {p.kind === 'kafka'
+                          ? ' · SASL ' + (p.sasl ?? 'none')
+                          : p.kind === 'elasticsearch'
+                            ? ' / ' + (p.database || '全部索引')
+                            : ' / ' + p.database}
                       </b>
                     </div>
                     <div>
@@ -391,7 +397,9 @@ export function Sources({ sources, connect, connected, remove, open, go, toast }
                         : '本地示例'
                       : s.kind === 'kafka'
                         ? 'SASL ' + (s.sasl ?? 'none')
-                        : s.database}{' '}
+                        : s.kind === 'elasticsearch'
+                          ? s.database || '全部索引'
+                          : s.database}{' '}
                     · {s.writable ? '可写' : '只读'}
                   </small>
                 </div>

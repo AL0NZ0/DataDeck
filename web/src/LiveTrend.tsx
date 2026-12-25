@@ -27,7 +27,7 @@ export function LiveTrend({ side, kind, metric, change, points, color, step }: P
   const showCapacity =
     kind !== 'redis' &&
     kind !== 'kafka' &&
-    (kind !== 'doris' || points.some((p) => p.values.capacity !== undefined))
+    ((kind !== 'doris' && kind !== 'elasticsearch') || points.some((p) => p.values.capacity !== undefined))
   const options = step
     ? [
         ...metrics[kind],
@@ -41,7 +41,7 @@ export function LiveTrend({ side, kind, metric, change, points, color, step }: P
   const data = points.map((p) => p.values[metric])
   const values = data.filter((v): v is number => v != null)
   const peak = Math.max(0, ...values)
-  const top = metric === 'cacheHit' ? 100 : peak === 0 ? 1 : peak
+  const top = metricUnit(metric) === '%' ? 100 : peak === 0 ? 1 : peak
   const x = (index: number) => (last > first ? (100 * (times[index] - first)) / (last - first) : 100)
   const y = (index: number) => 98 - (96 * (data[index] ?? 0)) / top
   const groups: number[][] = []

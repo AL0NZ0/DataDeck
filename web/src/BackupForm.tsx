@@ -27,7 +27,9 @@ export function BackupForm({
   busy: boolean
   submit: (spec: BackupSpec) => void
 }) {
-  const available = sources.filter((s) => s.kind !== 'kafka' && s.kind !== 'doris')
+  const available = sources.filter(
+    (s) => s.kind !== 'kafka' && s.kind !== 'doris' && s.kind !== 'elasticsearch',
+  )
   const [source, setSource] = useState(initialSource || '')
   const from =
     available.find((s) => s.id === source) ||

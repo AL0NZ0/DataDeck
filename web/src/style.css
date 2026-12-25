@@ -450,6 +450,10 @@ kbd {
   color: #4b5563;
   fill: #eef2ff;
 }
+.db-icon.elasticsearch {
+  color: #0b8f87;
+  fill: #e3f9f6;
+}
 .dot {
   width: 8px;
   height: 8px;

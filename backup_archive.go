@@ -59,6 +59,7 @@ var errArchive = errors.New("备份文件缺失、格式不受支持或校验失
 var errBackupDisk = errors.New("备份文件保存失败，请检查目录权限和磁盘空间")
 var errClickHouseBackup = errors.New("ClickHouse 暂不支持备份归档与恢复：无一致性事务快照，且未启用写入恢复")
 var errDorisBackup = errors.New("SelectDB / Doris 暂不支持备份归档与恢复：当前仅支持只读查询")
+var errElasticsearchBackup = errors.New("Elasticsearch 暂不支持备份归档与恢复：当前仅支持只读查询与命令控制台")
 
 func (b *backupService) path(id string) string { return filepath.Join(b.dir, id+".ddbak") }
 
@@ -130,6 +131,9 @@ func chooseTables(ctx context.Context, src *source, scope string, items []select
 	}
 	if dorisKind(src) {
 		return nil, errDorisBackup
+	}
+	if elasticsearchKind(src) {
+		return nil, errElasticsearchBackup
 	}
 	if !isSQL(src) {
 		return nil, errors.New("请选择已连接的 SQL 库")

@@ -170,6 +170,12 @@ func dorisKind(s *source) bool {
 	return s != nil && s.Info.Kind == "doris"
 }
 
+// elasticsearchKind reports whether s is an Elasticsearch connection, with or
+// without an open handle.
+func elasticsearchKind(s *source) bool {
+	return s != nil && s.Info.Kind == "elasticsearch"
+}
+
 // clickHouseSyncSource reports whether s can serve as a read-only sync source.
 func clickHouseSyncSource(s *source) bool {
 	return clickHouseKind(s) && s.db != nil
@@ -181,6 +187,8 @@ var (
 	errClickHouseIncremental = errors.New("ClickHouse 排序键不保证唯一，仅支持全量同步")
 	errDorisCompare          = errors.New("SelectDB / Doris 暂不支持数据比对与结构修复：当前仅支持只读查询")
 	errDorisSync             = errors.New("SelectDB / Doris 暂不支持数据同步：当前仅支持只读查询")
+	errElasticsearchCompare  = errors.New("Elasticsearch 暂不支持数据比对与结构修复：当前仅支持只读查询与命令控制台")
+	errElasticsearchSync     = errors.New("Elasticsearch 暂不支持数据同步：当前仅支持只读查询与命令控制台")
 )
 
 func validReadPair(src, dst *source) error {
@@ -190,6 +198,9 @@ func validReadPair(src, dst *source) error {
 	}
 	if dorisKind(src) || dorisKind(dst) {
 		return errDorisCompare
+	}
+	if elasticsearchKind(src) || elasticsearchKind(dst) {
+		return errElasticsearchCompare
 	}
 	if !isSQL(src) || !isSQL(dst) {
 		return errors.New("请连接两个 SQL 数据库")
@@ -219,6 +230,9 @@ func validSyncReadPair(src, dst *source) error {
 	if dorisKind(src) || dorisKind(dst) {
 		return errDorisSync
 	}
+	if elasticsearchKind(src) || elasticsearchKind(dst) {
+		return errElasticsearchSync
+	}
 	if !isSQL(src) && !clickHouseSyncSource(src) || !isSQL(dst) {
 		return errors.New("请连接 SQL 或 ClickHouse 源库与 MySQL、PostgreSQL 或 SQLite 目标库")
 	}
@@ -239,6 +253,9 @@ func validSyncPair(src, dst *source) error {
 	}
 	if dorisKind(src) || dorisKind(dst) {
 		return errDorisSync
+	}
+	if elasticsearchKind(src) || elasticsearchKind(dst) {
+		return errElasticsearchSync
 	}
 	if err := validSyncReadPair(src, dst); err != nil {
 		return err

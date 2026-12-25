@@ -178,6 +178,10 @@ func (u teamUser) canQuery(src *source, q query) bool {
 		cmd, err := parseKafka(q.Text)
 		return err == nil && !cmd.write
 	}
+	if src.Info.Kind == "elasticsearch" {
+		_, err := parseElasticsearch(q.Text)
+		return err == nil
+	}
 	return validateCheckSQL(q.Text) == nil
 }
 func (u teamUser) scoped() bool { return u.Name != "" && u.Role != "admin" }

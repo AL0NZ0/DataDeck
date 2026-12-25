@@ -111,6 +111,7 @@ function Editor({
       ? ['mysql', 'postgres'].includes(s.kind)
       : s.kind !== 'redis' &&
         s.kind !== 'kafka' &&
+        s.kind !== 'elasticsearch' &&
         !(kind === 'compare' && (s.kind === 'clickhouse' || s.kind === 'doris')) &&
         (kind !== 'compare' || !s.syncOnly),
   )
@@ -121,6 +122,7 @@ function Editor({
     (s) =>
       s.kind !== 'redis' &&
       s.kind !== 'kafka' &&
+      s.kind !== 'elasticsearch' &&
       s.id !== source &&
       s.demo === src?.demo &&
       (!s.demo || s.syncOnly) &&
@@ -265,6 +267,13 @@ function Editor({
           )}
           {kind === 'compare' && sources.some((s) => s.kind === 'doris') && (
             <div className="hint">SelectDB / Doris 暂不支持一致性校验，不会出现在源库或目标库选择中。</div>
+          )}
+          {kind !== 'replication' && sources.some((s) => s.kind === 'elasticsearch') && (
+            <div className="hint">
+              {kind === 'sql'
+                ? 'Elasticsearch 连接不支持定时 SQL，不会出现在任务连接选择中。'
+                : 'Elasticsearch 连接不支持一致性校验，不会出现在源库或目标库选择中。'}
+            </div>
           )}
           {kind === 'sql' && (
             <>
@@ -729,6 +738,11 @@ export function AutomationPage({ sources, navigate }: Props) {
         )}
         {sources.some((s) => s.kind === 'doris') && (
           <div className="db-note">SelectDB / Doris 连接不支持一致性校验，定时 SQL 仍可使用。</div>
+        )}
+        {sources.some((s) => s.kind === 'elasticsearch') && (
+          <div className="db-note">
+            Elasticsearch 连接不支持定时 SQL、一致性校验与复制监控，可使用巡检与告警监控集群状态。
+          </div>
         )}
         <div className="db-note">
           服务端时间 {book.serverTime.replace('T', ' ').replace(/\.\d+/, ' ')} · 每个任务保留 30

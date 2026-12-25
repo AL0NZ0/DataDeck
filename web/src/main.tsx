@@ -81,7 +81,7 @@ import commands from './commands.json'
 import './style.css'
 import { LoginGate, TeamPage, Account, Identity } from './Team'
 
-const isCommandKind = (kind: string) => kind === 'redis' || kind === 'kafka'
+const isCommandKind = (kind: string) => kind === 'redis' || kind === 'kafka' || kind === 'elasticsearch'
 
 const navigation = [
   ['work', '工作台', SquareTerminal],
@@ -357,7 +357,13 @@ function App({ identity }: { identity: Identity }) {
       makeTab(
         s.id,
         (isCommandKind(s.kind) ? '命令 ' : '查询 ') + counter.current++,
-        s.kind === 'redis' ? 'PING' : s.kind === 'kafka' ? 'TOPICS' : '',
+        s.kind === 'redis'
+          ? 'PING'
+          : s.kind === 'kafka'
+            ? 'TOPICS'
+            : s.kind === 'elasticsearch'
+              ? 'CLUSTER'
+              : '',
       ),
     )
   }
@@ -379,6 +385,14 @@ function App({ identity }: { identity: Identity }) {
   function showTable(s: Source, t: Table) {
     if (s.kind === 'kafka') {
       openCommand(s, 'MESSAGES ' + t.name + ' LIMIT 10')
+      return
+    }
+    if (s.kind === 'elasticsearch') {
+      const text = 'SEARCH ' + t.name + ' LIMIT 10'
+      const title = tableLabel(t)
+      const tab = makeTab(s.id, title, text, title)
+      create(tab)
+      void execute(tab, s, text)
       return
     }
     const title = tableLabel(t)
@@ -481,7 +495,8 @@ function App({ identity }: { identity: Identity }) {
   }
   const isRedis = src.kind === 'redis'
   const isKafka = src.kind === 'kafka'
-  const commandOnly = isRedis || isKafka
+  const isElasticsearch = src.kind === 'elasticsearch'
+  const commandOnly = isRedis || isKafka || isElasticsearch
   const planSupported = !commandOnly && src.kind !== 'doris'
   const presets: Record<string, Record<string, string>> = commands
   return (
@@ -536,7 +551,16 @@ function App({ identity }: { identity: Identity }) {
           onRefresh={refresh}
           onExport={(src, table) => setExporting({ src, table })}
           onPreview={showTable}
-          onInsert={(text) => editor.current?.insert(text)}
+          onInsert={(text, kind) => {
+            if (kind === 'elasticsearch') {
+              navigator.clipboard?.writeText(text).then(
+                () => toast('已复制字段名 ' + text),
+                () => toast('复制失败，请手动选择字段名'),
+              )
+              return
+            }
+            editor.current?.insert(text)
+          }}
           onCreate={() => setDialog('connect')}
           onRedis={openCommand}
         />
@@ -862,7 +886,7 @@ function App({ identity }: { identity: Identity }) {
           }}
         />
       )}
-      {plan && plan.source.kind !== 'doris' && (
+      {plan && plan.source.kind !== 'doris' && plan.source.kind !== 'elasticsearch' && (
         <Modal title="分析选中或当前 SQL" wide close={() => showPlan(undefined)}>
           <div className="modal-body">
             <QueryPlan source={plan.source} initial={plan.sql} />

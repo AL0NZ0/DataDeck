@@ -51,6 +51,16 @@ func alertMetrics(kind string) []alertMetric {
 		return append(m,
 			alertMetric{"active", "运行中查询", "", ">=", 30},
 			alertMetric{"slowActive", "当前慢查询（≥5秒）", "", ">=", 1})
+	case "elasticsearch":
+		return []alertMetric{
+			{"unavailable", "连接探测失败", "", ">=", 1},
+			{"latency", "探测延迟", "ms", ">=", 200},
+			{"clusterStatus", "集群健康状态（红0/黄1/绿2）", "", "<", 2},
+			{"nodes", "节点数量", "", "<", 1},
+			{"unassignedShards", "未分配分片", "", ">=", 1},
+			{"jvmHeapUsedPercent", "JVM 堆占用", "%", ">=", 80},
+			{"diskUsedPercent", "磁盘占用", "%", ">=", 80},
+		}
 	case "kafka":
 		return []alertMetric{
 			{"unavailable", "连接探测失败", "", ">=", 1},

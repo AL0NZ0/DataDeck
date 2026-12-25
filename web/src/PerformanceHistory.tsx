@@ -41,6 +41,7 @@ const units: Record<Kind, string> = {
   clickhouse: '数据分片占用（system.parts）',
   kafka: 'Kafka 不统计容量与空间增长',
   doris: '库表占用（information_schema）',
+  elasticsearch: '集群存储占用（indices.store）',
 }
 const formatTime = (value: string) => new Date(value).toLocaleString('zh-CN', { hour12: false })
 function space(bytes?: number) {
@@ -302,7 +303,9 @@ export function PerformanceHistory({ src }: { src: Source }) {
         <p>
           {src.kind === 'kafka'
             ? '保留最近 30 天的 Kafka 指标汇总。开启后关闭页面仍会采样，断开期间不补采。手动采样也会写入历史。'
-            : '保留最近 30 天的汇总指标和脱敏摘要。开启后关闭页面仍会采样，断开期间不补采。手动采样也会写入历史。'}
+            : src.kind === 'elasticsearch'
+              ? '保留最近 30 天的 Elasticsearch 集群指标与存储容量汇总，不读取文档内容。开启后关闭页面仍会采样，断开期间不补采。手动采样也会写入历史。'
+              : '保留最近 30 天的汇总指标和脱敏摘要。开启后关闭页面仍会采样，断开期间不补采。手动采样也会写入历史。'}
         </p>
         {[error, actionError, data?.warning, ...new Set(Object.values(data?.last?.issues ?? {}))].map(
           (v, i) =>
@@ -379,7 +382,19 @@ export function PerformanceHistory({ src }: { src: Source }) {
       {src.kind !== 'kafka' && (
         <>
           {(src.kind !== 'doris' || data?.capacity) && <Capacity kind={src.kind} item={data?.capacity} />}
-          <Workload kind={src.kind} items={data?.top ?? []} />
+          {src.kind === 'elasticsearch' ? (
+            <section className="sync-card perf-block">
+              <div className="perf-line">
+                <h2>
+                  <ChartNoAxesColumn size={17} />
+                  工作负载聚合
+                </h2>
+              </div>
+              <div className="perf-empty">Elasticsearch 不统计语句或命令耗时，无工作负载耗时聚合数据。</div>
+            </section>
+          ) : (
+            <Workload kind={src.kind} items={data?.top ?? []} />
+          )}
         </>
       )}
       {confirm && (
@@ -388,7 +403,9 @@ export function PerformanceHistory({ src }: { src: Source }) {
             每 5 分钟只读采集「{src.name}」
             {src.kind === 'kafka'
               ? ' 的集群性能指标。匹配的连接重建后继续采集，随时可停止。'
-              : ' 的性能、空间和语句统计。脱敏摘要仍可能包含表名、列名。匹配的连接重建后继续采集，随时可停止。'}
+              : src.kind === 'elasticsearch'
+                ? ' 的集群指标与存储容量，不读取文档内容。匹配的连接重建后继续采集，随时可停止。'
+                : ' 的性能、空间和语句统计。脱敏摘要仍可能包含表名、列名。匹配的连接重建后继续采集，随时可停止。'}
           </div>
           <div className="modal-footer">
             <button className="outline" onClick={() => ask(false)}>

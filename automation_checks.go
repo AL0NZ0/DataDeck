@@ -78,6 +78,15 @@ func (v automationSpec) validate(a, b *source) error {
 	if _, err := v.Schedule.next(time.Now()); err != nil {
 		return err
 	}
+	if a != nil && a.Info.Kind == "elasticsearch" {
+		return errors.New("Elasticsearch 暂不支持自动化检查")
+	}
+	if b != nil && b.Info.Kind == "elasticsearch" {
+		if v.Kind == "compare" {
+			return errors.New("Elasticsearch 暂不支持数据比对")
+		}
+		return errors.New("Elasticsearch 暂不支持复制监控")
+	}
 	if a == nil || !isSQL(a) && a.Info.Kind != "clickhouse" && a.Info.Kind != "doris" {
 		if a != nil && a.Info.Kind == "kafka" {
 			return errors.New("Kafka 暂不支持自动化检查")

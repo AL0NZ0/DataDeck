@@ -367,7 +367,7 @@ function MemberEditor({
             <>
               <small>
                 {role === 'analyst'
-                  ? '允许查询、查看表结构、下载查询结果和查看汇总监控。'
+                  ? '允许执行只读查询与只读命令（含 Elasticsearch 只读命令）、查看表结构或索引、下载查询结果和查看汇总监控。'
                   : '仅查看汇总监控。'}
                 只可授权只读资产和示例源。成员需等待管理员连接资产。
               </small>
@@ -768,12 +768,18 @@ function MemberMetrics({ source }: { source: Source }) {
   )
 }
 function MemberQuery({ source }: { source: Source }) {
-  const commandKind = source.kind === 'redis' || source.kind === 'kafka'
+  const commandKind = source.kind === 'redis' || source.kind === 'kafka' || source.kind === 'elasticsearch'
   const [tab, set] = useState(() =>
     makeTab(
       source.id,
       commandKind ? '命令' : '查询',
-      source.kind === 'redis' ? 'PING' : source.kind === 'kafka' ? 'TOPICS' : 'SELECT 1;',
+      source.kind === 'redis'
+        ? 'PING'
+        : source.kind === 'kafka'
+          ? 'TOPICS'
+          : source.kind === 'elasticsearch'
+            ? 'CLUSTER'
+            : 'SELECT 1;',
     ),
   )
   const [tables, load] = useState<Table[]>([])
@@ -814,7 +820,7 @@ function MemberQuery({ source }: { source: Source }) {
   return (
     <section className="sync-card team-work">
       <div className="team-line">
-        <h2>{source.kind === 'kafka' ? '只读命令' : '只读查询'}</h2>
+        <h2>{source.kind === 'kafka' || source.kind === 'elasticsearch' ? '只读命令' : '只读查询'}</h2>
         {tables.length > 0 && (
           <select
             aria-label="生成查询"
@@ -825,11 +831,21 @@ function MemberQuery({ source }: { source: Source }) {
               set({
                 ...tab,
                 text:
-                  source.kind === 'kafka' ? 'MESSAGES ' + table.name + ' LIMIT 10' : preview(source, table),
+                  source.kind === 'kafka'
+                    ? 'MESSAGES ' + table.name + ' LIMIT 10'
+                    : source.kind === 'elasticsearch'
+                      ? 'SEARCH ' + table.name + ' LIMIT 10'
+                      : preview(source, table),
               })
             }}
           >
-            <option value="">{source.kind === 'kafka' ? '选择主题抽样' : '选择表生成查询'}</option>
+            <option value="">
+              {source.kind === 'kafka'
+                ? '选择主题抽样'
+                : source.kind === 'elasticsearch'
+                  ? '选择索引抽样'
+                  : '选择表生成查询'}
+            </option>
             {tables.map((t, i) => (
               <option key={i} value={i}>
                 {tableLabel(t)}
@@ -846,7 +862,7 @@ function MemberQuery({ source }: { source: Source }) {
         ) : (
           <button className="primary" onClick={run}>
             <Play size={14} />
-            {source.kind === 'kafka' ? '运行命令' : '运行查询'}
+            {source.kind === 'kafka' || source.kind === 'elasticsearch' ? '运行命令' : '运行查询'}
           </button>
         )}
       </div>

@@ -66,6 +66,7 @@ type source struct {
 	cache         *redis.Client
 	kafkaRaw      *kgo.Client
 	kafka         *kadm.Client
+	es            *esClient
 	dial          []kgo.Opt
 	confirmMu     sync.Mutex
 	pending       map[string]challenge
@@ -83,6 +84,9 @@ func (s *source) close() {
 	}
 	if s.kafkaRaw != nil {
 		s.kafkaRaw.Close()
+	}
+	if s.es != nil {
+		s.es.close()
 	}
 }
 
@@ -210,7 +214,7 @@ func (c *config) normalize() error {
 	if c.Host == "" || len(c.Host) > 253 || strings.ContainsAny(c.Host, "/\\@?#, \t\n\r%") || (strings.Contains(c.Host, ":") && net.ParseIP(c.Host) == nil) || c.Port < 1 || c.Port > 65535 {
 		return errors.New("请检查主机名和端口")
 	}
-	if !slices.Contains([]string{"mysql", "postgres", "redis", "clickhouse", "kafka", "doris"}, c.Kind) {
+	if !slices.Contains([]string{"mysql", "postgres", "redis", "clickhouse", "kafka", "doris", "elasticsearch"}, c.Kind) {
 		return errors.New("不支持的数据库类型")
 	}
 	if len(c.User) > 256 || len(c.Database) > 256 || len(c.Password) > 8192 || strings.ContainsAny(c.Name+c.User+c.Database, "\r\n\x00") {
@@ -232,7 +236,7 @@ func (c *config) normalize() error {
 		}
 	} else {
 		c.SASL = ""
-		if c.Kind != "redis" && (c.User == "" || c.Database == "") {
+		if c.Kind != "redis" && c.Kind != "elasticsearch" && (c.User == "" || c.Database == "") {
 			return errors.New("请输入用户名和数据库名")
 		}
 	}
@@ -262,6 +266,20 @@ func (c *config) normalize() error {
 	}
 	if c.Kind == "doris" && c.Writable {
 		return errors.New("SelectDB / Doris 当前仅支持只读接入，不支持写入与变更工单")
+	}
+	if c.Kind == "elasticsearch" {
+		c.Database = strings.TrimSpace(c.Database)
+		if (c.User == "") != (c.Password == "") {
+			return errors.New("Elasticsearch 请同时填写用户名和密码，或都留空使用无认证接入")
+		}
+		if c.Database != "" {
+			if err := validElasticsearchIndex(c.Database); err != nil {
+				return errors.New("Elasticsearch 默认索引或索引模式只能包含字母、数字、点、下划线、星号和连字符，长度 1–256")
+			}
+		}
+		if c.Writable {
+			return errors.New("Elasticsearch 当前仅支持只读接入，不支持写入与变更工单")
+		}
 	}
 	return nil
 }
@@ -370,6 +388,8 @@ func openSource(ctx context.Context, c config) (*source, error) {
 		}
 		s.kafkaRaw = cl
 		s.kafka = kadm.NewClient(cl)
+	case "elasticsearch":
+		s.es = newESClient(c)
 	default:
 		return nil, errors.New("不支持的数据库类型")
 	}
@@ -381,11 +401,16 @@ func openSource(ctx context.Context, c config) (*source, error) {
 		s.db.SetMaxIdleConns(2)
 		s.db.SetConnMaxLifetime(10 * time.Minute)
 		err = s.db.PingContext(ctx)
+	} else if s.es != nil {
+		err = s.es.ping(ctx)
 	} else {
 		err = s.cache.Ping(ctx).Err()
 	}
 	if err != nil {
 		s.close()
+		if s.Info.Kind == "elasticsearch" {
+			return nil, esConnectError(err)
+		}
 		var network *net.OpError
 		if errors.As(err, &network) {
 			return nil, errors.New("无法连接数据库，请检查网络、主机和端口")
@@ -415,6 +440,9 @@ type field struct {
 func (s *source) schema(ctx context.Context) ([]table, error) {
 	if s.Info.Kind == "kafka" {
 		return s.kafkaSchema(ctx)
+	}
+	if s.Info.Kind == "elasticsearch" {
+		return s.esSchema(ctx)
 	}
 	var stmt string
 	switch s.Info.Kind {

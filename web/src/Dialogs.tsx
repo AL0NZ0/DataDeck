@@ -17,7 +17,15 @@ import { attributes, environments, parameters, Profile, Environment } from './pr
 import { DbIcon, Modal, SearchBox, Toggle } from './ui'
 
 type Close = { close: () => void }
-const ports = { mysql: 3306, postgres: 5432, redis: 6379, clickhouse: 9000, kafka: 9092, doris: 9030 }
+const ports = {
+  mysql: 3306,
+  postgres: 5432,
+  redis: 6379,
+  clickhouse: 9000,
+  kafka: 9092,
+  doris: 9030,
+  elasticsearch: 9200,
+}
 const initial: Config = {
   kind: 'mysql',
   name: '',
@@ -39,6 +47,7 @@ export function Connection({
     const c = profile ? parameters(profile) : initial
     if (c.kind === 'clickhouse') return { ...c, writable: false }
     if (c.kind === 'doris') return { ...c, writable: false, protocol: undefined, sasl: undefined }
+    if (c.kind === 'elasticsearch') return { ...c, writable: false, protocol: undefined, sasl: undefined }
     return c
   })
   const [fields, setFields] = useState(attributes(profile))
@@ -59,10 +68,21 @@ export function Connection({
       next.protocol = undefined
       next.sasl = undefined
     }
+    if (next.kind === 'elasticsearch') {
+      next.writable = false
+      next.protocol = undefined
+      next.sasl = undefined
+    }
     setCfg(next)
     setFeedback({ ok: false, message: '' })
   }
   async function submit(test: boolean) {
+    const elasticsearch = cfg.kind === 'elasticsearch'
+    const keptPassword = keep && !!profile?.hasPassword
+    if (elasticsearch && (cfg.user.trim() !== '') !== (cfg.password !== '' || keptPassword)) {
+      setFeedback({ ok: false, message: 'Elasticsearch 请同时填写用户名和密码，或都留空使用无认证接入' })
+      return
+    }
     setBusy(test ? 'test' : 'save')
     request.current = new AbortController()
     try {
@@ -96,6 +116,7 @@ export function Connection({
   const clickhouse = cfg.kind === 'clickhouse'
   const kafka = cfg.kind === 'kafka'
   const doris = cfg.kind === 'doris'
+  const elasticsearch = cfg.kind === 'elasticsearch'
   const sasl = cfg.sasl ?? 'none'
   const protocol = cfg.protocol ?? 'native'
   return (
@@ -152,6 +173,19 @@ export function Connection({
                         user: 'root',
                         database: '',
                         writable: false,
+                        protocol: undefined,
+                        sasl: undefined,
+                      })
+                    } else if (kind === 'elasticsearch') {
+                      update({
+                        ...initial,
+                        kind,
+                        port: 9200,
+                        user: '',
+                        password: '',
+                        database: '',
+                        writable: false,
+                        tls: true,
                         protocol: undefined,
                         sasl: undefined,
                       })
@@ -246,31 +280,45 @@ export function Connection({
             )}
             <div className="form-row">
               <label>
-                {kafka ? 'Kafka/SASL 用户名' : '用户名'}
+                {kafka ? 'Kafka/SASL 用户名' : elasticsearch ? '用户名（可选）' : '用户名'}
                 <input
-                  required={kafka ? sasl !== 'none' : !redis}
+                  required={
+                    kafka
+                      ? sasl !== 'none'
+                      : elasticsearch
+                        ? cfg.password !== '' || (keep && !!profile?.hasPassword)
+                        : !redis
+                  }
                   disabled={kafka && sasl === 'none'}
                   placeholder={
                     kafka
                       ? sasl === 'none'
                         ? '可选（启用 SASL 时填写）'
                         : 'SASL 用户名'
-                      : redis
-                        ? '可选，默认 default'
-                        : '数据库用户'
+                      : elasticsearch
+                        ? 'Basic 认证用户名（可选）'
+                        : redis
+                          ? '可选，默认 default'
+                          : '数据库用户'
                   }
                   value={cfg.user}
                   onChange={(e) => update({ user: e.target.value })}
                 />
               </label>
               <label>
-                {kafka ? 'Kafka/SASL 密码' : '密码'}
+                {kafka ? 'Kafka/SASL 密码' : elasticsearch ? '密码（可选）' : '密码'}
                 <div className="password">
                   <input
                     autoComplete="new-password"
                     type={show ? 'text' : 'password'}
                     disabled={kafka && sasl === 'none'}
-                    required={kafka && sasl !== 'none' && !(profile?.hasPassword && keep)}
+                    required={
+                      kafka
+                        ? sasl !== 'none' && !(profile?.hasPassword && keep)
+                        : elasticsearch
+                          ? cfg.user.trim() !== '' && !(profile?.hasPassword && keep)
+                          : false
+                    }
                     value={cfg.password}
                     placeholder={
                       kafka && sasl === 'none'
@@ -279,7 +327,9 @@ export function Connection({
                           ? '留空保留原密码'
                           : kafka
                             ? 'SASL 密码'
-                            : '数据库密码'
+                            : elasticsearch
+                              ? 'Basic 认证密码（可选）'
+                              : '数据库密码'
                     }
                     onChange={(e) => update({ password: e.target.value })}
                   />
@@ -294,14 +344,17 @@ export function Connection({
                 </div>
               </label>
             </div>
+            {elasticsearch && (
+              <p className="hint">认证可选：用户名与密码同时填写时使用 Basic 认证，两者都留空则无认证。</p>
+            )}
             {!kafka && (
               <label>
-                {redis ? 'DB 编号' : '数据库名'}
+                {redis ? 'DB 编号' : elasticsearch ? '默认索引或索引模式（可选）' : '数据库名'}
                 <input
-                  required
+                  required={!redis && !elasticsearch}
                   type={redis ? 'number' : 'text'}
-                  min={0}
-                  placeholder="要连接的数据库"
+                  min={redis ? 0 : undefined}
+                  placeholder={elasticsearch ? '如 logs-*；留空表示全部索引' : '要连接的数据库'}
                   value={cfg.database}
                   onChange={(e) => update({ database: e.target.value })}
                 />
@@ -317,9 +370,9 @@ export function Connection({
                 <ShieldCheck size={16} />
                 只读模式
                 <Toggle
-                  disabled={clickhouse || doris || (persist && production)}
+                  disabled={clickhouse || doris || elasticsearch || (persist && production)}
                   label="只读模式"
-                  on={clickhouse || doris || !cfg.writable}
+                  on={clickhouse || doris || elasticsearch || !cfg.writable}
                   set={(on) => update({ writable: !on })}
                 />
               </div>
@@ -341,6 +394,15 @@ export function Connection({
                 Kafka
                 连接支持命令行管理主题、消费组与消息抽样；写入类管理命令仅在关闭只读模式后可用，且每次执行前需确认。
               </div>
+            )}
+            {elasticsearch && (
+              <>
+                <div className="warning">Elasticsearch 当前仅支持只读接入，不支持写入与变更工单</div>
+                <p className="hint">
+                  支持 HELP、CLUSTER、NODES、CAT INDICES、MAPPING、COUNT、SEARCH 等只读命令；不支持 SQL
+                  查询、数据同步、数据比对、备份恢复、变更工单与 SQL 自动化检查。
+                </p>
+              </>
             )}
             {persist && production && <p className="warning">生产资产强制只读，同一目标不能另建可写连接。</p>}
             {cfg.writable && (

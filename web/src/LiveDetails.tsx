@@ -112,6 +112,11 @@ const notes: Record<Kind, Record<View, string>> = {
     locks: 'SelectDB / Doris 不提供锁阻塞链。',
     slow: '运行 ≥ 5 秒的慢查询（当前 FE、当前用户权限范围），未聚合历史 SQL 耗时。',
   },
+  elasticsearch: {
+    sessions: 'Elasticsearch 不提供会话列表，集群状态请查看集群健康、节点与分片指标。',
+    locks: 'Elasticsearch 不提供锁阻塞链。',
+    slow: 'Elasticsearch 不聚合语句耗时，也不采集慢查询表。',
+  },
 }
 function sessionMatches(row: Session, q: string) {
   if (/^#\d+$/.test(q)) return '#' + row.id === q

@@ -134,6 +134,8 @@ func (src *source) collectLive(parent context.Context, mode sampleMode) liveSnap
 		err = src.kafkaRaw.Ping(probe)
 	} else if src.Info.Kind == "redis" {
 		err = src.cache.Ping(probe).Err()
+	} else if src.Info.Kind == "elasticsearch" {
+		err = src.es.ping(probe)
 	} else {
 		err = src.db.PingContext(probe)
 	}
@@ -166,6 +168,8 @@ func (src *source) collectLive(parent context.Context, mode sampleMode) liveSnap
 		sampleDoris(ctx, src, &r)
 	case "kafka":
 		sampleKafka(ctx, src, &r)
+	case "elasticsearch":
+		sampleElasticsearch(ctx, src, &r)
 	}
 	if src.Info.Kind == "mysql" || src.Info.Kind == "postgres" || src.Info.Kind == "clickhouse" || src.Info.Kind == "doris" {
 		// Raw SQL must never enter the shared cache, JSON or numeric history.

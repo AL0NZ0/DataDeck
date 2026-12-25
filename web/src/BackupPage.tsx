@@ -539,11 +539,21 @@ export function BackupPage({
                 SelectDB / Doris 连接不支持逻辑备份与恢复，不会出现在备份源选择中。
               </div>
             )}
+            {sources.some((s) => s.kind === 'elasticsearch') && (
+              <div className="db-note">
+                <Info size={15} />
+                Elasticsearch 连接不支持逻辑备份与恢复，不会出现在备份源选择中。
+              </div>
+            )}
             <BackupForm
               initialSource={initialSource}
               sources={sources.filter(
                 (s) =>
-                  s.kind !== 'redis' && s.kind !== 'clickhouse' && s.kind !== 'kafka' && s.kind !== 'doris',
+                  s.kind !== 'redis' &&
+                  s.kind !== 'clickhouse' &&
+                  s.kind !== 'kafka' &&
+                  s.kind !== 'doris' &&
+                  s.kind !== 'elasticsearch',
               )}
               state={state}
               busy={busy}
