@@ -76,7 +76,13 @@ export function ProfileImport({ close, done }: { close: () => void; done: (count
                     ? 'SASL ' + (p.sasl ?? 'none')
                     : p.kind === 'elasticsearch'
                       ? p.database || '全部索引'
-                      : p.database}{' '}
+                      : p.kind === 'mongodb'
+                        ? p.database || 'test'
+                        : p.kind === 'rabbitmq'
+                          ? 'vhost ' + (p.database || '/')
+                          : p.kind === 'rocketmq'
+                            ? p.database || '默认命名空间'
+                            : p.database}{' '}
                   · {p.tls ? 'TLS' : '未加密连接'}
                 </div>
               ))}

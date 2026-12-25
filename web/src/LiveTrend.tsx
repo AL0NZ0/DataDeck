@@ -24,24 +24,30 @@ export function LiveTrend({ side, kind, metric, change, points, color, step }: P
           hour12: false,
         })
       : clock(value)
+  const hasCapacity = points.some((p) => p.values.capacity !== undefined)
   const showCapacity =
     kind !== 'redis' &&
     kind !== 'kafka' &&
-    ((kind !== 'doris' && kind !== 'elasticsearch') || points.some((p) => p.values.capacity !== undefined))
+    kind !== 'rabbitmq' &&
+    kind !== 'rocketmq' &&
+    ((kind !== 'doris' && kind !== 'elasticsearch' && kind !== 'mongodb') || hasCapacity)
+  const extras: string[] = []
+  if (!step && kind === 'mongodb' && points.some((p) => p.values.dataBytes !== undefined))
+    extras.push('dataBytes')
   const options = step
     ? [
         ...metrics[kind],
         ...(showCapacity ? ['capacity'] : []),
         ...(['mysql', 'postgres'].includes(kind) ? ['deadlockDelta', 'longTx', 'oldestTx'] : []),
       ]
-    : metrics[kind]
+    : [...metrics[kind], ...extras]
   const times = points.map((p) => Date.parse(p.at))
   const first = times[0]
   const last = times[times.length - 1]
   const data = points.map((p) => p.values[metric])
   const values = data.filter((v): v is number => v != null)
   const peak = Math.max(0, ...values)
-  const top = metricUnit(metric) === '%' ? 100 : peak === 0 ? 1 : peak
+  const top = metricUnit(metric, kind) === '%' ? 100 : peak === 0 ? 1 : peak
   const x = (index: number) => (last > first ? (100 * (times[index] - first)) / (last - first) : 100)
   const y = (index: number) => 98 - (96 * (data[index] ?? 0)) / top
   const groups: number[][] = []
@@ -51,8 +57,8 @@ export function LiveTrend({ side, kind, metric, change, points, color, step }: P
     groups[groups.length - 1].push(i)
   })
   const current = hover === undefined ? points.length - 1 : Math.min(hover, points.length - 1)
-  const rate = metric === 'qps' || metric === 'tps' || metric === 'messages'
-  const unit = metricUnit(metric)
+  const rate = metric === 'qps' || metric === 'tps' || (metric === 'messages' && kind === 'kafka')
+  const unit = metricUnit(metric, kind)
   const label = nameFor(metric, kind)
   return (
     <article className="live-trend">

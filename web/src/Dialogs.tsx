@@ -25,6 +25,9 @@ const ports = {
   kafka: 9092,
   doris: 9030,
   elasticsearch: 9200,
+  mongodb: 27017,
+  rabbitmq: 15672,
+  rocketmq: 9876,
 }
 const initial: Config = {
   kind: 'mysql',
@@ -48,6 +51,16 @@ export function Connection({
     if (c.kind === 'clickhouse') return { ...c, writable: false }
     if (c.kind === 'doris') return { ...c, writable: false, protocol: undefined, sasl: undefined }
     if (c.kind === 'elasticsearch') return { ...c, writable: false, protocol: undefined, sasl: undefined }
+    if (c.kind === 'mongodb' || c.kind === 'rocketmq')
+      return { ...c, writable: false, protocol: undefined, sasl: undefined }
+    if (c.kind === 'rabbitmq')
+      return {
+        ...c,
+        writable: false,
+        protocol: undefined,
+        sasl: undefined,
+        database: c.database || '/',
+      }
     return c
   })
   const [fields, setFields] = useState(attributes(profile))
@@ -73,14 +86,32 @@ export function Connection({
       next.protocol = undefined
       next.sasl = undefined
     }
+    if (next.kind === 'mongodb' || next.kind === 'rabbitmq' || next.kind === 'rocketmq') {
+      next.writable = false
+      next.protocol = undefined
+      next.sasl = undefined
+    }
     setCfg(next)
     setFeedback({ ok: false, message: '' })
   }
   async function submit(test: boolean) {
     const elasticsearch = cfg.kind === 'elasticsearch'
+    const mongodb = cfg.kind === 'mongodb'
+    const rocketmq = cfg.kind === 'rocketmq'
     const keptPassword = keep && !!profile?.hasPassword
     if (elasticsearch && (cfg.user.trim() !== '') !== (cfg.password !== '' || keptPassword)) {
       setFeedback({ ok: false, message: 'Elasticsearch 请同时填写用户名和密码，或都留空使用无认证接入' })
+      return
+    }
+    if (mongodb && (cfg.user.trim() !== '') !== (cfg.password !== '' || keptPassword)) {
+      setFeedback({ ok: false, message: 'MongoDB 请同时填写用户名和密码，或都留空使用无认证接入' })
+      return
+    }
+    if (rocketmq && (cfg.user.trim() !== '') !== (cfg.password !== '' || keptPassword)) {
+      setFeedback({
+        ok: false,
+        message: 'RocketMQ 请同时填写 AccessKey 和 SecretKey，或都留空使用无认证接入',
+      })
       return
     }
     setBusy(test ? 'test' : 'save')
@@ -117,6 +148,10 @@ export function Connection({
   const kafka = cfg.kind === 'kafka'
   const doris = cfg.kind === 'doris'
   const elasticsearch = cfg.kind === 'elasticsearch'
+  const mongodb = cfg.kind === 'mongodb'
+  const rabbitmq = cfg.kind === 'rabbitmq'
+  const rocketmq = cfg.kind === 'rocketmq'
+  const managed = mongodb || rabbitmq || rocketmq
   const sasl = cfg.sasl ?? 'none'
   const protocol = cfg.protocol ?? 'native'
   return (
@@ -186,6 +221,45 @@ export function Connection({
                         database: '',
                         writable: false,
                         tls: true,
+                        protocol: undefined,
+                        sasl: undefined,
+                      })
+                    } else if (kind === 'mongodb') {
+                      update({
+                        ...initial,
+                        kind,
+                        port: 27017,
+                        user: '',
+                        password: '',
+                        database: '',
+                        writable: false,
+                        tls: true,
+                        protocol: undefined,
+                        sasl: undefined,
+                      })
+                    } else if (kind === 'rabbitmq') {
+                      update({
+                        ...initial,
+                        kind,
+                        port: 15672,
+                        user: 'guest',
+                        password: 'guest',
+                        database: '/',
+                        writable: false,
+                        tls: false,
+                        protocol: undefined,
+                        sasl: undefined,
+                      })
+                    } else if (kind === 'rocketmq') {
+                      update({
+                        ...initial,
+                        kind,
+                        port: 9876,
+                        user: '',
+                        password: '',
+                        database: '',
+                        writable: false,
+                        tls: false,
                         protocol: undefined,
                         sasl: undefined,
                       })
@@ -280,14 +354,24 @@ export function Connection({
             )}
             <div className="form-row">
               <label>
-                {kafka ? 'Kafka/SASL 用户名' : elasticsearch ? '用户名（可选）' : '用户名'}
+                {kafka
+                  ? 'Kafka/SASL 用户名'
+                  : elasticsearch
+                    ? '用户名（可选）'
+                    : mongodb
+                      ? '用户名（可选）'
+                      : rocketmq
+                        ? 'AccessKey（可选）'
+                        : '用户名'}
                 <input
                   required={
                     kafka
                       ? sasl !== 'none'
                       : elasticsearch
                         ? cfg.password !== '' || (keep && !!profile?.hasPassword)
-                        : !redis
+                        : mongodb || rocketmq
+                          ? cfg.password !== '' || (keep && !!profile?.hasPassword)
+                          : !redis
                   }
                   disabled={kafka && sasl === 'none'}
                   placeholder={
@@ -297,16 +381,30 @@ export function Connection({
                         : 'SASL 用户名'
                       : elasticsearch
                         ? 'Basic 认证用户名（可选）'
-                        : redis
-                          ? '可选，默认 default'
-                          : '数据库用户'
+                        : mongodb
+                          ? '用户名（可选）'
+                          : rocketmq
+                            ? 'AccessKey（可选）'
+                            : rabbitmq
+                              ? 'RabbitMQ 用户名'
+                              : redis
+                                ? '可选，默认 default'
+                                : '数据库用户'
                   }
                   value={cfg.user}
                   onChange={(e) => update({ user: e.target.value })}
                 />
               </label>
               <label>
-                {kafka ? 'Kafka/SASL 密码' : elasticsearch ? '密码（可选）' : '密码'}
+                {kafka
+                  ? 'Kafka/SASL 密码'
+                  : elasticsearch
+                    ? '密码（可选）'
+                    : mongodb
+                      ? '密码（可选）'
+                      : rocketmq
+                        ? 'SecretKey（可选）'
+                        : '密码'}
                 <div className="password">
                   <input
                     autoComplete="new-password"
@@ -315,7 +413,7 @@ export function Connection({
                     required={
                       kafka
                         ? sasl !== 'none' && !(profile?.hasPassword && keep)
-                        : elasticsearch
+                        : elasticsearch || mongodb || rocketmq
                           ? cfg.user.trim() !== '' && !(profile?.hasPassword && keep)
                           : false
                     }
@@ -329,7 +427,13 @@ export function Connection({
                             ? 'SASL 密码'
                             : elasticsearch
                               ? 'Basic 认证密码（可选）'
-                              : '数据库密码'
+                              : mongodb
+                                ? 'MongoDB 密码（可选）'
+                                : rocketmq
+                                  ? 'SecretKey（可选）'
+                                  : rabbitmq
+                                    ? 'RabbitMQ 密码'
+                                    : '数据库密码'
                     }
                     onChange={(e) => update({ password: e.target.value })}
                   />
@@ -347,14 +451,44 @@ export function Connection({
             {elasticsearch && (
               <p className="hint">认证可选：用户名与密码同时填写时使用 Basic 认证，两者都留空则无认证。</p>
             )}
+            {mongodb && (
+              <p className="hint">
+                认证可选：用户名与密码同时填写或都留空；数据库留空默认使用 test（authSource=admin）。
+              </p>
+            )}
+            {rocketmq && (
+              <p className="hint">
+                认证可选：AccessKey 与 SecretKey 同时填写或都留空；命名空间留空使用默认命名空间。
+              </p>
+            )}
             {!kafka && (
               <label>
-                {redis ? 'DB 编号' : elasticsearch ? '默认索引或索引模式（可选）' : '数据库名'}
+                {redis
+                  ? 'DB 编号'
+                  : elasticsearch
+                    ? '默认索引或索引模式（可选）'
+                    : mongodb
+                      ? '数据库名（可选）'
+                      : rabbitmq
+                        ? 'Vhost'
+                        : rocketmq
+                          ? '命名空间（可选）'
+                          : '数据库名'}
                 <input
-                  required={!redis && !elasticsearch}
+                  required={!redis && !elasticsearch && !managed}
                   type={redis ? 'number' : 'text'}
                   min={redis ? 0 : undefined}
-                  placeholder={elasticsearch ? '如 logs-*；留空表示全部索引' : '要连接的数据库'}
+                  placeholder={
+                    elasticsearch
+                      ? '如 logs-*；留空表示全部索引'
+                      : mongodb
+                        ? 'test（留空默认 test）'
+                        : rabbitmq
+                          ? '/（默认 vhost）'
+                          : rocketmq
+                            ? '留空使用默认命名空间'
+                            : '要连接的数据库'
+                  }
                   value={cfg.database}
                   onChange={(e) => update({ database: e.target.value })}
                 />
@@ -370,9 +504,9 @@ export function Connection({
                 <ShieldCheck size={16} />
                 只读模式
                 <Toggle
-                  disabled={clickhouse || doris || elasticsearch || (persist && production)}
+                  disabled={clickhouse || doris || elasticsearch || managed || (persist && production)}
                   label="只读模式"
-                  on={clickhouse || doris || elasticsearch || !cfg.writable}
+                  on={clickhouse || doris || elasticsearch || managed || !cfg.writable}
                   set={(on) => update({ writable: !on })}
                 />
               </div>
@@ -401,6 +535,33 @@ export function Connection({
                 <p className="hint">
                   支持 HELP、CLUSTER、NODES、CAT INDICES、MAPPING、COUNT、SEARCH 等只读命令；不支持 SQL
                   查询、数据同步、数据比对、备份恢复、变更工单与 SQL 自动化检查。
+                </p>
+              </>
+            )}
+            {mongodb && (
+              <>
+                <div className="warning">MongoDB 当前仅支持只读接入，不支持写入与变更工单</div>
+                <p className="hint">
+                  支持 show dbs、show collections、db.stats()、db.getCollection("name").find(...).limit(...)
+                  等 mongosh 风格只读命令；不支持 SQL 查询、数据同步、数据比对、备份恢复与自动化检查。
+                </p>
+              </>
+            )}
+            {rabbitmq && (
+              <>
+                <div className="warning">RabbitMQ 当前仅支持只读接入，不支持写入与变更工单</div>
+                <p className="hint">
+                  通过 Management HTTP API（默认端口 15672）只读访问；支持 LIST QUEUES、LIST CONNECTIONS、LIST
+                  CHANNELS、OVERVIEW、HELP 等管理命令。
+                </p>
+              </>
+            )}
+            {rocketmq && (
+              <>
+                <div className="warning">RocketMQ 当前仅支持只读接入，不支持写入与变更工单</div>
+                <p className="hint">
+                  支持 TOPICS、TOPIC、GROUPS、GROUP、BROKERS、LAG、HELP 等只读管理命令；不支持 SQL
+                  查询、数据同步、数据比对、备份恢复与自动化检查。
                 </p>
               </>
             )}

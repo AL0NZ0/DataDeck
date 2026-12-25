@@ -21,6 +21,9 @@ var readOnlyChange = errors.New("生产资产和只读连接禁止变更，请�
 var errClickHouseChange = errors.New("ClickHouse 不支持变更工单：无传统事务与同步更新语义")
 var errDorisChange = errors.New("SelectDB / Doris 不支持变更工单：当前仅支持只读查询")
 var errElasticsearchChange = errors.New("Elasticsearch 不支持变更工单：当前仅支持只读查询与命令控制台")
+var errMongoChange = errors.New("MongoDB 不支持变更工单：当前仅支持只读查询与命令控制台")
+var errRabbitChange = errors.New("RabbitMQ 不支持变更工单：当前仅支持只读查询与命令控制台")
+var errRocketChange = errors.New("RocketMQ 不支持变更工单：当前仅支持只读查询与命令控制台")
 
 const changeLimit = 1000
 
@@ -85,6 +88,15 @@ func parseChange(kind, text string) (changePlan, error) {
 	}
 	if kind == "elasticsearch" {
 		return c, errElasticsearchChange
+	}
+	if kind == "mongodb" {
+		return c, errMongoChange
+	}
+	if kind == "rabbitmq" {
+		return c, errRabbitChange
+	}
+	if kind == "rocketmq" {
+		return c, errRocketChange
 	}
 	if len(text) > 32768 || strings.ContainsRune(text, 0) || forbiddenSQL.MatchString(text) {
 		return c, invalidChange
@@ -310,6 +322,15 @@ func assessChange(ctx context.Context, src *source, text string) (changeAssessme
 	}
 	if elasticsearchKind(src) {
 		return a, errElasticsearchChange
+	}
+	if mongodbKind(src) {
+		return a, errMongoChange
+	}
+	if rabbitKind(src) {
+		return a, errRabbitChange
+	}
+	if rocketKind(src) {
+		return a, errRocketChange
 	}
 	if !eligibleChange(src) {
 		return a, readOnlyChange

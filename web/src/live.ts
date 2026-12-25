@@ -72,6 +72,16 @@ export const metricNames: Record<string, string> = {
   storeBytes: '集群存储占用',
   jvmHeapUsedPercent: 'JVM 堆占用',
   diskUsedPercent: '磁盘占用',
+  channels: '通道数',
+  queues: '队列数量',
+  consumers: '消费者数',
+  messagesReady: '就绪消息',
+  messagesUnacknowledged: '未确认消息',
+  alarms: '资源告警',
+  replicationLag: '复制延迟',
+  consumerGroups: '消费组数量',
+  backlog: '消息积压',
+  dataBytes: '数据占用（dbStats）',
 }
 export const metrics: Record<Kind, string[]> = {
   mysql: ['latency', 'connections', 'active', 'waiting', 'qps', 'tps', 'slowTotal', 'cacheHit'],
@@ -98,6 +108,19 @@ export const metrics: Record<Kind, string[]> = {
     'storeBytes',
     'dataNodes',
   ],
+  mongodb: ['latency', 'connections', 'active', 'slowActive', 'qps', 'replicationLag'],
+  rabbitmq: [
+    'latency',
+    'connections',
+    'channels',
+    'queues',
+    'consumers',
+    'messagesReady',
+    'messagesUnacknowledged',
+    'messages',
+    'alarms',
+  ],
+  rocketmq: ['latency', 'brokers', 'topics', 'consumerGroups', 'backlog', 'tps'],
 }
 export function nameFor(key: string, kind: Kind) {
   if (kind === 'redis' && key === 'slowTotal') return '慢日志条数'
@@ -118,12 +141,22 @@ export function nameFor(key: string, kind: Kind) {
   if (kind === 'doris' && key === 'active') return '运行中查询'
   if (kind === 'doris' && key === 'slowActive') return '慢查询 ≥5s'
   if (kind === 'elasticsearch' && key === 'latency') return '集群探测延迟'
+  if (kind === 'mongodb' && key === 'active') return '运行中操作'
+  if (kind === 'mongodb' && key === 'slowActive') return '慢操作 ≥5s'
+  if (kind === 'mongodb' && key === 'qps') return '操作速率'
+  if ((kind === 'mongodb' || kind === 'rabbitmq') && key === 'connections') return '当前连接'
+  if (kind === 'rabbitmq' && key === 'messages') return '消息总数'
+  if (kind === 'rocketmq' && key === 'topics') return 'Topic 数量'
+  if (kind === 'rocketmq' && key === 'tps') return '写入 TPS'
   return metricNames[key]
 }
-export function metricUnit(key: string) {
+export function metricUnit(key: string, kind?: Kind) {
   if (key === 'latency' || key === 'avgMs') return 'ms'
-  if (key === 'qps' || key === 'tps' || key === 'messages') return '/s'
+  if (key === 'qps' || key === 'tps' || (key === 'messages' && kind !== 'rabbitmq')) return '/s'
   if (key === 'oldestTx') return 's'
+  if (key === 'replicationLag') return '秒'
+  if (key === 'backlog' || key === 'messagesReady' || key === 'messagesUnacknowledged') return '条'
+  if (key === 'messages' && kind === 'rabbitmq') return '条'
   if (key === 'memory' || key === 'capacity') return 'MiB'
   if (
     key === 'cacheHit' ||
@@ -140,7 +173,7 @@ export function number(n?: number) {
   return n.toLocaleString('zh-CN', { maximumFractionDigits: n < 1 ? 3 : 2 })
 }
 export function valueFor(key: string, n?: number) {
-  if (key === 'storeBytes') return bytes(n)
+  if (key === 'storeBytes' || key === 'dataBytes') return bytes(n)
   return number((key === 'memory' || key === 'capacity') && n !== undefined ? n / 1048576 : n)
 }
 export function bytes(n?: number) {

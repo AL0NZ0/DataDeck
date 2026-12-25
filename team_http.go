@@ -182,6 +182,18 @@ func (u teamUser) canQuery(src *source, q query) bool {
 		_, err := parseElasticsearch(q.Text)
 		return err == nil
 	}
+	if src.Info.Kind == "mongodb" {
+		_, err := parseMongo(q.Text)
+		return err == nil
+	}
+	if src.Info.Kind == "rabbitmq" {
+		_, err := parseRabbit(q.Text)
+		return err == nil
+	}
+	if src.Info.Kind == "rocketmq" {
+		_, err := parseRocket(q.Text)
+		return err == nil
+	}
 	return validateCheckSQL(q.Text) == nil
 }
 func (u teamUser) scoped() bool { return u.Name != "" && u.Role != "admin" }

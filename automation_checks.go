@@ -81,11 +81,20 @@ func (v automationSpec) validate(a, b *source) error {
 	if a != nil && a.Info.Kind == "elasticsearch" {
 		return errors.New("Elasticsearch 暂不支持自动化检查")
 	}
+	if a != nil && (a.Info.Kind == "mongodb" || a.Info.Kind == "rabbitmq" || a.Info.Kind == "rocketmq") {
+		return errors.New("MongoDB / RabbitMQ / RocketMQ 暂不支持自动化检查")
+	}
 	if b != nil && b.Info.Kind == "elasticsearch" {
 		if v.Kind == "compare" {
 			return errors.New("Elasticsearch 暂不支持数据比对")
 		}
 		return errors.New("Elasticsearch 暂不支持复制监控")
+	}
+	if b != nil && (b.Info.Kind == "mongodb" || b.Info.Kind == "rabbitmq" || b.Info.Kind == "rocketmq") {
+		if v.Kind == "compare" {
+			return errors.New("MongoDB / RabbitMQ / RocketMQ 暂不支持数据比对")
+		}
+		return errors.New("MongoDB / RabbitMQ / RocketMQ 暂不支持复制监控")
 	}
 	if a == nil || !isSQL(a) && a.Info.Kind != "clickhouse" && a.Info.Kind != "doris" {
 		if a != nil && a.Info.Kind == "kafka" {

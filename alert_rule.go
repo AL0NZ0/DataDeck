@@ -70,6 +70,34 @@ func alertMetrics(kind string) []alertMetric {
 			{"offlinePartitions", "离线分区", "", ">=", 1},
 			{"messages", "消息写入速率", "/s", ">=", 1000},
 		}
+	case "mongodb":
+		return []alertMetric{
+			{"unavailable", "连接探测失败", "", ">=", 1},
+			{"latency", "探测延迟", "ms", ">=", 200},
+			{"connections", "当前连接", "", ">=", 500},
+			{"active", "运行中操作", "", ">=", 100},
+			{"slowActive", "当前慢操作（≥5秒）", "", ">=", 1},
+			{"replicationLag", "复制延迟", "秒", ">=", 10},
+		}
+	case "rabbitmq":
+		return []alertMetric{
+			{"unavailable", "连接探测失败", "", ">=", 1},
+			{"latency", "探测延迟", "ms", ">=", 200},
+			{"connections", "当前连接", "", ">=", 1000},
+			{"queues", "队列数量", "", ">=", 1000},
+			{"messagesReady", "就绪消息", "", ">=", 10000},
+			{"messagesUnacknowledged", "未确认消息", "", ">=", 10000},
+			{"alarms", "资源告警数量", "", ">=", 1},
+		}
+	case "rocketmq":
+		return []alertMetric{
+			{"unavailable", "连接探测失败", "", ">=", 1},
+			{"latency", "探测延迟", "ms", ">=", 200},
+			{"brokers", "Broker 数量", "", "<", 1},
+			{"topics", "Topic 数量", "", ">=", 1000},
+			{"consumerGroups", "消费组数量", "", ">=", 1000},
+			{"backlog", "消息积压", "", ">=", 10000},
+		}
 	}
 	return nil
 }

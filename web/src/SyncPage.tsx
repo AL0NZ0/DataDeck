@@ -420,6 +420,13 @@ export function SyncPage({
                 Elasticsearch 仅支持只读查询，不支持数据同步，不会出现在同步任务的源库或目标库选择中。
               </div>
             )}
+            {sources.some((s) => s.kind === 'mongodb' || s.kind === 'rabbitmq' || s.kind === 'rocketmq') && (
+              <div className="db-note">
+                <Info size={15} />
+                MongoDB / RabbitMQ / RocketMQ
+                仅支持只读查询与命令控制台，暂不支持数据同步，不会出现在同步任务的源库或目标库选择中。
+              </div>
+            )}
             <div className="job-list">
               {!visible.length && (
                 <div className="sync-card nothing">
@@ -551,9 +558,15 @@ export function SyncPage({
                         inspect={(t) => inspect(j, t)}
                         compare={compare}
                         comparable={
-                          !['clickhouse', 'kafka', 'doris', 'elasticsearch'].includes(
-                            sources.find((s) => s.id === j.source)?.kind ?? '',
-                          )
+                          ![
+                            'clickhouse',
+                            'kafka',
+                            'doris',
+                            'elasticsearch',
+                            'mongodb',
+                            'rabbitmq',
+                            'rocketmq',
+                          ].includes(sources.find((s) => s.id === j.source)?.kind ?? '')
                         }
                       />
                     )}

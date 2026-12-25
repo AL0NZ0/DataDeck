@@ -49,6 +49,8 @@ func readShape(ctx context.Context, s *source, t table) (ddlShape, error) {
 		return shape, errors.New("SelectDB / Doris 暂不支持自动建表与结构迁移")
 	case "elasticsearch":
 		return shape, errors.New("Elasticsearch 暂不支持自动建表与结构迁移")
+	case "mongodb", "rabbitmq", "rocketmq":
+		return shape, errors.New("该引擎暂不支持自动建表与结构迁移")
 	}
 	if err != nil {
 		return shape, err

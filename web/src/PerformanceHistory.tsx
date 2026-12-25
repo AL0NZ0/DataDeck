@@ -42,6 +42,9 @@ const units: Record<Kind, string> = {
   kafka: 'Kafka 不统计容量与空间增长',
   doris: '库表占用（information_schema）',
   elasticsearch: '集群存储占用（indices.store）',
+  mongodb: '数据占用（dbStats）',
+  rabbitmq: 'RabbitMQ 不统计容量与空间增长',
+  rocketmq: 'RocketMQ 不统计容量与空间增长',
 }
 const formatTime = (value: string) => new Date(value).toLocaleString('zh-CN', { hour12: false })
 function space(bytes?: number) {
@@ -141,7 +144,9 @@ function Workload({ kind, items }: { kind: Kind; items: Cost[] }) {
               ? '工作台请求耗时'
               : kind === 'clickhouse' || kind === 'doris'
                 ? '查询耗时聚合'
-                : '慢 SQL 聚合'}
+                : kind === 'mongodb'
+                  ? '操作耗时聚合'
+                  : '慢 SQL 聚合'}
         </h2>
         <span className="grow" />
         <SearchBox label="筛选摘要" value={query} change={search} />
@@ -161,9 +166,11 @@ function Workload({ kind, items }: { kind: Kind; items: Cost[] }) {
         </select>
       </div>
       <p>
-        仅统计相邻两次均在采样榜单内且计数连续的增量。按
-        {kind === 'redis' ? '命令名' : kind === 'sqlite' ? '请求类型' : '脱敏摘要'}合并，展示区间总耗时前 100
-        项。占比以这批记录为基数。
+        {kind === 'mongodb'
+          ? '基于实时监控的慢操作（≥5s）采样聚合，按操作摘要汇总耗时，展示前 100 项。占比以这批记录为基数。'
+          : '仅统计相邻两次均在采样榜单内且计数连续的增量。按' +
+            (kind === 'redis' ? '命令名' : kind === 'sqlite' ? '请求类型' : '脱敏摘要') +
+            '合并，展示区间总耗时前 100 项。占比以这批记录为基数。'}
       </p>
       {shown.length ? (
         <div className="perf-scroll">
@@ -200,7 +207,13 @@ function Workload({ kind, items }: { kind: Kind; items: Cost[] }) {
             ? '没有匹配的摘要'
             : kind === 'clickhouse' || kind === 'doris'
               ? '暂无查询耗时聚合数据。'
-              : '暂无区间增量，需连续两次采样且期间有相同摘要的新增请求。'}
+              : kind === 'mongodb'
+                ? '暂无操作耗时聚合数据。'
+                : kind === 'rabbitmq'
+                  ? 'RabbitMQ 管理接口不提供语句级慢查询与耗时聚合数据。'
+                  : kind === 'rocketmq'
+                    ? 'RocketMQ 不提供耗时聚合数据。'
+                    : '暂无区间增量，需连续两次采样且期间有相同摘要的新增请求。'}
         </div>
       )}
     </section>
@@ -223,7 +236,13 @@ export function PerformanceHistory({ src }: { src: Source }) {
         ? 'messages'
         : src.kind === 'doris'
           ? 'connections'
-          : 'capacity',
+          : src.kind === 'rabbitmq'
+            ? 'messages'
+            : src.kind === 'rocketmq'
+              ? 'brokers'
+              : src.kind === 'mongodb'
+                ? 'qps'
+                : 'capacity',
   )
   const read = useRef<AbortController>()
   const path = 'performance/' + src.id
@@ -305,7 +324,13 @@ export function PerformanceHistory({ src }: { src: Source }) {
             ? '保留最近 30 天的 Kafka 指标汇总。开启后关闭页面仍会采样，断开期间不补采。手动采样也会写入历史。'
             : src.kind === 'elasticsearch'
               ? '保留最近 30 天的 Elasticsearch 集群指标与存储容量汇总，不读取文档内容。开启后关闭页面仍会采样，断开期间不补采。手动采样也会写入历史。'
-              : '保留最近 30 天的汇总指标和脱敏摘要。开启后关闭页面仍会采样，断开期间不补采。手动采样也会写入历史。'}
+              : src.kind === 'mongodb'
+                ? '保留最近 30 天的 MongoDB 指标与数据占用（dbStats）汇总，不读取文档内容。开启后关闭页面仍会采样，断开期间不补采。手动采样也会写入历史。'
+                : src.kind === 'rabbitmq'
+                  ? '保留最近 30 天的 RabbitMQ 集群指标汇总，不提供容量数据。开启后关闭页面仍会采样，断开期间不补采。手动采样也会写入历史。'
+                  : src.kind === 'rocketmq'
+                    ? '保留最近 30 天的 RocketMQ 集群指标汇总，不提供容量数据。开启后关闭页面仍会采样，断开期间不补采。手动采样也会写入历史。'
+                    : '保留最近 30 天的汇总指标和脱敏摘要。开启后关闭页面仍会采样，断开期间不补采。手动采样也会写入历史。'}
         </p>
         {[error, actionError, data?.warning, ...new Set(Object.values(data?.last?.issues ?? {}))].map(
           (v, i) =>
@@ -379,7 +404,7 @@ export function PerformanceHistory({ src }: { src: Source }) {
           </p>
         )}
       </section>
-      {src.kind !== 'kafka' && (
+      {src.kind !== 'kafka' && src.kind !== 'rabbitmq' && src.kind !== 'rocketmq' && (
         <>
           {(src.kind !== 'doris' || data?.capacity) && <Capacity kind={src.kind} item={data?.capacity} />}
           {src.kind === 'elasticsearch' ? (
@@ -397,6 +422,28 @@ export function PerformanceHistory({ src }: { src: Source }) {
           )}
         </>
       )}
+      {src.kind === 'rabbitmq' && (
+        <section className="sync-card perf-block">
+          <div className="perf-line">
+            <h2>
+              <ChartNoAxesColumn size={17} />
+              工作负载聚合
+            </h2>
+          </div>
+          <div className="perf-empty">RabbitMQ 管理接口不提供语句级慢查询，无工作负载耗时聚合数据。</div>
+        </section>
+      )}
+      {src.kind === 'rocketmq' && (
+        <section className="sync-card perf-block">
+          <div className="perf-line">
+            <h2>
+              <ChartNoAxesColumn size={17} />
+              工作负载聚合
+            </h2>
+          </div>
+          <div className="perf-empty">RocketMQ 不统计消息处理耗时，无工作负载耗时聚合数据。</div>
+        </section>
+      )}
       {confirm && (
         <Modal title="开启历史采样" close={() => ask(false)}>
           <div className="modal-body">
@@ -405,7 +452,11 @@ export function PerformanceHistory({ src }: { src: Source }) {
               ? ' 的集群性能指标。匹配的连接重建后继续采集，随时可停止。'
               : src.kind === 'elasticsearch'
                 ? ' 的集群指标与存储容量，不读取文档内容。匹配的连接重建后继续采集，随时可停止。'
-                : ' 的性能、空间和语句统计。脱敏摘要仍可能包含表名、列名。匹配的连接重建后继续采集，随时可停止。'}
+                : src.kind === 'mongodb'
+                  ? ' 的指标与数据占用（dbStats），不读取文档内容。匹配的连接重建后继续采集，随时可停止。'
+                  : src.kind === 'rabbitmq' || src.kind === 'rocketmq'
+                    ? ' 的集群指标（不采集容量）。匹配的连接重建后继续采集，随时可停止。'
+                    : ' 的性能、空间和语句统计。脱敏摘要仍可能包含表名、列名。匹配的连接重建后继续采集，随时可停止。'}
           </div>
           <div className="modal-footer">
             <button className="outline" onClick={() => ask(false)}>

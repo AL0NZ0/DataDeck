@@ -112,6 +112,9 @@ function Editor({
       : s.kind !== 'redis' &&
         s.kind !== 'kafka' &&
         s.kind !== 'elasticsearch' &&
+        s.kind !== 'mongodb' &&
+        s.kind !== 'rabbitmq' &&
+        s.kind !== 'rocketmq' &&
         !(kind === 'compare' && (s.kind === 'clickhouse' || s.kind === 'doris')) &&
         (kind !== 'compare' || !s.syncOnly),
   )
@@ -123,6 +126,9 @@ function Editor({
       s.kind !== 'redis' &&
       s.kind !== 'kafka' &&
       s.kind !== 'elasticsearch' &&
+      s.kind !== 'mongodb' &&
+      s.kind !== 'rabbitmq' &&
+      s.kind !== 'rocketmq' &&
       s.id !== source &&
       s.demo === src?.demo &&
       (!s.demo || s.syncOnly) &&
@@ -275,6 +281,14 @@ function Editor({
                 : 'Elasticsearch 连接不支持一致性校验，不会出现在源库或目标库选择中。'}
             </div>
           )}
+          {kind !== 'replication' &&
+            sources.some((s) => s.kind === 'mongodb' || s.kind === 'rabbitmq' || s.kind === 'rocketmq') && (
+              <div className="hint">
+                {kind === 'sql'
+                  ? 'MongoDB / RabbitMQ / RocketMQ 连接仅支持只读查询与命令控制台，不支持定时 SQL，不会出现在任务连接选择中。'
+                  : 'MongoDB / RabbitMQ / RocketMQ 连接仅支持只读查询与命令控制台，不支持一致性校验，不会出现在源库或目标库选择中。'}
+              </div>
+            )}
           {kind === 'sql' && (
             <>
               <label>
@@ -742,6 +756,12 @@ export function AutomationPage({ sources, navigate }: Props) {
         {sources.some((s) => s.kind === 'elasticsearch') && (
           <div className="db-note">
             Elasticsearch 连接不支持定时 SQL、一致性校验与复制监控，可使用巡检与告警监控集群状态。
+          </div>
+        )}
+        {sources.some((s) => s.kind === 'mongodb' || s.kind === 'rabbitmq' || s.kind === 'rocketmq') && (
+          <div className="db-note">
+            MongoDB / RabbitMQ / RocketMQ 连接仅支持只读查询与命令控制台，不支持定时
+            SQL、一致性校验与复制监控，可使用巡检与告警监控集群状态。
           </div>
         )}
         <div className="db-note">

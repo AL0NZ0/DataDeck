@@ -109,7 +109,8 @@ export function Sources({ sources, connect, connected, remove, open, go, toast }
     }
   }
   function attempt(p: Profile, op: Trial['op']) {
-    if (p.hasPassword || (p.kind === 'elasticsearch' && !p.user)) void run({ op, p })
+    if (p.hasPassword || (['elasticsearch', 'mongodb', 'rocketmq'].includes(p.kind) && !p.user))
+      void run({ op, p })
     else ask({ op, p })
   }
   async function checkAll() {
@@ -148,7 +149,10 @@ export function Sources({ sources, connect, connected, remove, open, go, toast }
         s.kind !== 'clickhouse' &&
         s.kind !== 'kafka' &&
         s.kind !== 'doris' &&
-        s.kind !== 'elasticsearch' && <button onClick={() => go('backup', s.id)}>备份</button>}
+        s.kind !== 'elasticsearch' &&
+        s.kind !== 'mongodb' &&
+        s.kind !== 'rabbitmq' &&
+        s.kind !== 'rocketmq' && <button onClick={() => go('backup', s.id)}>备份</button>}
       <button onClick={() => go('inspection', s.id)}>巡检</button>
       {!s.demo && (
         <button onClick={() => leave(s)}>
@@ -324,7 +328,15 @@ export function Sources({ sources, connect, connected, remove, open, go, toast }
                           ? ' · SASL ' + (p.sasl ?? 'none')
                           : p.kind === 'elasticsearch'
                             ? ' / ' + (p.database || '全部索引')
-                            : ' / ' + p.database}
+                            : p.kind === 'mongodb'
+                              ? ' / ' + (p.database || 'test')
+                              : p.kind === 'rabbitmq'
+                                ? ' vhost ' + (p.database || '/')
+                                : p.kind === 'rocketmq'
+                                  ? p.database
+                                    ? ' / 命名空间 ' + p.database
+                                    : ''
+                                  : ' / ' + p.database}
                       </b>
                     </div>
                     <div>
@@ -399,7 +411,13 @@ export function Sources({ sources, connect, connected, remove, open, go, toast }
                         ? 'SASL ' + (s.sasl ?? 'none')
                         : s.kind === 'elasticsearch'
                           ? s.database || '全部索引'
-                          : s.database}{' '}
+                          : s.kind === 'mongodb'
+                            ? s.database || 'test'
+                            : s.kind === 'rabbitmq'
+                              ? 'vhost ' + (s.database || '/')
+                              : s.kind === 'rocketmq'
+                                ? s.database || '默认命名空间'
+                                : s.database}{' '}
                     · {s.writable ? '可写' : '只读'}
                   </small>
                 </div>

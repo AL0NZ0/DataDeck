@@ -102,12 +102,18 @@ export function SyncForm({
   const kafka = sources.some((s) => s.kind === 'kafka')
   const doris = sources.some((s) => s.kind === 'doris')
   const elasticsearch = sources.some((s) => s.kind === 'elasticsearch')
+  const commandOnly = sources.some(
+    (s) => s.kind === 'mongodb' || s.kind === 'rabbitmq' || s.kind === 'rocketmq',
+  )
   const origins = sources.filter(
     (s) =>
       s.kind !== 'redis' &&
       s.kind !== 'kafka' &&
       s.kind !== 'doris' &&
       s.kind !== 'elasticsearch' &&
+      s.kind !== 'mongodb' &&
+      s.kind !== 'rabbitmq' &&
+      s.kind !== 'rocketmq' &&
       !s.syncOnly,
   )
   const [origin, setOrigin] = useState(
@@ -123,6 +129,9 @@ export function SyncForm({
       s.kind !== 'clickhouse' &&
       s.kind !== 'doris' &&
       s.kind !== 'elasticsearch' &&
+      s.kind !== 'mongodb' &&
+      s.kind !== 'rabbitmq' &&
+      s.kind !== 'rocketmq' &&
       (src?.demo ? s.syncOnly : !s.demo && s.writable),
   )
   const [target, setTarget] = useState(initial?.target || '')
@@ -273,6 +282,13 @@ export function SyncForm({
         <div className="db-note">
           <Info size={15} />
           Elasticsearch 仅支持只读查询，不支持数据同步，不会出现在源库或目标库选择中。
+        </div>
+      )}
+      {commandOnly && (
+        <div className="db-note">
+          <Info size={15} />
+          MongoDB / RabbitMQ / RocketMQ
+          仅支持只读查询与命令控制台，暂不支持数据同步，不会出现在源库或目标库选择中。
         </div>
       )}
       <div className="sync-columns">

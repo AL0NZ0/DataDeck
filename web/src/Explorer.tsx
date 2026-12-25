@@ -18,7 +18,10 @@ import {
   Kind,
   quickElasticsearch,
   quickKafka,
+  quickMongodb,
+  quickRabbitmq,
   quickRedis,
+  quickRocketmq,
   Schema,
   Source,
   Tab,
@@ -94,7 +97,13 @@ export function Explorer({
           ? quickKafka.filter((c) => all || matches(c))
           : s.kind === 'elasticsearch'
             ? quickElasticsearch.filter((c) => all || matches(c))
-            : []
+            : s.kind === 'mongodb'
+              ? quickMongodb.filter((c) => all || matches(c))
+              : s.kind === 'rabbitmq'
+                ? quickRabbitmq.filter((c) => all || matches(c))
+                : s.kind === 'rocketmq'
+                  ? quickRocketmq.filter((c) => all || matches(c))
+                  : []
     if (term && !all && !tables.length && !commands.length) return null
     const expanded = !!term || open[s.id]
     return (
@@ -214,6 +223,140 @@ export function Explorer({
                             </button>
                           ))}
                       </div>
+                    )
+                  })
+                )}
+              </>
+            ) : s.kind === 'mongodb' ? (
+              <>
+                {commands.map((cmd) => (
+                  <button className="tree-row command" key={'cmd:' + cmd} onClick={() => onRedis(s, cmd)}>
+                    <Terminal size={15} />
+                    {cmd}
+                  </button>
+                ))}
+                {state?.error ? (
+                  <div className="schema-state error">{state.error}</div>
+                ) : state?.loading || !state?.tables ? (
+                  <div className="schema-state">正在读取集合…</div>
+                ) : !tables.length ? (
+                  term && !all ? null : (
+                    <div className="schema-state">未找到集合</div>
+                  )
+                ) : (
+                  tables.map((t) => {
+                    const name = t.name,
+                      full = s.id + ':collection:' + name,
+                      selected = tab.source === s.id && tab.table === name
+                    const fields = open[full] || (!!term && !all && !matches(name))
+                    return (
+                      <div className="table-wrap" key={full}>
+                        <div className={'tree-row table-row' + (selected ? ' selected' : '')}>
+                          <button
+                            className="reveal"
+                            title={(fields ? '收起' : '展开') + name + ' 字段'}
+                            aria-expanded={!!fields}
+                            onClick={() => toggle(full)}
+                          >
+                            <Arrow active={fields} />
+                          </button>
+                          <button
+                            className="table-name"
+                            title={'预览 ' + name + ' 前 100 条文档'}
+                            onClick={() => onPreview(s, t)}
+                          >
+                            <Table2 size={16} />
+                            <span className="ellipsis">{name}</span>
+                          </button>
+                        </div>
+                        {fields &&
+                          t.fields.map((f) => (
+                            <button
+                              className="tree-row field"
+                              key={f.name}
+                              title={'插入字段名 ' + f.name}
+                              onClick={() => onInsert(f.name, s.kind)}
+                            >
+                              <Columns3 size={13} />
+                              <span className="ellipsis">{f.name}</span>
+                              <small className="ellipsis">{f.type}</small>
+                            </button>
+                          ))}
+                      </div>
+                    )
+                  })
+                )}
+              </>
+            ) : s.kind === 'rabbitmq' ? (
+              <>
+                {commands.map((cmd) => (
+                  <button className="tree-row command" key={'cmd:' + cmd} onClick={() => onRedis(s, cmd)}>
+                    <Terminal size={15} />
+                    {cmd}
+                  </button>
+                ))}
+                {state?.error ? (
+                  <div className="schema-state error">{state.error}</div>
+                ) : state?.loading || !state?.tables ? (
+                  <div className="schema-state">正在读取队列…</div>
+                ) : !tables.length ? (
+                  term && !all ? null : (
+                    <div className="schema-state">未找到队列</div>
+                  )
+                ) : (
+                  tables.map((t) => {
+                    const name = t.name,
+                      vhost = t.namespace || '/'
+                    // 后端约定 `QUEUE /orders` 表示 vhost=/、队列 orders；显式 vhost 形如 prod/orders。
+                    const command = 'QUEUE ' + (vhost === '/' ? '/' : vhost + '/') + name
+                    return (
+                      <button
+                        className={
+                          'tree-row command' + (tab.source === s.id && tab.table === name ? ' selected' : '')
+                        }
+                        key={s.id + ':queue:' + vhost + '/' + name}
+                        title={'查看队列 ' + vhost + '/' + name}
+                        onClick={() => onRedis(s, command)}
+                      >
+                        <Terminal size={15} />
+                        <span className="ellipsis">{name}</span>
+                        {vhost !== '/' && <small className="ellipsis">{vhost}</small>}
+                      </button>
+                    )
+                  })
+                )}
+              </>
+            ) : s.kind === 'rocketmq' ? (
+              <>
+                {commands.map((cmd) => (
+                  <button className="tree-row command" key={'cmd:' + cmd} onClick={() => onRedis(s, cmd)}>
+                    <Terminal size={15} />
+                    {cmd}
+                  </button>
+                ))}
+                {state?.error ? (
+                  <div className="schema-state error">{state.error}</div>
+                ) : state?.loading || !state?.tables ? (
+                  <div className="schema-state">正在读取主题…</div>
+                ) : !tables.length ? (
+                  term && !all ? null : (
+                    <div className="schema-state">未找到主题</div>
+                  )
+                ) : (
+                  tables.map((t) => {
+                    const name = t.name
+                    return (
+                      <button
+                        className={
+                          'tree-row command' + (tab.source === s.id && tab.table === name ? ' selected' : '')
+                        }
+                        key={'topic:' + name}
+                        title={'查看 Topic ' + name}
+                        onClick={() => onRedis(s, 'TOPIC ' + name)}
+                      >
+                        <Terminal size={15} />
+                        <span className="ellipsis">{name}</span>
+                      </button>
                     )
                   })
                 )}

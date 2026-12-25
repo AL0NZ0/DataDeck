@@ -545,6 +545,13 @@ export function BackupPage({
                 Elasticsearch 连接不支持逻辑备份与恢复，不会出现在备份源选择中。
               </div>
             )}
+            {sources.some((s) => s.kind === 'mongodb' || s.kind === 'rabbitmq' || s.kind === 'rocketmq') && (
+              <div className="db-note">
+                <Info size={15} />
+                MongoDB / RabbitMQ / RocketMQ
+                仅支持只读查询与命令控制台，暂不支持逻辑备份与恢复，不会出现在备份源选择中。
+              </div>
+            )}
             <BackupForm
               initialSource={initialSource}
               sources={sources.filter(
@@ -553,7 +560,10 @@ export function BackupPage({
                   s.kind !== 'clickhouse' &&
                   s.kind !== 'kafka' &&
                   s.kind !== 'doris' &&
-                  s.kind !== 'elasticsearch',
+                  s.kind !== 'elasticsearch' &&
+                  s.kind !== 'mongodb' &&
+                  s.kind !== 'rabbitmq' &&
+                  s.kind !== 'rocketmq',
               )}
               state={state}
               busy={busy}

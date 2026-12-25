@@ -143,6 +143,27 @@ func (s *source) run(ctx context.Context, q query) (result, error) {
 		}
 		return s.esExec(ctx, cmd)
 	}
+	if s.Info.Kind == "mongodb" {
+		cmd, err := parseMongo(q.Text)
+		if err != nil {
+			return out, err
+		}
+		return s.mongoExec(ctx, cmd, q.Limit)
+	}
+	if s.Info.Kind == "rabbitmq" {
+		cmd, err := parseRabbit(q.Text)
+		if err != nil {
+			return out, err
+		}
+		return s.rabbitExec(ctx, cmd, q.Limit)
+	}
+	if s.Info.Kind == "rocketmq" {
+		cmd, err := parseRocket(q.Text)
+		if err != nil {
+			return out, err
+		}
+		return s.rocketExec(ctx, cmd, q.Limit)
+	}
 	var write bool
 	var args []any
 	var err error

@@ -386,14 +386,23 @@ function InspectConnection({
                         ? '检查连接、Broker、主题、分区、副本状态与消息写入速率。'
                         : src.kind === 'elasticsearch'
                           ? '检查集群健康、节点、分片、JVM 堆与磁盘占用；不读取文档内容。'
-                          : '检查连接、锁等待、长事务、慢 SQL、大表、索引和复制状态。'}
+                          : src.kind === 'mongodb'
+                            ? '检查连接、副本集与节点状态、慢操作（≥5s）、连接使用率与数据占用；不读取文档内容。'
+                            : src.kind === 'rabbitmq'
+                              ? '检查节点健康、资源告警、队列积压、连接与通道使用情况；不读取消息内容。'
+                              : src.kind === 'rocketmq'
+                                ? '检查 Broker、Topic、消费组、消息积压与写入速率；不读取消息内容。'
+                                : '检查连接、锁等待、长事务、慢 SQL、大表、索引和复制状态。'}
             </p>
           </div>
         )}
       </section>
       <p className="sync-footnote">
         每个连接保留最近 30 个巡检日期，每天分别保存最新一份手动报告和定时报告。
-        {src.kind === 'elasticsearch'
+        {src.kind === 'elasticsearch' ||
+        src.kind === 'mongodb' ||
+        src.kind === 'rabbitmq' ||
+        src.kind === 'rocketmq'
           ? '报告仅包含集群级指标，不读取文档内容。'
           : '报告可能包含表名，导出后请妥善保存。'}
       </p>

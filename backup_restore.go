@@ -54,6 +54,9 @@ func validRestore(e backupEntry, dst *source) error {
 	if e.Kind == "elasticsearch" || elasticsearchKind(dst) {
 		return errElasticsearchBackup
 	}
+	if e.Kind == "mongodb" || e.Kind == "rabbitmq" || e.Kind == "rocketmq" || mongodbKind(dst) || rabbitKind(dst) || rocketKind(dst) {
+		return errors.New("MongoDB / RabbitMQ / RocketMQ 暂不支持备份归档与恢复：当前仅支持只读查询与命令控制台")
+	}
 	if !isSQL(dst) || e.Kind != dst.Info.Kind || e.Demo != dst.Info.Demo {
 		return errors.New("请连接与备份相同引擎的目标库，演示库与外部库相互隔离")
 	}

@@ -32,6 +32,9 @@ export function BackupRestore({
       s.kind !== 'kafka' &&
       s.kind !== 'doris' &&
       s.kind !== 'elasticsearch' &&
+      s.kind !== 'mongodb' &&
+      s.kind !== 'rabbitmq' &&
+      s.kind !== 'rocketmq' &&
       s.kind === backup.kind &&
       (backup.demo ? s.syncOnly : !s.demo && s.writable),
   )
@@ -132,11 +135,13 @@ export function BackupRestore({
                   ? 'SelectDB / Doris 连接不支持备份与恢复。'
                   : backup.kind === 'elasticsearch'
                     ? 'Elasticsearch 连接不支持备份与恢复。'
-                    : backup.demo
-                      ? '示例备份仅可恢复到 sync_demo。'
-                      : targets.length
-                        ? '仅限同引擎可写连接。请确认目标库有足够空间，恢复期间暂停相关写入。'
-                        : '请先新建同引擎的可写连接。'}
+                    : backup.kind === 'mongodb' || backup.kind === 'rabbitmq' || backup.kind === 'rocketmq'
+                      ? 'MongoDB / RabbitMQ / RocketMQ 仅支持只读查询与命令控制台，暂不支持备份与恢复。'
+                      : backup.demo
+                        ? '示例备份仅可恢复到 sync_demo。'
+                        : targets.length
+                          ? '仅限同引擎可写连接。请确认目标库有足够空间，恢复期间暂停相关写入。'
+                          : '请先新建同引擎的可写连接。'}
             </div>
             <div className="sync-field">
               恢复范围

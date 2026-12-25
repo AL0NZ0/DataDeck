@@ -1,5 +1,15 @@
 export type Kind =
-  'mysql' | 'postgres' | 'redis' | 'sqlite' | 'clickhouse' | 'kafka' | 'doris' | 'elasticsearch'
+  | 'mysql'
+  | 'postgres'
+  | 'redis'
+  | 'sqlite'
+  | 'clickhouse'
+  | 'kafka'
+  | 'doris'
+  | 'elasticsearch'
+  | 'mongodb'
+  | 'rabbitmq'
+  | 'rocketmq'
 export type Sasl = 'none' | 'plain' | 'scram-sha-256' | 'scram-sha-512'
 export const engines: Record<Kind, string> = {
   mysql: 'MySQL',
@@ -10,6 +20,9 @@ export const engines: Record<Kind, string> = {
   kafka: 'Kafka',
   doris: 'SelectDB / Doris',
   elasticsearch: 'Elasticsearch',
+  mongodb: 'MongoDB',
+  rabbitmq: 'RabbitMQ',
+  rocketmq: 'RocketMQ',
 }
 export interface Source {
   profileId?: string
@@ -48,7 +61,8 @@ export interface Table {
   namespace: string
   name: string
   fields: Field[]
-  view: boolean
+  view?: boolean
+  engine?: string
 }
 export interface Schema {
   tables?: Table[]
@@ -100,6 +114,25 @@ export const quickElasticsearch = [
   'COUNT orders',
   'SEARCH orders LIMIT 10',
 ]
+export const quickMongodb = [
+  'show dbs',
+  'show collections',
+  'db.stats()',
+  'db.serverStatus()',
+  'db.currentOp()',
+  'db.getCollectionNames()',
+  'help',
+]
+export const quickRabbitmq = [
+  'LIST QUEUES',
+  'LIST CONNECTIONS',
+  'LIST CHANNELS',
+  'LIST EXCHANGES',
+  'LIST NODES',
+  'OVERVIEW',
+  'HELP',
+]
+export const quickRocketmq = ['TOPICS', 'GROUPS', 'BROKERS', 'HELP']
 export const primaryQuery = [
   '-- 查询最近的订单记录',
   'SELECT',
@@ -127,6 +160,14 @@ export function tableLabel(t: Table) {
 }
 export function preview(src: Source, t: Table, limit = 100) {
   if (src.kind === 'elasticsearch') return 'SEARCH ' + t.name + ' LIMIT ' + Math.min(limit, 100)
+  if (src.kind === 'mongodb')
+    return 'db.getCollection(' + JSON.stringify(t.name) + ').find({}).limit(' + Math.min(limit, 100) + ')'
+  if (src.kind === 'rabbitmq') {
+    // QUEUE /orders 表示默认 vhost "/"；其它 vhost 使用 QUEUE <vhost>/<queue>
+    const vhost = t.namespace || '/'
+    return 'QUEUE ' + (vhost === '/' ? '/' : vhost + '/') + t.name
+  }
+  if (src.kind === 'rocketmq') return 'TOPIC ' + t.name
   const mark = src.kind === 'mysql' || src.kind === 'doris' ? String.fromCharCode(96) : '"'
   const name = [t.namespace, t.name]
     .filter(Boolean)

@@ -384,6 +384,12 @@ func serverVersion(parent context.Context, src *source) string {
 			return ""
 		}
 		raw = info.Version.Number
+	case "mongodb":
+		raw, _ = src.mongoVersion(ctx)
+	case "rabbitmq":
+		raw, _ = src.rabbitVersion(ctx)
+	case "rocketmq":
+		raw, _ = src.rocketVersion(ctx)
 	}
 	version, _, _ := strings.Cut(strings.TrimSpace(raw), " ")
 	if len(version) > 64 || strings.ContainsAny(version, "\t\n\r") {

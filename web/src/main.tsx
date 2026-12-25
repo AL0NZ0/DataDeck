@@ -81,7 +81,13 @@ import commands from './commands.json'
 import './style.css'
 import { LoginGate, TeamPage, Account, Identity } from './Team'
 
-const isCommandKind = (kind: string) => kind === 'redis' || kind === 'kafka' || kind === 'elasticsearch'
+const isCommandKind = (kind: string) =>
+  kind === 'redis' ||
+  kind === 'kafka' ||
+  kind === 'elasticsearch' ||
+  kind === 'mongodb' ||
+  kind === 'rabbitmq' ||
+  kind === 'rocketmq'
 
 const navigation = [
   ['work', '工作台', SquareTerminal],
@@ -363,7 +369,13 @@ function App({ identity }: { identity: Identity }) {
             ? 'TOPICS'
             : s.kind === 'elasticsearch'
               ? 'CLUSTER'
-              : '',
+              : s.kind === 'mongodb'
+                ? 'db.stats()'
+                : s.kind === 'rabbitmq'
+                  ? 'LIST QUEUES'
+                  : s.kind === 'rocketmq'
+                    ? 'TOPICS'
+                    : '',
       ),
     )
   }
@@ -383,6 +395,15 @@ function App({ identity }: { identity: Identity }) {
     })
   }
   function showTable(s: Source, t: Table) {
+    if (s.kind === 'rabbitmq') {
+      const vhost = t.namespace || '/'
+      openCommand(s, 'QUEUE ' + (vhost === '/' ? '/' : vhost + '/') + t.name)
+      return
+    }
+    if (s.kind === 'rocketmq') {
+      openCommand(s, 'TOPIC ' + t.name)
+      return
+    }
     if (s.kind === 'kafka') {
       openCommand(s, 'MESSAGES ' + t.name + ' LIMIT 10')
       return
@@ -493,10 +514,7 @@ function App({ identity }: { identity: Identity }) {
     window.addEventListener('pointerup', end)
     window.addEventListener('pointercancel', end)
   }
-  const isRedis = src.kind === 'redis'
-  const isKafka = src.kind === 'kafka'
-  const isElasticsearch = src.kind === 'elasticsearch'
-  const commandOnly = isRedis || isKafka || isElasticsearch
+  const commandOnly = isCommandKind(src.kind)
   const planSupported = !commandOnly && src.kind !== 'doris'
   const presets: Record<string, Record<string, string>> = commands
   return (
@@ -886,7 +904,7 @@ function App({ identity }: { identity: Identity }) {
           }}
         />
       )}
-      {plan && plan.source.kind !== 'doris' && plan.source.kind !== 'elasticsearch' && (
+      {plan && !isCommandKind(plan.source.kind) && plan.source.kind !== 'doris' && (
         <Modal title="分析选中或当前 SQL" wide close={() => showPlan(undefined)}>
           <div className="modal-body">
             <QueryPlan source={plan.source} initial={plan.sql} />

@@ -35,18 +35,28 @@ function SessionTable({
       <table className="live-sessions">
         <thead>
           <tr>
-            <th>{kind === 'postgres' ? 'PID' : 'ID'}</th>
+            <th>{kind === 'postgres' ? 'PID' : kind === 'rabbitmq' ? '连接' : 'ID'}</th>
             <th>状态</th>
             <th>{kind === 'redis' ? '空闲时间' : '持续时间'}</th>
-            <th>等待事件</th>
-            <th>{kind === 'redis' ? '最近命令' : kind === 'sqlite' ? '请求类型' : 'SQL 摘要'}</th>
+            <th>{kind === 'rabbitmq' ? 'Vhost / 用户' : '等待事件'}</th>
+            <th>
+              {kind === 'redis'
+                ? '最近命令'
+                : kind === 'sqlite'
+                  ? '请求类型'
+                  : kind === 'mongodb'
+                    ? '操作摘要'
+                    : kind === 'rabbitmq'
+                      ? '连接信息'
+                      : 'SQL 摘要'}
+            </th>
           </tr>
         </thead>
         <tbody>
           {rows.map((row) => (
             <tr key={row.id}>
               <td>
-                <strong>#{row.id}</strong>
+                <strong>{kind === 'rabbitmq' ? row.id : '#' + row.id}</strong>
               </td>
               <td>
                 <span
@@ -58,7 +68,7 @@ function SessionTable({
               <td data-label={kind === 'redis' ? '空闲' : '持续'}>
                 {row.seconds < 0 ? '—' : number(row.seconds) + ' s'}
               </td>
-              <td data-label="等待">
+              <td data-label={kind === 'rabbitmq' ? 'Vhost / 用户' : '等待'}>
                 {showLocks && waitingForLock(row.wait) ? (
                   <button className="live-link" onClick={() => showLocks(row.id)}>
                     {row.wait}
@@ -117,6 +127,21 @@ const notes: Record<Kind, Record<View, string>> = {
     locks: 'Elasticsearch 不提供锁阻塞链。',
     slow: 'Elasticsearch 不聚合语句耗时，也不采集慢查询表。',
   },
+  mongodb: {
+    sessions: '活跃操作来自当前节点的 currentOp 输出，展示操作 ID、状态、持续时长与命令摘要。',
+    locks: 'MongoDB 不提供 SQL 锁阻塞链。',
+    slow: '慢操作按 currentOp 中运行 ≥ 5 秒的操作展示，仅代表当前采样时刻。',
+  },
+  rabbitmq: {
+    sessions: '连接列表来自 RabbitMQ Management HTTP API，展示连接名称、状态与持续时长。',
+    locks: 'RabbitMQ 不提供 SQL 锁阻塞链。',
+    slow: 'RabbitMQ 管理接口不提供语句级慢查询。',
+  },
+  rocketmq: {
+    sessions: 'RocketMQ 不提供会话列表，请查看 Broker、Topic 与消费组指标。',
+    locks: 'RocketMQ 不提供锁阻塞链。',
+    slow: 'RocketMQ 不聚合语句耗时。',
+  },
 }
 function sessionMatches(row: Session, q: string) {
   if (/^#\d+$/.test(q)) return '#' + row.id === q
@@ -150,7 +175,11 @@ export function LiveDetails({
           ? '正在执行'
           : kind === 'clickhouse'
             ? '运行中查询'
-            : '会话列表',
+            : kind === 'mongodb'
+              ? '活跃操作'
+              : kind === 'rabbitmq'
+                ? '连接'
+                : '会话列表',
       Rows3,
       data.sessions.length,
     ],
@@ -161,9 +190,13 @@ export function LiveDetails({
         ? '慢 SQL'
         : kind === 'redis'
           ? '命令耗时'
-          : kind === 'clickhouse' || kind === 'doris'
-            ? '查询耗时'
-            : '请求耗时',
+          : kind === 'mongodb'
+            ? '慢操作 ≥5s'
+            : kind === 'rabbitmq'
+              ? '慢操作'
+              : kind === 'clickhouse' || kind === 'doris'
+                ? '查询耗时'
+                : '请求耗时',
       ChartNoAxesColumn,
       data.slow.length,
     ],
@@ -208,7 +241,19 @@ export function LiveDetails({
             ),
           )}
         </div>
-        <SearchBox label={kafka ? '筛选管理命令' : '筛选会话或 SQL'} value={search} change={setSearch} />
+        <SearchBox
+          label={
+            kind === 'mongodb'
+              ? '筛选操作或命令'
+              : kind === 'rabbitmq'
+                ? '筛选连接'
+                : kafka
+                  ? '筛选管理命令'
+                  : '筛选会话或 SQL'
+          }
+          value={search}
+          change={setSearch}
+        />
       </div>
       <div className="live-detail-info">
         <span>{notes[kind][tab]}</span>
@@ -259,7 +304,11 @@ export function LiveDetails({
                     ? '当前没有运行中的查询'
                     : kind === 'doris'
                       ? '当前没有会话'
-                      : '当前没有执行中的请求'
+                      : kind === 'mongodb'
+                        ? '当前没有活跃操作'
+                        : kind === 'rabbitmq'
+                          ? '当前没有连接'
+                          : '当前没有执行中的请求'
             }
           />
         ) : null)}
@@ -338,7 +387,9 @@ export function LiveDetails({
                           ? '语句类别'
                           : kind === 'kafka'
                             ? '管理命令'
-                            : 'SQL 摘要'}
+                            : kind === 'mongodb' || kind === 'rabbitmq'
+                              ? '操作摘要'
+                              : 'SQL 摘要'}
                     </th>
                     <th>调用次数</th>
                     <th>平均耗时</th>
@@ -368,7 +419,13 @@ export function LiveDetails({
                   ? '没有匹配的耗时记录'
                   : kind === 'doris'
                     ? '暂无查询耗时记录'
-                    : '暂无耗时统计'
+                    : kind === 'rabbitmq'
+                      ? 'RabbitMQ 管理接口不提供语句级慢查询'
+                      : kind === 'mongodb'
+                        ? '当前没有慢操作（≥5s）'
+                        : kind === 'rocketmq'
+                          ? 'RocketMQ 不提供耗时聚合数据'
+                          : '暂无耗时统计'
               }
             />
           ) : null}

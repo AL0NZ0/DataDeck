@@ -454,6 +454,18 @@ kbd {
   color: #0b8f87;
   fill: #e3f9f6;
 }
+.db-icon.mongodb {
+  color: #169c5b;
+  fill: #e4f8ed;
+}
+.db-icon.rabbitmq {
+  color: #e5631b;
+  fill: #fff1e6;
+}
+.db-icon.rocketmq {
+  color: #5b4bd6;
+  fill: #ecebff;
+}
 .dot {
   width: 8px;
   height: 8px;

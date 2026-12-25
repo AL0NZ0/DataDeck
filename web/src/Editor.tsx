@@ -34,6 +34,10 @@ function language(kind: Kind, tables?: Table[]) {
   if (kind === 'redis') return placeholder('输入 Redis 命令，例如 PING')
   if (kind === 'kafka') return placeholder('输入 Kafka 管理命令，例如 TOPICS')
   if (kind === 'elasticsearch') return placeholder('输入 Elasticsearch 命令，例如 CLUSTER')
+  if (kind === 'mongodb')
+    return placeholder('输入 MongoDB 只读命令，例如 db.getCollection("orders").find({}).limit(10)')
+  if (kind === 'rabbitmq') return placeholder('输入 RabbitMQ 只读命令，例如 LIST QUEUES')
+  if (kind === 'rocketmq') return placeholder('输入 RocketMQ 只读命令，例如 TOPICS')
   const schema = Object.fromEntries((tables || []).map((t) => [t.name, t.fields.map((f) => f.name)]))
   return [
     sql({

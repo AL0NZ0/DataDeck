@@ -54,6 +54,32 @@
     "抽样文档": "SEARCH orders LIMIT 10",
     "索引映射": "MAPPING orders"
   },
+  "mongodb": {
+    "数据库列表": "show dbs",
+    "集合列表": "show collections",
+    "数据库统计": "db.stats()",
+    "服务器状态": "db.serverStatus()",
+    "当前操作": "db.currentOp()",
+    "集合名称": "db.getCollectionNames()",
+    "帮助": "help"
+  },
+  "rabbitmq": {
+    "队列列表": "LIST QUEUES",
+    "连接列表": "LIST CONNECTIONS",
+    "通道列表": "LIST CHANNELS",
+    "交换机列表": "LIST EXCHANGES",
+    "节点列表": "LIST NODES",
+    "集群概览": "OVERVIEW",
+    "资源告警": "ALARMS",
+    "帮助": "HELP"
+  },
+  "rocketmq": {
+    "主题列表": "TOPICS",
+    "消费组列表": "GROUPS",
+    "Broker 列表": "BROKERS",
+    "消费积压": "LAG",
+    "帮助": "HELP"
+  },
   "shop_demo": {
     "按天统计销售额": "SELECT day, total, revenue\nFROM daily_sales\nORDER BY day DESC;",
     "按状态统计订单": "SELECT status, COUNT(*) AS orders, SUM(amount) AS total_amount\nFROM orders\nGROUP BY status\nORDER BY orders DESC;",

@@ -28,7 +28,13 @@ export function BackupForm({
   submit: (spec: BackupSpec) => void
 }) {
   const available = sources.filter(
-    (s) => s.kind !== 'kafka' && s.kind !== 'doris' && s.kind !== 'elasticsearch',
+    (s) =>
+      s.kind !== 'kafka' &&
+      s.kind !== 'doris' &&
+      s.kind !== 'elasticsearch' &&
+      s.kind !== 'mongodb' &&
+      s.kind !== 'rabbitmq' &&
+      s.kind !== 'rocketmq',
   )
   const [source, setSource] = useState(initialSource || '')
   const from =
@@ -85,7 +91,8 @@ export function BackupForm({
       >
         {!available.length && (
           <div className="warning">
-            当前没有可用于备份的连接：Redis、ClickHouse、Kafka 与 Doris 暂不支持备份。
+            当前没有可用于备份的连接：Redis、ClickHouse、Kafka、Doris、Elasticsearch、MongoDB、RabbitMQ 与
+            RocketMQ 暂不支持备份。
           </div>
         )}
         <div className="backup-controls">

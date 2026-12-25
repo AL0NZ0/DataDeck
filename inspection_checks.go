@@ -40,6 +40,12 @@ func inspectSource(ctx context.Context, src *source, trigger string) inspectionR
 		err = src.cache.Ping(ping).Err()
 	} else if src.Info.Kind == "elasticsearch" {
 		err = src.es.ping(ping)
+	} else if src.mongo != nil {
+		err = src.mongo.ping(ping)
+	} else if src.rabbit != nil {
+		err = src.rabbit.ping(ping)
+	} else if src.rocket != nil {
+		err = src.rocket.ping(ping)
 	} else {
 		err = src.db.PingContext(ping)
 	}
@@ -65,6 +71,12 @@ func inspectSource(ctx context.Context, src *source, trigger string) inspectionR
 			r.inspectKafka(ctx, src)
 		case "elasticsearch":
 			r.inspectElasticsearch(ctx, src)
+		case "mongodb":
+			r.inspectMongo(ctx, src)
+		case "rabbitmq":
+			r.inspectRabbit(ctx, src)
+		case "rocketmq":
+			r.inspectRocket(ctx, src)
 		}
 	}
 	r.Health = scoreInspection(r.Items)

@@ -74,6 +74,17 @@ func samplePerformance(parent context.Context, src *source) liveSnapshot {
 		// are sampled above and stored in history.
 		return snap
 	}
+	if src.Info.Kind == "rabbitmq" || src.Info.Kind == "rocketmq" {
+		return snap
+	}
+	if src.Info.Kind == "mongodb" {
+		if v, ok := snap.Values["dataBytes"]; ok && v >= 0 {
+			snap.Values["capacity"] = v
+		} else {
+			snap.Issues["capacity"] = "无法读取数据占用，请检查统计权限和采样耗时"
+		}
+		return snap
+	}
 	if src.Info.Kind == "elasticsearch" {
 		if v, ok := snap.Values["storeBytes"]; ok && v >= 0 {
 			snap.Values["capacity"] = v

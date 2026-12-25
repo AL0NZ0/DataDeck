@@ -45,6 +45,12 @@ const notes: Record<Kind, string> = {
     '只读监控：会话列表来自 SHOW FULL PROCESSLIST（当前 FE、当前用户权限范围），慢查询按运行 ≥ 5 秒统计；不提供锁等待信息。',
   elasticsearch:
     '只读监控：仅采集集群健康、节点、分片、JVM 堆与磁盘占用等集群级统计，不读取文档内容，也不提供会话列表、锁等待或慢查询表。',
+  mongodb:
+    '只读监控：指标来自 serverStatus() 与副本集状态；活跃/慢操作为运行中与 ≥5 秒操作数，QPS 由操作计数增量计算，复制延迟在单机部署可能没有数据。',
+  rabbitmq:
+    '只读监控：指标来自 RabbitMQ Management HTTP API；连接、通道、队列、消费者与消息计数为管理接口当前值，不提供语句级慢查询、锁等待或容量数据。',
+  rocketmq:
+    '只读监控：指标来自 RocketMQ NameServer 与 Broker 管理接口；Broker、Topic、消费组数量与消息积压为采样值，不提供会话、锁等待或容量数据。',
 }
 const colors = ['#296bf2', '#0f9884', '#7653ce', '#d68126', '#1788b4']
 const icons: Record<string, typeof Gauge> = {
@@ -68,12 +74,23 @@ const icons: Record<string, typeof Gauge> = {
   unassignedShards: CircleAlert,
   jvmHeapUsedPercent: Layers,
   diskUsedPercent: Gauge,
+  slowActive: Activity,
+  channels: Activity,
+  queues: Layers,
+  consumers: Database,
+  messagesReady: Zap,
+  messagesUnacknowledged: Zap,
+  alarms: CircleAlert,
+  consumerGroups: Layers,
+  backlog: Layers,
+  replicationLag: Timer,
 }
 
 function Metrics({ data, kind }: { data: Snapshot; kind: Kind }) {
   const { values: v } = data
   const warn = (key: string) =>
-    (['waiting', 'blocked', 'failed', 'underReplicated', 'offlinePartitions'].includes(key) && !!v[key]) ||
+    (['waiting', 'blocked', 'failed', 'underReplicated', 'offlinePartitions', 'alarms'].includes(key) &&
+      !!v[key]) ||
     (key === 'unassignedShards' && !!v[key]) ||
     (key === 'clusterStatus' && v[key] != null && v[key]! < 2)
   const text = (key: string) => {
@@ -96,7 +113,9 @@ function Metrics({ data, kind }: { data: Snapshot; kind: Kind }) {
                   {text(key)}
                   {v[key] != null && (
                     <small>
-                      {key === 'connections' && v.maxConnections ? ' / ' + v.maxConnections : metricUnit(key)}
+                      {key === 'connections' && v.maxConnections
+                        ? ' / ' + v.maxConnections
+                        : metricUnit(key, kind)}
                     </small>
                   )}
                 </strong>
@@ -114,7 +133,7 @@ function Metrics({ data, kind }: { data: Snapshot; kind: Kind }) {
             {nameFor(key, kind)}
             <strong>
               {text(key)}
-              {v[key] != null && metricUnit(key)}
+              {v[key] != null && metricUnit(key, kind)}
             </strong>
           </span>
         ))}
@@ -181,7 +200,11 @@ function LiveMonitor({
           ? 'connections'
           : kind === 'elasticsearch'
             ? 'jvmHeapUsedPercent'
-            : 'qps',
+            : kind === 'mongodb' || kind === 'rabbitmq'
+              ? 'connections'
+              : kind === 'rocketmq'
+                ? 'brokers'
+                : 'qps',
   )
   useEffect(() => {
     const visibility = () => setHidden(document.hidden)
@@ -255,7 +278,9 @@ function LiveMonitor({
               ? '查看集群健康、节点、分片与容量指标，按需诊断集群状态。'
               : kind === 'kafka'
                 ? '查看实时负载与历史趋势，按需诊断集群状态。'
-                : '查看实时负载、历史趋势和容量预测，按需诊断数据库性能。'}
+                : kind === 'mongodb' || kind === 'rabbitmq' || kind === 'rocketmq'
+                  ? '查看实时负载与历史趋势，按需诊断集群状态。'
+                  : '查看实时负载、历史趋势和容量预测，按需诊断数据库性能。'}
           </p>
         </div>
         {current && (
@@ -277,9 +302,18 @@ function LiveMonitor({
       <div className="perf-tabs">
         {[
           ['live', '实时概览'],
-          ['history', kind === 'kafka' ? '历史趋势' : '历史与容量'],
+          [
+            'history',
+            kind === 'kafka' || kind === 'rabbitmq' || kind === 'rocketmq' ? '历史趋势' : '历史与容量',
+          ],
           ...(['postgres', 'mysql'].includes(kind) ? [['tx', '锁与事务']] : []),
-          ...(kind !== 'redis' && kind !== 'kafka' && kind !== 'doris' && kind !== 'elasticsearch'
+          ...(kind !== 'redis' &&
+          kind !== 'kafka' &&
+          kind !== 'doris' &&
+          kind !== 'elasticsearch' &&
+          kind !== 'mongodb' &&
+          kind !== 'rabbitmq' &&
+          kind !== 'rocketmq'
             ? [['plan', '执行计划']]
             : []),
         ].map(([key, title]) => (
@@ -388,7 +422,7 @@ function LiveMonitor({
                   </section>
                 </>
               )}
-              {kind !== 'kafka' && kind !== 'elasticsearch' && (
+              {kind !== 'kafka' && kind !== 'elasticsearch' && kind !== 'rocketmq' && (
                 <LiveDetails key={mode} data={data} kind={kind} locksFirst={mode === 'tx'} />
               )}
             </>
@@ -396,10 +430,17 @@ function LiveMonitor({
           <div className="live-note live-foot">
             <Clock3 size={14} />
             离开此页后停止实时刷新。实时趋势在内存中保留 15 分钟，历史采样在「
-            {kind === 'kafka' ? '历史趋势' : '历史与容量'}」独立控制。
+            {kind === 'kafka' || kind === 'rabbitmq' || kind === 'rocketmq' ? '历史趋势' : '历史与容量'}
+            」独立控制。
             {kind === 'elasticsearch'
               ? '快照仅包含集群级指标与历史趋势，不读取文档内容。'
-              : '快照可能包含表名和字段名。'}
+              : kind === 'mongodb'
+                ? '快照可能包含集合名、字段名与操作摘要。'
+                : kind === 'rabbitmq'
+                  ? '快照可能包含队列、连接与节点名称。'
+                  : kind === 'rocketmq'
+                    ? '快照可能包含 Topic、消费组与 Broker 信息。'
+                    : '快照可能包含表名和字段名。'}
           </div>
         </>
       )}

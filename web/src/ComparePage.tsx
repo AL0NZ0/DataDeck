@@ -69,6 +69,9 @@ export function ComparePage({ initial, sources, connect, sync, refreshSchema, to
       s.kind !== 'kafka' &&
       s.kind !== 'doris' &&
       s.kind !== 'elasticsearch' &&
+      s.kind !== 'mongodb' &&
+      s.kind !== 'rabbitmq' &&
+      s.kind !== 'rocketmq' &&
       !s.syncOnly,
   )
   const [origin, setOrigin] = useState(initial?.source || origins.find((s) => !s.demo)?.id || 'shop_demo')
@@ -81,6 +84,9 @@ export function ComparePage({ initial, sources, connect, sync, refreshSchema, to
       s.kind !== 'kafka' &&
       s.kind !== 'doris' &&
       s.kind !== 'elasticsearch' &&
+      s.kind !== 'mongodb' &&
+      s.kind !== 'rabbitmq' &&
+      s.kind !== 'rocketmq' &&
       (src?.demo ? s.syncOnly : !s.demo),
   )
   const [dest, setDest] = useState(initial?.target || '')
@@ -290,6 +296,13 @@ export function ComparePage({ initial, sources, connect, sync, refreshSchema, to
             <div className="db-note">
               <Info size={15} />
               Elasticsearch 暂不支持数据比对与修复，不会出现在源库或目标库选择中。
+            </div>
+          )}
+          {sources.some((s) => s.kind === 'mongodb' || s.kind === 'rabbitmq' || s.kind === 'rocketmq') && (
+            <div className="db-note">
+              <Info size={15} />
+              MongoDB / RabbitMQ / RocketMQ
+              仅支持只读查询与命令控制台，暂不支持数据比对与修复，不会出现在源库或目标库选择中。
             </div>
           )}
         </div>

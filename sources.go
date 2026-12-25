@@ -67,6 +67,9 @@ type source struct {
 	kafkaRaw      *kgo.Client
 	kafka         *kadm.Client
 	es            *esClient
+	mongo         *mongoConn
+	rabbit        *rabbitConn
+	rocket        *rocketConn
 	dial          []kgo.Opt
 	confirmMu     sync.Mutex
 	pending       map[string]challenge
@@ -87,6 +90,15 @@ func (s *source) close() {
 	}
 	if s.es != nil {
 		s.es.close()
+	}
+	if s.mongo != nil {
+		s.mongo.close()
+	}
+	if s.rabbit != nil {
+		s.rabbit.close()
+	}
+	if s.rocket != nil {
+		s.rocket.close()
 	}
 }
 
@@ -214,7 +226,7 @@ func (c *config) normalize() error {
 	if c.Host == "" || len(c.Host) > 253 || strings.ContainsAny(c.Host, "/\\@?#, \t\n\r%") || (strings.Contains(c.Host, ":") && net.ParseIP(c.Host) == nil) || c.Port < 1 || c.Port > 65535 {
 		return errors.New("请检查主机名和端口")
 	}
-	if !slices.Contains([]string{"mysql", "postgres", "redis", "clickhouse", "kafka", "doris", "elasticsearch"}, c.Kind) {
+	if !slices.Contains([]string{"mysql", "postgres", "redis", "clickhouse", "kafka", "doris", "elasticsearch", "mongodb", "rabbitmq", "rocketmq"}, c.Kind) {
 		return errors.New("不支持的数据库类型")
 	}
 	if len(c.User) > 256 || len(c.Database) > 256 || len(c.Password) > 8192 || strings.ContainsAny(c.Name+c.User+c.Database, "\r\n\x00") {
@@ -236,7 +248,7 @@ func (c *config) normalize() error {
 		}
 	} else {
 		c.SASL = ""
-		if c.Kind != "redis" && c.Kind != "elasticsearch" && (c.User == "" || c.Database == "") {
+		if c.Kind != "redis" && c.Kind != "elasticsearch" && c.Kind != "mongodb" && c.Kind != "rabbitmq" && c.Kind != "rocketmq" && (c.User == "" || c.Database == "") {
 			return errors.New("请输入用户名和数据库名")
 		}
 	}
@@ -279,6 +291,36 @@ func (c *config) normalize() error {
 		}
 		if c.Writable {
 			return errors.New("Elasticsearch 当前仅支持只读接入，不支持写入与变更工单")
+		}
+	}
+	if c.Kind == "mongodb" {
+		c.Database = strings.TrimSpace(c.Database)
+		if (c.User == "") != (c.Password == "") {
+			return errors.New("MongoDB 请同时填写用户名和密码，或都留空使用无认证接入")
+		}
+		if c.Writable {
+			return errors.New("MongoDB 当前仅支持只读接入，不支持写入与变更工单")
+		}
+	}
+	if c.Kind == "rabbitmq" {
+		c.Database = strings.TrimSpace(c.Database)
+		if c.User == "" || c.Password == "" {
+			return errors.New("RabbitMQ 管理接口需要用户名和密码")
+		}
+		if c.Database == "" {
+			c.Database = "/"
+		}
+		if c.Writable {
+			return errors.New("RabbitMQ 当前仅支持只读接入，不支持写入与变更工单")
+		}
+	}
+	if c.Kind == "rocketmq" {
+		c.Database = strings.TrimSpace(c.Database)
+		if (c.User == "") != (c.Password == "") {
+			return errors.New("RocketMQ 请同时填写 AccessKey 和 SecretKey，或都留空使用无认证接入")
+		}
+		if c.Writable {
+			return errors.New("RocketMQ 当前仅支持只读接入，不支持写入与变更工单")
 		}
 	}
 	return nil
@@ -390,12 +432,36 @@ func openSource(ctx context.Context, c config) (*source, error) {
 		s.kafka = kadm.NewClient(cl)
 	case "elasticsearch":
 		s.es = newESClient(c)
+	case "mongodb":
+		conn, err := newMongoConn(c)
+		if err != nil {
+			return nil, err
+		}
+		s.mongo = conn
+	case "rabbitmq":
+		conn, err := newRabbitConn(c)
+		if err != nil {
+			return nil, err
+		}
+		s.rabbit = conn
+	case "rocketmq":
+		conn, err := newRocketConn(c)
+		if err != nil {
+			return nil, err
+		}
+		s.rocket = conn
 	default:
 		return nil, errors.New("不支持的数据库类型")
 	}
 	var err error
 	if s.kafka != nil {
 		err = s.kafkaRaw.Ping(ctx)
+	} else if s.mongo != nil {
+		err = s.mongo.ping(ctx)
+	} else if s.rabbit != nil {
+		err = s.rabbit.ping(ctx)
+	} else if s.rocket != nil {
+		err = s.rocket.ping(ctx)
 	} else if s.db != nil {
 		s.db.SetMaxOpenConns(4)
 		s.db.SetMaxIdleConns(2)
@@ -410,6 +476,15 @@ func openSource(ctx context.Context, c config) (*source, error) {
 		s.close()
 		if s.Info.Kind == "elasticsearch" {
 			return nil, esConnectError(err)
+		}
+		if s.Info.Kind == "mongodb" {
+			return nil, errors.New("无法连接 MongoDB，请检查地址、账号、密码、认证库与 TLS 配置")
+		}
+		if s.Info.Kind == "rabbitmq" {
+			return nil, errors.New("无法连接 RabbitMQ 管理接口，请检查地址、账号、密码、vhost 与 TLS 配置")
+		}
+		if s.Info.Kind == "rocketmq" {
+			return nil, errors.New("无法连接 RocketMQ NameServer，请检查地址、认证配置与网络")
 		}
 		var network *net.OpError
 		if errors.As(err, &network) {
@@ -438,6 +513,15 @@ type field struct {
 }
 
 func (s *source) schema(ctx context.Context) ([]table, error) {
+	if s.Info.Kind == "mongodb" {
+		return s.mongoSchema(ctx)
+	}
+	if s.Info.Kind == "rabbitmq" {
+		return s.rabbitSchema(ctx)
+	}
+	if s.Info.Kind == "rocketmq" {
+		return s.rocketSchema(ctx)
+	}
 	if s.Info.Kind == "kafka" {
 		return s.kafkaSchema(ctx)
 	}

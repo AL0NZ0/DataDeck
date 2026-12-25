@@ -753,7 +753,7 @@ function MemberMetrics({ source }: { source: Source }) {
                         k}
                     </small>
                     <b>
-                      {valueFor(k, v)} {metricUnit(k)}
+                      {valueFor(k, v)} {metricUnit(k, source.kind)}
                     </b>
                   </div>
                 ))}
@@ -768,7 +768,9 @@ function MemberMetrics({ source }: { source: Source }) {
   )
 }
 function MemberQuery({ source }: { source: Source }) {
-  const commandKind = source.kind === 'redis' || source.kind === 'kafka' || source.kind === 'elasticsearch'
+  const commandKind = ['redis', 'kafka', 'elasticsearch', 'mongodb', 'rabbitmq', 'rocketmq'].includes(
+    source.kind,
+  )
   const [tab, set] = useState(() =>
     makeTab(
       source.id,
@@ -779,7 +781,13 @@ function MemberQuery({ source }: { source: Source }) {
           ? 'TOPICS'
           : source.kind === 'elasticsearch'
             ? 'CLUSTER'
-            : 'SELECT 1;',
+            : source.kind === 'mongodb'
+              ? 'db.stats()'
+              : source.kind === 'rabbitmq'
+                ? 'LIST QUEUES'
+                : source.kind === 'rocketmq'
+                  ? 'TOPICS'
+                  : 'SELECT 1;',
     ),
   )
   const [tables, load] = useState<Table[]>([])
@@ -820,7 +828,7 @@ function MemberQuery({ source }: { source: Source }) {
   return (
     <section className="sync-card team-work">
       <div className="team-line">
-        <h2>{source.kind === 'kafka' || source.kind === 'elasticsearch' ? '只读命令' : '只读查询'}</h2>
+        <h2>{commandKind ? '只读命令' : '只读查询'}</h2>
         {tables.length > 0 && (
           <select
             aria-label="生成查询"
@@ -844,7 +852,13 @@ function MemberQuery({ source }: { source: Source }) {
                 ? '选择主题抽样'
                 : source.kind === 'elasticsearch'
                   ? '选择索引抽样'
-                  : '选择表生成查询'}
+                  : source.kind === 'mongodb'
+                    ? '选择集合生成查询'
+                    : source.kind === 'rabbitmq'
+                      ? '选择队列生成命令'
+                      : source.kind === 'rocketmq'
+                        ? '选择主题生成命令'
+                        : '选择表生成查询'}
             </option>
             {tables.map((t, i) => (
               <option key={i} value={i}>
@@ -862,7 +876,7 @@ function MemberQuery({ source }: { source: Source }) {
         ) : (
           <button className="primary" onClick={run}>
             <Play size={14} />
-            {source.kind === 'kafka' || source.kind === 'elasticsearch' ? '运行命令' : '运行查询'}
+            {commandKind ? '运行命令' : '运行查询'}
           </button>
         )}
       </div>

@@ -60,6 +60,9 @@ var errBackupDisk = errors.New("备份文件保存失败，请检查目录权限
 var errClickHouseBackup = errors.New("ClickHouse 暂不支持备份归档与恢复：无一致性事务快照，且未启用写入恢复")
 var errDorisBackup = errors.New("SelectDB / Doris 暂不支持备份归档与恢复：当前仅支持只读查询")
 var errElasticsearchBackup = errors.New("Elasticsearch 暂不支持备份归档与恢复：当前仅支持只读查询与命令控制台")
+var errMongoBackup = errors.New("MongoDB 暂不支持备份归档与恢复：当前仅支持只读查询与命令控制台")
+var errRabbitBackup = errors.New("RabbitMQ 暂不支持备份归档与恢复：当前仅支持只读查询与命令控制台")
+var errRocketBackup = errors.New("RocketMQ 暂不支持备份归档与恢复：当前仅支持只读查询与命令控制台")
 
 func (b *backupService) path(id string) string { return filepath.Join(b.dir, id+".ddbak") }
 
@@ -134,6 +137,15 @@ func chooseTables(ctx context.Context, src *source, scope string, items []select
 	}
 	if elasticsearchKind(src) {
 		return nil, errElasticsearchBackup
+	}
+	if mongodbKind(src) {
+		return nil, errMongoBackup
+	}
+	if rabbitKind(src) {
+		return nil, errRabbitBackup
+	}
+	if rocketKind(src) {
+		return nil, errRocketBackup
 	}
 	if !isSQL(src) {
 		return nil, errors.New("请选择已连接的 SQL 库")
