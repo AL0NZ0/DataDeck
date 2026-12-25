@@ -117,6 +117,9 @@ func TestDorisRestrictedGuards(t *testing.T) {
 	if _, err := readShape(context.Background(), doris, table{Name: "orders"}); err == nil || !strings.Contains(err.Error(), "暂不支持") {
 		t.Errorf("readShape(doris) = %v, want unsupported error", err)
 	}
+	if _, err := explainQuery(context.Background(), doris, "SELECT 1"); err == nil || !strings.Contains(err.Error(), "不支持 SQL 执行计划") {
+		t.Errorf("explainQuery(doris) = %v, want unsupported error", err)
+	}
 }
 
 func TestDorisAutomationRestrictions(t *testing.T) {

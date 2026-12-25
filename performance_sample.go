@@ -107,7 +107,8 @@ func samplePerformance(parent context.Context, src *source) liveSnapshot {
 	case "clickhouse":
 		query = "SELECT coalesce(sum(bytes_on_disk),0) FROM system.parts WHERE active AND database = currentDatabase()"
 	case "doris":
-		query = "SELECT COALESCE(SUM(DATA_LENGTH+INDEX_LENGTH),0) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_type='BASE TABLE'"
+		// Doris leaves INDEX_LENGTH NULL, so SUM(DATA_LENGTH+INDEX_LENGTH) is NULL.
+		query = "SELECT COALESCE(SUM(COALESCE(DATA_LENGTH,0)+COALESCE(INDEX_LENGTH,0)),0) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_type='BASE TABLE'"
 	}
 	if query != "" && src.db.QueryRowContext(ctx, query).Scan(&size) != nil {
 		size.Valid = false
