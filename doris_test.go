@@ -19,8 +19,11 @@ func TestDorisConfigReadOnly(t *testing.T) {
 		t.Errorf("doris must not keep clickhouse/kafka protocol fields: %+v", c)
 	}
 	c.Writable = true
-	if err := c.normalize(); err == nil || !strings.Contains(err.Error(), "只读") {
-		t.Errorf("writable doris normalize = %v, want read-only error", err)
+	if err := c.normalize(); err != nil {
+		t.Errorf("writable doris normalize = %v, want allowed", err)
+	}
+	if !c.Writable {
+		t.Error("writable doris flag was cleared")
 	}
 	c.Writable = false
 	c.Protocol = "native"
@@ -108,11 +111,15 @@ func TestDorisRestrictedGuards(t *testing.T) {
 	if err := validRestore(backupEntry{Kind: "mysql"}, doris); err != errDorisBackup {
 		t.Errorf("validRestore(mysql backup -> doris) = %v, want %v", err, errDorisBackup)
 	}
-	if _, err := parseChange("doris", "INSERT INTO orders (id) VALUES (1)"); err != errDorisChange {
-		t.Errorf("parseChange(doris) = %v, want %v", err, errDorisChange)
+	if got, err := parseChange("doris", "INSERT INTO orders (id) VALUES (1)"); err != nil || got.statement("doris", table{Name: "orders"}) != "INSERT INTO `orders` (`id`) VALUES (?)" {
+		t.Errorf("parseChange(doris) = %+v, %v; want backtick-quoted statement", got, err)
 	}
-	if _, err := assessChange(context.Background(), doris, "INSERT INTO orders (id) VALUES (1)"); err != errDorisChange {
-		t.Errorf("assessChange(doris) = %v, want %v", err, errDorisChange)
+	if _, err := assessChange(context.Background(), doris, "INSERT INTO orders (id) VALUES (1)"); err != readOnlyChange {
+		t.Errorf("assessChange(read-only doris) = %v, want %v", err, readOnlyChange)
+	}
+	writable := &source{Info: info{ID: "doris", Name: "doris", Kind: "doris", Database: "demo", Writable: true}, db: &sql.DB{}}
+	if !eligibleChange(writable) {
+		t.Error("eligibleChange(writable doris) = false, want true")
 	}
 	if _, err := readShape(context.Background(), doris, table{Name: "orders"}); err == nil || !strings.Contains(err.Error(), "暂不支持") {
 		t.Errorf("readShape(doris) = %v, want unsupported error", err)

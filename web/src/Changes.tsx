@@ -49,7 +49,8 @@ type Rollback = {
 type Book = { personal?: boolean; orders: Order[]; keyRequired: boolean }
 export type Draft = { source: string; sql: string }
 type Props = { sources: Source[]; initial?: Draft; clear: () => void }
-function RiskView({ v }: { v: Risk }) {
+function RiskView({ v, kind }: { v: Risk; kind?: Source['kind'] }) {
+  const direct = kind === 'clickhouse' || kind === 'doris'
   return (
     <div className="cr-risk">
       <div className={'cr-rank ' + v.risk}>
@@ -63,9 +64,12 @@ function RiskView({ v }: { v: Risk }) {
         {v.verb === 'INSERT' ? '预计新增' : '条件命中'} <b>{v.matched} 行</b>
       </div>
       <div>
-        全表备份 <b>{v.rows} 行</b>
+        {direct ? '当前表行数' : '全表备份'} <b>{v.rows} 行</b>
       </div>
-      {!v.keyed && v.verb !== 'INSERT' && <small>未按完整主键定位，请核对命中范围。</small>}
+      {!v.keyed && v.verb !== 'INSERT' && (
+        <small>{direct ? '未按完整 Key 定位，执行前请核对命中范围。' : '未按完整主键定位，请核对命中范围。'}</small>
+      )}
+      {direct && <small>直写执行：无事务、无自动备份、不支持回滚。</small>}
     </div>
   )
 }
@@ -156,11 +160,12 @@ function NewOrder({
           placeholder="UPDATE 表名 SET 字段 = 常量 WHERE 主键 = 常量"
         />
         <small>
-          仅单表 INSERT、UPDATE 或 DELETE。条件使用等值匹配，可用 AND 连接。最多命中 1000
-          行。评估会读取整表，执行和回滚会锁表。
+          {target?.kind === 'clickhouse' || target?.kind === 'doris'
+            ? '仅单表 INSERT、UPDATE 或 DELETE。UPDATE / DELETE 以同步方式校验并执行；SelectDB / Doris 仅支持 Unique Key 表且 WHERE 必须覆盖完整 Key 列。最多命中 1000 行；直写无事务、无自动备份、不支持回滚。'
+            : '仅单表 INSERT、UPDATE 或 DELETE。条件使用等值匹配，可用 AND 连接。最多命中 1000 行。评估会读取整表，执行和回滚会锁表。'}
           {target?.kind === 'postgres' ? ' 未指定模式时使用 public。' : ''}
         </small>
-        {risk && <RiskView v={risk} />}
+        {risk && <RiskView v={risk} kind={target?.kind} />}
         <div className="cr-pair">
           <label>
             申请人
@@ -225,6 +230,7 @@ function Detail({
   const [busy, block] = useState(false)
   const [when, setWhen] = useState('')
   const path = 'changes/' + v.id
+  const direct = v.kind === 'clickhouse' || v.kind === 'doris'
   const pending = v.status === 'pending',
     approved = v.status === 'approved',
     scheduled = v.status === 'scheduled',
@@ -286,7 +292,7 @@ function Detail({
       <small>
         {engines[v.kind]} · 工单 {v.id}
       </small>
-      <RiskView v={v} />
+      <RiskView v={v} kind={v.kind} />
       <h3>{pending || approved || scheduled ? '待执行原文' : '参数化语句'}</h3>
       <pre>{pending || approved || scheduled ? sql || '正在读取…' : v.shape}</pre>
       {v.backup && (
@@ -295,9 +301,14 @@ function Detail({
           {(success || v.status === 'rolledback') && ' · 影响 ' + v.affected + ' 行'}
         </p>
       )}
+      {success && direct && (
+        <p>
+          <small>直写工单不生成保护备份，也不支持自动回滚；如需修正请新建变更工单。</small>
+        </p>
+      )}
       {v.status === 'unknown' && (
         <div role="alert" className="query-error">
-          请先核对目标数据和备份，切勿直接重试。
+          {direct ? '请先核对目标数据与实际执行结果，切勿直接重试。' : '请先核对目标数据和备份，切勿直接重试。'}
         </div>
       )}
       <h3>
@@ -329,7 +340,7 @@ function Detail({
               : '人工署名不代表已验证身份。'}
         </small>
       )}
-      {success && !plan && (
+      {success && !plan && !direct && (
         <div className="cr-line">
           <button className="outline" disabled={!source || busy} onClick={() => act('rollbackPreview')}>
             <Undo2 size={15} />
@@ -414,7 +425,9 @@ function Detail({
                 />
               </label>
               <small>
-                留空立即执行。预约时间须早于工单失效时间，仅执行一次。自动备份，数据变化或备份失败时停止。
+                {direct
+                  ? '留空立即执行。预约时间须早于工单失效时间，仅执行一次；连接断开或数据变化时停止。直写无事务与自动备份。'
+                  : '留空立即执行。预约时间须早于工单失效时间，仅执行一次。自动备份，数据变化或备份失败时停止。'}
               </small>
             </>
           )}
@@ -444,7 +457,17 @@ function Detail({
                 disabled={submit || !source || confirm !== v.name || (approved && !sql)}
                 onClick={() => act(plan ? 'rollback' : when ? 'schedule' : 'execute')}
               >
-                {busy ? '处理中…' : plan ? '确认回滚' : when ? '确认预约执行' : '备份并执行'}
+                {busy
+                  ? '处理中…'
+                  : plan
+                    ? '确认回滚'
+                    : direct
+                      ? when
+                        ? '确认预约执行'
+                        : '确认执行'
+                      : when
+                        ? '确认预约执行'
+                        : '备份并执行'}
               </button>
             )}
           </div>
@@ -459,19 +482,21 @@ function Detail({
   )
 }
 export function Changes({ sources, initial, clear }: Props) {
-  const targets = sources.filter(
-    (s) =>
-      s.kind !== 'redis' &&
-      s.kind !== 'clickhouse' &&
-      s.kind !== 'kafka' &&
-      s.kind !== 'doris' &&
-      s.kind !== 'elasticsearch' &&
-      s.kind !== 'mongodb' &&
-      s.kind !== 'rabbitmq' &&
-      s.kind !== 'rocketmq' &&
-      s.environment !== 'prod' &&
-      (s.writable || s.syncOnly),
-  )
+  const targets = sources.filter((s) => {
+    if (
+      s.kind === 'redis' ||
+      s.kind === 'kafka' ||
+      s.kind === 'elasticsearch' ||
+      s.kind === 'mongodb' ||
+      s.kind === 'rabbitmq' ||
+      s.kind === 'rocketmq' ||
+      s.environment === 'prod'
+    ) {
+      return false
+    }
+    if (s.kind === 'clickhouse' || s.kind === 'doris') return s.writable && !s.demo
+    return s.writable || s.syncOnly
+  })
   const [draft, compose] = useState(initial)
   const [book, set] = useState<Book>({ orders: [], keyRequired: false })
   const [id, pick] = useState('')

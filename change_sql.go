@@ -18,8 +18,6 @@ var changeName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 var invalidChange = errors.New("仅支持单表 INSERT 指定列和单组 VALUES，或带 WHERE 的 UPDATE、DELETE。条件用列名 = 常量，可用 AND 连接")
 var changedTarget = errors.New("目标连接、表结构或数据已变化，请重新评估")
 var readOnlyChange = errors.New("生产资产和只读连接禁止变更，请选择可写的非生产 SQL 连接或 sync_demo")
-var errClickHouseChange = errors.New("ClickHouse 不支持变更工单：无传统事务与同步更新语义")
-var errDorisChange = errors.New("SelectDB / Doris 不支持变更工单：当前仅支持只读查询")
 var errElasticsearchChange = errors.New("Elasticsearch 不支持变更工单：当前仅支持只读查询与命令控制台")
 var errMongoChange = errors.New("MongoDB 不支持变更工单：当前仅支持只读查询与命令控制台")
 var errRabbitChange = errors.New("RabbitMQ 不支持变更工单：当前仅支持只读查询与命令控制台")
@@ -80,12 +78,6 @@ type changePlan struct {
 
 func parseChange(kind, text string) (changePlan, error) {
 	var c changePlan
-	if kind == "clickhouse" {
-		return c, errClickHouseChange
-	}
-	if kind == "doris" {
-		return c, errDorisChange
-	}
 	if kind == "elasticsearch" {
 		return c, errElasticsearchChange
 	}
@@ -233,8 +225,14 @@ func (c changePlan) statement(kind string, t table) string {
 	case "INSERT":
 		return "INSERT INTO " + ref + " (" + strings.Join(cols, ", ") + ") VALUES (" + strings.Join(params, ", ") + ")"
 	case "UPDATE":
+		if kind == "clickhouse" {
+			return "ALTER TABLE " + ref + " UPDATE " + strings.Join(sets, ", ") + c.where(kind, len(c.values)) + " SETTINGS mutations_sync = 2"
+		}
 		return "UPDATE " + ref + " SET " + strings.Join(sets, ", ") + c.where(kind, len(c.values))
 	default:
+		if kind == "clickhouse" {
+			return "ALTER TABLE " + ref + " DELETE" + c.where(kind, 0) + " SETTINGS mutations_sync = 2"
+		}
 		return "DELETE FROM " + ref + c.where(kind, 0)
 	}
 }
@@ -290,8 +288,21 @@ type changeAssessment struct {
 	digest string
 }
 
+func directChangeKind(kind string) bool {
+	return kind == "clickhouse" || kind == "doris"
+}
 func eligibleChange(s *source) bool {
-	return isSQL(s) && s.Info.Environment != "prod" && ((s.Info.Writable && !s.Info.Demo) || (s.Info.SyncOnly && s.writer != nil && s.Info.Demo))
+	if s == nil || s.db == nil || s.Info.Environment == "prod" {
+		return false
+	}
+	switch s.Info.Kind {
+	case "mysql", "postgres", "sqlite":
+		return (s.Info.Writable && !s.Info.Demo) || (s.Info.SyncOnly && s.writer != nil && s.Info.Demo)
+	case "clickhouse", "doris":
+		return s.Info.Writable && !s.Info.Demo
+	default:
+		return false
+	}
 }
 
 // Restoring a snapshot requires replacing all rows. Even a restrictive
@@ -314,12 +325,6 @@ func checkChangeReferences(ctx context.Context, db interface {
 }
 func assessChange(ctx context.Context, src *source, text string) (changeAssessment, error) {
 	var a changeAssessment
-	if clickHouseKind(src) {
-		return a, errClickHouseChange
-	}
-	if dorisKind(src) {
-		return a, errDorisChange
-	}
 	if elasticsearchKind(src) {
 		return a, errElasticsearchChange
 	}
@@ -336,6 +341,9 @@ func assessChange(ctx context.Context, src *source, text string) (changeAssessme
 		return a, readOnlyChange
 	}
 	kind := src.Info.Kind
+	if directChangeKind(kind) {
+		return assessDirectChange(ctx, src, text)
+	}
 	c, err := parseChange(kind, text)
 	if err != nil {
 		return a, err
@@ -458,4 +466,211 @@ func (a changeAssessment) apply(ctx context.Context, src *source) (int64, [32]by
 		return 0, zero, errChangeUnknown
 	}
 	return count, after, nil
+}
+
+// changeTable resolves a single target from the live catalog. ClickHouse and
+// Doris have no cross-database target syntax in the ticket parser, so the
+// namespace is the connection's current database.
+func changeTable(ctx context.Context, src *source, target selection) (table, error) {
+	list, err := src.schema(ctx)
+	if err != nil {
+		return table{}, errors.New("无法读取目标表结构，请检查连接与权限")
+	}
+	var found table
+	n := 0
+	for _, t := range list {
+		if t.Namespace != target.Namespace || t.Name != target.Name {
+			continue
+		}
+		if t.View {
+			return table{}, errors.New("变更目标不能是视图")
+		}
+		found = t
+		n++
+	}
+	if n == 0 {
+		return table{}, errors.New("目标表不存在，请核对表名")
+	}
+	if n > 1 {
+		return table{}, errors.New("目标表不唯一，请核对库名或刷新结构")
+	}
+	return found, nil
+}
+
+func directMatched(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, kind string, t table, c changePlan, filters []any) (int64, error) {
+	var n int64
+	query := "SELECT COUNT(*) FROM (SELECT 1 FROM " + qualified(kind, t) + c.where(kind, 0) + " LIMIT 1001) dd_matches"
+	err := q.QueryRowContext(ctx, query, filters...).Scan(&n)
+	return n, err
+}
+
+func directCount(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, kind string, t table) (int64, error) {
+	var n int64
+	err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+qualified(kind, t)).Scan(&n)
+	return n, err
+}
+
+// Doris Unique Key INSERT is an upsert. Require the complete key in the
+// statement and reject an existing row so an approved INSERT always means
+// exactly one new row.
+func directInsertKeyCount(ctx context.Context, db *sql.DB, kind string, t table, c changePlan) (int64, error) {
+	values := map[string]any{}
+	for i, name := range c.columns {
+		values[name] = c.values[i]
+	}
+	var parts []string
+	var args []any
+	for _, f := range t.Fields {
+		if !f.Primary {
+			continue
+		}
+		v, ok := values[f.Name]
+		if !ok {
+			return 0, errors.New("SelectDB / Doris Unique Key 表 INSERT 必须显式填写完整 Key 列")
+		}
+		parts = append(parts, identifier(kind, f.Name)+" = ?")
+		args = append(args, v)
+	}
+	if len(parts) == 0 {
+		return 0, errors.New("无法识别目标表的 Key 列")
+	}
+	var n int64
+	query := "SELECT COUNT(*) FROM (SELECT 1 FROM " + qualified(kind, t) + " WHERE " + strings.Join(parts, " AND ") + " LIMIT 1) dd_key"
+	if err := db.QueryRowContext(ctx, query, args...).Scan(&n); err != nil {
+		return 0, errors.New("无法校验目标主键是否已存在")
+	}
+	return n, nil
+}
+
+func assessDirectChange(ctx context.Context, src *source, text string) (changeAssessment, error) {
+	var a changeAssessment
+	kind := src.Info.Kind
+	c, err := parseChange(kind, text)
+	if err != nil {
+		return a, err
+	}
+	t, err := changeTable(ctx, src, c.target)
+	if err != nil {
+		return a, err
+	}
+	fields := map[string]field{}
+	for _, f := range t.Fields {
+		fields[f.Name] = f
+	}
+	for _, name := range c.columns {
+		if fields[name].Generated {
+			return a, fmt.Errorf("不能写入生成列 %s，请从语句中移除", name)
+		}
+	}
+	keyed, err := c.validate(t)
+	if err != nil {
+		return a, err
+	}
+	hasKey := false
+	for _, f := range t.Fields {
+		if f.Primary {
+			hasKey = true
+			break
+		}
+	}
+	if kind == "doris" {
+		if c.verb != "INSERT" && !keyed {
+			return a, errors.New("SelectDB / Doris 仅支持 Unique Key 表的 UPDATE、DELETE，且 WHERE 必须覆盖完整 Key 列")
+		}
+		if c.verb == "INSERT" && hasKey {
+			n, err := directInsertKeyCount(ctx, src.db, kind, t, c)
+			if err != nil {
+				return a, err
+			}
+			if n > 0 {
+				return a, errors.New("目标 Unique Key 表已存在相同主键，请改用 UPDATE 或核对数据")
+			}
+		}
+	}
+	total, err := directCount(ctx, src.db, kind, t)
+	if err != nil {
+		return a, errors.New("无法读取目标表行数，请检查权限与连接")
+	}
+	matched := int64(1)
+	risk := "medium"
+	if c.verb != "INSERT" {
+		matched, err = directMatched(ctx, src.db, kind, t, c, c.filters)
+		if err != nil {
+			return a, errors.New("无法估算影响行数，请检查条件和参数类型")
+		}
+		if matched == 0 {
+			return a, errors.New("当前条件未命中数据")
+		}
+		if matched > changeLimit {
+			return a, errors.New("命中超过 1000 行，请缩小范围或拆单")
+		}
+		if !keyed || c.verb == "DELETE" {
+			risk = "high"
+		}
+		if !keyed && matched == total {
+			return a, errors.New("条件覆盖整表且未指定完整主键，已拦截")
+		}
+	}
+	a.table, a.plan = t, c
+	a.changeRisk = changeRisk{Verb: c.verb, Table: tableTitle(t.Namespace, t.Name), Shape: c.statement(kind, t), Risk: risk, Matched: matched, Rows: total, Keyed: keyed}
+	raw, err := json.Marshal([]any{src.Info.ID, text, t, a.changeRisk, "direct"})
+	if err != nil {
+		return a, invalidChange
+	}
+	a.digest = fmt.Sprintf("%x", sha256.Sum256(raw))
+	return a, nil
+}
+
+// applyDirect executes an approved ClickHouse or Doris DML statement without
+// a transaction or automatic backup. Any failure after dispatch is reported
+// as an unknown outcome so the order is never retried automatically.
+func (a changeAssessment) applyDirect(ctx context.Context, src *source) (int64, error) {
+	kind := src.Info.Kind
+	if src.db == nil {
+		return 0, errors.New("目标连接不可用")
+	}
+	conn, err := src.db.Conn(ctx)
+	if err != nil {
+		return 0, errors.New("无法获取数据库连接，未执行写入")
+	}
+	defer conn.Close()
+	args := append(append([]any{}, a.plan.values...), a.plan.filters...)
+	if _, err := conn.ExecContext(ctx, a.Shape, args...); err != nil {
+		return 0, errChangeUnknown
+	}
+	total, err := directCount(ctx, conn, kind, a.table)
+	if err != nil {
+		return 0, errChangeUnknown
+	}
+	want := a.Rows
+	switch a.Verb {
+	case "INSERT":
+		want = a.Rows + 1
+	case "DELETE":
+		want = a.Rows - a.Matched
+	}
+	if total != want {
+		return 0, errChangeUnknown
+	}
+	if a.Verb == "UPDATE" {
+		overlap := false
+		for _, col := range a.plan.columns {
+			for _, pred := range a.plan.predicates {
+				if col == pred {
+					overlap = true
+				}
+			}
+		}
+		if !overlap {
+			left, err := directMatched(ctx, conn, kind, a.table, a.plan, a.plan.filters)
+			if err != nil || left != a.Matched {
+				return 0, errChangeUnknown
+			}
+		}
+	}
+	return a.Matched, nil
 }

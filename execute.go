@@ -188,12 +188,6 @@ func (s *source) run(ctx context.Context, q query) (result, error) {
 	// The console cannot issue a write token for SQL. Only the change service
 	// executes DML, rebuilt from the catalog after approval and backup.
 	if write {
-		if s.Info.Kind == "clickhouse" {
-			return out, errors.New("ClickHouse 当前仅支持只读查询，不支持写入或变更工单")
-		}
-		if s.Info.Kind == "doris" {
-			return out, errors.New("SelectDB / Doris 当前仅支持只读查询，不支持写入或变更工单")
-		}
 		if !eligibleChange(s) {
 			return out, errors.New("当前连接为只读，禁止执行写操作")
 		}

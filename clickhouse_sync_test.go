@@ -224,12 +224,31 @@ func TestClickHouseBackupBlocked(t *testing.T) {
 func TestClickHouseChangeBlocked(t *testing.T) {
 	ch := &source{Info: info{ID: "ch", Name: "ch", Kind: "clickhouse", Database: "default"}, db: &sql.DB{}}
 	if eligibleChange(ch) {
-		t.Error("eligibleChange(ClickHouse) = true, want false")
+		t.Error("eligibleChange(read-only ClickHouse) = true, want false")
 	}
-	if _, err := parseChange("clickhouse", "INSERT INTO events (id) VALUES (1)"); err != errClickHouseChange {
-		t.Errorf("parseChange(clickhouse) = %v, want %v", err, errClickHouseChange)
+	if _, err := parseChange("clickhouse", "INSERT INTO events (id) VALUES (1)"); err != nil {
+		t.Errorf("parseChange(clickhouse) = %v, want parsed DML", err)
 	}
-	if _, err := assessChange(context.Background(), ch, "INSERT INTO events (id) VALUES (1)"); err != errClickHouseChange {
-		t.Errorf("assessChange(ClickHouse) = %v, want %v", err, errClickHouseChange)
+	if got := parseStatementForTest(t, "clickhouse", "UPDATE events SET tenant = 'x' WHERE id = 7"); got != "ALTER TABLE \"events\" UPDATE \"tenant\" = ? WHERE \"id\" = ? SETTINGS mutations_sync = 2" {
+		t.Errorf("clickhouse update shape = %q", got)
 	}
+	if got := parseStatementForTest(t, "clickhouse", "DELETE FROM events WHERE id = 7"); got != "ALTER TABLE \"events\" DELETE WHERE \"id\" = ? SETTINGS mutations_sync = 2" {
+		t.Errorf("clickhouse delete shape = %q", got)
+	}
+	if _, err := assessChange(context.Background(), ch, "INSERT INTO events (id) VALUES (1)"); err != readOnlyChange {
+		t.Errorf("assessChange(read-only ClickHouse) = %v, want %v", err, readOnlyChange)
+	}
+	writable := &source{Info: info{ID: "ch", Name: "ch", Kind: "clickhouse", Database: "default", Writable: true}, db: &sql.DB{}}
+	if !eligibleChange(writable) {
+		t.Error("eligibleChange(writable ClickHouse) = false, want true")
+	}
+}
+
+func parseStatementForTest(t *testing.T, kind, text string) string {
+	t.Helper()
+	c, err := parseChange(kind, text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.statement(kind, table{Name: "events"})
 }

@@ -36,7 +36,7 @@ type copyPlan struct {
 
 func identifier(kind, name string) string {
 	q := "\""
-	if kind == "mysql" {
+	if kind == "mysql" || kind == "doris" {
 		q = string(rune(96))
 	}
 	return q + strings.ReplaceAll(name, q, q+q) + q
@@ -195,10 +195,10 @@ func clickHouseSyncSource(s *source) bool {
 
 var (
 	errClickHouseCompare     = errors.New("ClickHouse 暂不支持数据比对与结构修复：排序键非唯一约束且不提供事务快照")
-	errClickHouseSyncTarget  = errors.New("ClickHouse 仅支持只读接入，暂不支持作为同步目标")
+	errClickHouseSyncTarget  = errors.New("ClickHouse 暂不支持作为同步目标")
 	errClickHouseIncremental = errors.New("ClickHouse 排序键不保证唯一，仅支持全量同步")
-	errDorisCompare          = errors.New("SelectDB / Doris 暂不支持数据比对与结构修复：当前仅支持只读查询")
-	errDorisSync             = errors.New("SelectDB / Doris 暂不支持数据同步：当前仅支持只读查询")
+	errDorisCompare          = errors.New("SelectDB / Doris 暂不支持数据比对与结构修复：不提供事务快照与结构迁移")
+	errDorisSync             = errors.New("SelectDB / Doris 暂不支持数据同步")
 	errElasticsearchCompare  = errors.New("Elasticsearch 暂不支持数据比对与结构修复：当前仅支持只读查询与命令控制台")
 	errElasticsearchSync     = errors.New("Elasticsearch 暂不支持数据同步：当前仅支持只读查询与命令控制台")
 	errMongoCompare          = errors.New("MongoDB 暂不支持数据比对与结构修复：当前仅支持只读查询与命令控制台")

@@ -270,14 +270,8 @@ func (c *config) normalize() error {
 		if c.Protocol != "native" && c.Protocol != "http" {
 			return errors.New("ClickHouse 连接协议仅支持 native 或 http")
 		}
-		if c.Writable {
-			return errors.New("ClickHouse 当前仅支持只读接入，不支持写入与变更工单")
-		}
 	} else {
 		c.Protocol = ""
-	}
-	if c.Kind == "doris" && c.Writable {
-		return errors.New("SelectDB / Doris 当前仅支持只读接入，不支持写入与变更工单")
 	}
 	if c.Kind == "elasticsearch" {
 		c.Database = strings.TrimSpace(c.Database)
@@ -363,9 +357,9 @@ func openSource(ctx context.Context, c config) (*source, error) {
 		}
 		s.db = sql.OpenDB(connector)
 	case "doris":
-		// SelectDB / Doris speaks the MySQL wire protocol. Access stays
-		// read-only: config.normalize rejects writable connections and the
-		// executor never opens change tickets or write paths for this kind.
+		// SelectDB / Doris speaks the MySQL wire protocol. Writable connections
+		// still require the approved change-ticket path for DML; read-only
+		// connections remain enforced by eligibleChange.
 		cfg := mysql.NewConfig()
 		cfg.User, cfg.Passwd, cfg.Net, cfg.Addr, cfg.DBName = c.User, c.Password, "tcp", addr, c.Database
 		cfg.Timeout = 6 * time.Second

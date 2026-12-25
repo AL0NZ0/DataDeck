@@ -48,8 +48,7 @@ export function Connection({
 }: Close & { connected?: (src: Source) => void; saved?: (p: Profile) => void; profile?: Profile }) {
   const [cfg, setCfg] = useState(() => {
     const c = profile ? parameters(profile) : initial
-    if (c.kind === 'clickhouse') return { ...c, writable: false }
-    if (c.kind === 'doris') return { ...c, writable: false, protocol: undefined, sasl: undefined }
+    if (c.kind === 'doris') return { ...c, protocol: undefined, sasl: undefined }
     if (c.kind === 'elasticsearch') return { ...c, writable: false, protocol: undefined, sasl: undefined }
     if (c.kind === 'mongodb' || c.kind === 'rocketmq')
       return { ...c, writable: false, protocol: undefined, sasl: undefined }
@@ -75,9 +74,7 @@ export function Connection({
   useEffect(() => () => request.current?.abort(), [])
   function update(p: Partial<Config>) {
     const next = { ...cfg, ...p }
-    if (next.kind === 'clickhouse') next.writable = false
     if (next.kind === 'doris') {
-      next.writable = false
       next.protocol = undefined
       next.sasl = undefined
     }
@@ -504,23 +501,23 @@ export function Connection({
                 <ShieldCheck size={16} />
                 只读模式
                 <Toggle
-                  disabled={clickhouse || doris || elasticsearch || managed || (persist && production)}
+                  disabled={elasticsearch || managed || (persist && production)}
                   label="只读模式"
-                  on={clickhouse || doris || elasticsearch || managed || !cfg.writable}
+                  on={elasticsearch || managed || !cfg.writable}
                   set={(on) => update({ writable: !on })}
                 />
               </div>
             </div>
             {clickhouse && (
               <div className="warning">
-                ClickHouse
-                当前仅支持只读接入：可用于查询、导出、监控、巡检、告警与同步源，不支持写入、变更工单、数据比对与备份恢复。
+                ClickHouse 默认只读；关闭只读后可通过变更工单执行单表 INSERT、UPDATE、DELETE（UPDATE、DELETE
+                以同步 mutation 执行）。不支持事务、自动备份与一键回滚，也不支持数据比对、数据同步目标与备份恢复。
               </div>
             )}
             {doris && (
               <div className="warning">
-                SelectDB / Doris 当前仅支持只读接入：可用于查询、导出、实时监控、巡检、告警与 SQL
-                自动化检查，不支持写入、变更工单、数据比对、数据同步与备份恢复。
+                SelectDB / Doris 默认只读；关闭只读后可通过变更工单执行单表 INSERT、UPDATE、DELETE，UPDATE 与
+                DELETE 仅支持 Unique Key 表且条件需覆盖完整 Key 列。不支持事务、自动备份与一键回滚，也不支持数据比对、数据同步与备份恢复。
               </div>
             )}
             {kafka && (

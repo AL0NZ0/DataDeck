@@ -141,9 +141,11 @@ func TestClickHouseIntegration(t *testing.T) {
 			if _, err := src.run(ctx, query{Text: "INSERT INTO events (id, tenant) VALUES (9999, 'x')", Limit: 100, Timeout: 10}); err == nil {
 				t.Fatal("write accepted on read-only ClickHouse source")
 			}
-			if _, err := openSource(ctx, config{Kind: "clickhouse", Name: "rw", Host: host, Port: port, User: user, Password: pass, Database: chTestDatabase(), Protocol: tc.proto, Writable: true}); err == nil || !strings.Contains(err.Error(), "只读") {
-				t.Fatalf("writable ClickHouse source accepted: %v", err)
+			rw, err := openSource(ctx, config{Kind: "clickhouse", Name: "rw", Host: host, Port: port, User: user, Password: pass, Database: chTestDatabase(), Protocol: tc.proto, Writable: true})
+			if err != nil {
+				t.Fatalf("writable ClickHouse source rejected: %v", err)
 			}
+			rw.close()
 			if _, err := openSource(ctx, config{Kind: "clickhouse", Name: "bad", Host: host, Port: port, User: user, Password: pass + "-wrong", Database: chTestDatabase(), Protocol: tc.proto}); err == nil {
 				t.Fatal("wrong password accepted")
 			}

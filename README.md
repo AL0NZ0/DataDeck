@@ -1,6 +1,6 @@
 # DataDeck 数据库工作台
 
-在本机浏览器中连接 MySQL、PostgreSQL、单机 Redis、只读 ClickHouse、Kafka、只读 SelectDB / Doris、只读 Elasticsearch、只读 MongoDB、只读 RabbitMQ 和只读 RocketMQ，也可以直接试用 SQLite 示例库和专用同步目标。Go 后端内嵌 React 页面，一个可执行文件即可启动。默认是个人模式：使用 `admin` 登录后管理全部资产和任务，可通过 HTTPS 绑定指定服务器 IP；也可启用团队模式，增加成员账号、角色分权、只读资产授权和操作审计。
+在本机浏览器中连接 MySQL、PostgreSQL、单机 Redis、ClickHouse（默认只读，可开启变更工单写入）、Kafka、SelectDB / Doris（默认只读，可开启变更工单写入）、Elasticsearch、只读 MongoDB、只读 RabbitMQ 和只读 RocketMQ，也可以直接试用 SQLite 示例库和专用同步目标。Go 后端内嵌 React 页面，一个可执行文件即可启动。默认是个人模式：使用 `admin` 登录后管理全部资产和任务，可通过 HTTPS 绑定指定服务器 IP；也可启用团队模式，增加成员账号、角色分权、只读资产授权和操作审计。
 
 [部署与回滚](deploy/README.md) · [开发与协作](AGENTS.md) · [团队权限](#团队登录与权限) · [数据源](#数据源与资产) · [实时监控](#实时监控) · [性能分析](#性能分析) · [告警中心](#告警中心) · [自动化运维](#自动化运维) · [变更工单](#变更工单) · [数据同步](#数据同步) · [备份恢复](#备份与恢复) · [DBA 巡检](#dba-巡检)
 
@@ -61,8 +61,8 @@ DATADECK_ADMIN_PASSWORD='<至少 12 个字符的随机密码>' ./datadeck
 - **告警恢复**　仅恢复上次在同一资产上启用、且连接指纹一致的规则，重新计算持续时间。手动暂停的规则不会恢复，缺少钉钉配置时不能恢复需要钉钉的规则。恢复选项在下次连接成功时生效。升级前的规则或临时连接的规则需在对应资产连接后手动启用一次。不会恢复同步写入授权、备份或巡检定时计划。
 - **检测与操作**　单条检测和当前筛选下的批量检测会创建短连接，显示最近的耗时、版本和异常。版本读取权限不足时该项留空。批量检测对未保存密码的记录使用空密码，需留意账号锁定策略。状态和检测时间是当前进程的最近结果，持续检测请用告警中心。已连接资产可打开工作台、实时监控、告警配置、巡检和 SQL 数据库备份。修改连接参数、环境或删除之前需先断开，断开仍会检查在途任务。
 - **批量导入**　在导入弹窗下载模板，按原表头顺序填入 UTF-8 CSV 或 XLSX 首张工作表。引擎填 mysql、postgres、redis、clickhouse、kafka、doris、elasticsearch、mongodb 或 rocketmq，TLS 填「是」或「否」，留空默认开启。仅支持文本及数值数据，不接受公式、密码列、重名资产或超出 2 MiB 的上传。先核对预览，再确认整批新增。导入只创建只读配置，不连接数据库，不覆盖原记录。Kafka 导入按无认证处理，需要 SASL 的连接请在导入后编辑资产补充认证方式、用户名和密码。Elasticsearch、MongoDB 和 RocketMQ 导入时用户名留空（按无认证处理），需要认证的连接请在导入后编辑资产补充用户名和密码（RocketMQ 为 AccessKey / SecretKey）。RabbitMQ 管理接口必须同时提供用户名和密码，不能通过不含密码列的批量导入创建，请在数据源页新建资产。
-- **ClickHouse 只读接入**　连接配置强制只读，协议可选 Native（默认端口 9000）或 HTTP（默认 8123），用户名和库名默认为 `default`，TLS 设置沿用资产配置。表、视图和字段来自 `system.columns` 与 `system.tables`，隐藏 MATERIALIZED VIEW 的内部 `.inner` 表。查询只接受单条 SELECT、WITH、SHOW、DESCRIBE、EXPLAIN 等只读语句，并复用统一的关键词过滤；ClickHouse 没有只读事务，且表函数可访问外部资源，必须在数据库侧使用最小权限账号并限制 `file`、`url`、`remote`、`s3` 等外部访问，不能只依赖界面拦截。
-- **SelectDB / Doris 只读接入**　基于 MySQL 协议连接 FE（默认端口 9030），用户名默认 `root`，连接配置强制只读且不提供写入开关。表、视图与字段来自 `information_schema`；查询只接受单条 SELECT、WITH、SHOW、DESCRIBE、EXPLAIN 等只读语句，并复用统一的关键词过滤。SelectDB / Doris 查询不开启只读事务，也不具备传统行锁与一致性快照语义，必须使用数据库侧的最小权限账号，并限制外部 Catalog、表函数及 S3/HDFS 等外部访问。不支持变更工单、数据同步、数据比对、备份恢复、自动建表与执行计划分析。
+- **ClickHouse 接入（默认只读，可选变更写入）**　协议可选 Native（默认端口 9000）或 HTTP（默认 8123），用户名和库名默认为 `default`，TLS 设置沿用资产配置。新建连接默认只读；非生产连接可显式关闭只读模式，并通过变更工单执行单表 INSERT、UPDATE、DELETE。UPDATE、DELETE 改写为带 `SETTINGS mutations_sync = 2` 的 `ALTER TABLE ... UPDATE/DELETE` 同步 mutation，执行后核对命中行数与表行数；直写无事务、无自动备份、不支持一键回滚，状态为 unknown 时须先人工核对目标数据。表、视图和字段来自 `system.columns` 与 `system.tables`，隐藏 MATERIALIZED VIEW 的内部 `.inner` 表。查询只接受单条 SELECT、WITH、SHOW、DESCRIBE、EXPLAIN 等只读语句，并复用统一的关键词过滤；ClickHouse 没有只读事务，且表函数可访问外部资源，必须在数据库侧使用最小权限账号并限制 `file`、`url`、`remote`、`s3` 等外部访问，不能只依赖界面拦截。支持作为只读同步源，不支持作为同步目标、数据比对、结构修复、自动建表与备份恢复。
+- **SelectDB / Doris 接入（默认只读，可选变更写入）**　基于 MySQL 协议连接 FE（默认端口 9030），用户名默认 `root`。新建连接默认只读；非生产连接可显式关闭只读模式，并通过变更工单执行单表 INSERT、UPDATE、DELETE。UPDATE、DELETE 仅允许 UNIQUE KEY 表且 WHERE 必须覆盖完整 Key 列；UNIQUE KEY 表 INSERT 必须显式填写完整 Key 列并拒绝覆盖已存在主键，避免把 Upsert 当作新增；Duplicate Key 等其他表不支持更新与删除。直写无事务、无自动备份、不支持一键回滚，状态为 unknown 时须先人工核对目标数据。表、视图与字段来自 `information_schema`；查询只接受单条 SELECT、WITH、SHOW、DESCRIBE、EXPLAIN 等只读语句，并复用统一的关键词过滤。SelectDB / Doris 查询不开启只读事务，也不具备传统行锁与一致性快照语义，必须使用数据库侧的最小权限账号，并限制外部 Catalog、表函数及 S3/HDFS 等外部访问。不支持数据同步、数据比对、结构修复、备份恢复、自动建表与执行计划分析。
 - **Elasticsearch 只读接入**　默认端口 9200，使用 HTTP/HTTPS 与 Basic 认证；用户名和密码必须同时填写，或都留空使用无认证接入，TLS 默认开启并验证系统根证书。`database` 为可选的默认索引或索引模式（留空表示全部索引，只允许字母、数字、点、下划线、星号和连字符，长度 1–256，不能以 `-` 或 `_` 开头）。工作台只提供受控的只读命令（输入 `HELP` 查看）：`CLUSTER`、`NODES`、`CAT INDICES [LIMIT n]`、`MAPPING [index]`、`COUNT <index>`、`SEARCH <index> [LIMIT n]`；不支持任意 REST 请求、`_search` DSL、聚合、写入、删除或索引管理。表结构树从 `_mapping` 读取索引和字段，默认隐藏点开头的系统索引，仅当默认索引或查询显式以点开头时才列出。`SEARCH` 返回 `_index`、`_id`、`_source` 三列，单次最多 100 条，`_source` 可能包含敏感文档内容。Elasticsearch 没有表级事务快照，不支持变更工单、数据同步、数据比对、备份恢复、自动建表、执行计划分析、自动化检查及整表导出。
 - **Kafka 命令接入**　默认端口 9092，认证可选无认证（PLAINTEXT 或 TLS）、SASL/PLAIN、SCRAM-SHA-256 或 SCRAM-SHA-512，启用 SASL 时必须填写用户名和密码；TLS 使用系统根证书验证 Broker 主机名。工作台提供受控的集群、主题、消费组与抽样命令（输入 `HELP` 查看），不提供任意协议请求；表结构树列出主题，点击主题生成 `MESSAGES <topic> LIMIT 10`。非生产可写连接允许创建、删除主题，调整分区数和修改主题配置，每条写入命令需再次确认并在 60 秒内输入完整连接名；`__` 开头的内部主题禁止删除或修改。读取消息与查看元数据不会创建消费组，`MESSAGES` 默认读取各分区最新 10 条，单次最多 100 条，值按 UTF-8 文本或 base64 展示，超过 64 KiB 的单元会截断。平台不包含消息生产、消费组位点重置、ACL 或 Schema Registry 管理，集群权限仍由使用的 Kafka 账号控制。
 - **MongoDB 只读接入**　默认端口 27017，单节点直连并关闭自动重试写入；用户名与密码必须同时填写或都留空使用无认证接入（认证源固定为 `admin`），TLS 使用系统根证书验证。`database` 为默认数据库，留空默认 `test`，不能包含 `/ \ . " $ * < > : | ?` 等字符（最长 256 字节）。连接强制只读且不提供写入开关。工作台仅接受受控的 mongosh 风格只读命令（输入 `help` 查看）：`show dbs/collections`、`db.stats()`、`db.serverStatus()`、`db.currentOp()`、`find`/`findOne`/`countDocuments`/`estimatedDocumentCount`/`distinct`/`aggregate`/`getIndexes`/`stats`，以及只读白名单内的 `db.runCommand()`；`find` 默认返回 200 条、最多 1000 条，聚合管道禁止 `$out`、`$merge`、`$function`、`$accumulator` 及 `$lookup` 内嵌写入等危险阶段，不接受 `$where` 等服务端脚本。集合结构通过采样每个集合最多 50 条文档推断字段类型，隐藏 `system.*` 集合；集合超过 5000 个或字段超过 20000 个时停止加载结构。结果不提供整表导出，不支持变更工单、数据同步、数据比对、备份恢复、自动建表、执行计划分析与自动化检查。
@@ -130,13 +130,13 @@ DATADECK_ADMIN_PASSWORD='<至少 12 个字符的随机密码>' ./datadeck
 
 ## 变更工单
 
-打开[变更工单](http://127.0.0.1:7788/#changes)，选择「新建演练工单」即可在隔离的 `sync_demo` 上演练。也可从工作台运行受支持的写语句，平台会带入选中的 SQL 和连接，等待评估。直接调用 `/api/query` 不能提交 SQL 写入。ClickHouse、SelectDB / Doris、Elasticsearch、MongoDB、RabbitMQ 和 RocketMQ 均为只读接入，不支持写入或变更工单（MongoDB、RabbitMQ 和 RocketMQ 不提供 SQL 写语句）。
+打开[变更工单](http://127.0.0.1:7788/#changes)，选择「新建演练工单」即可在隔离的 `sync_demo` 上演练。也可从工作台运行受支持的写语句，平台会带入选中的 SQL 和连接，等待评估。直接调用 `/api/query` 不能提交 SQL 写入。MySQL、PostgreSQL 与 SQLite 的可写连接走原有事务备份流程；ClickHouse、SelectDB / Doris 默认只读，非生产连接可显式开启变更工单写入；Elasticsearch、MongoDB、RabbitMQ 和 RocketMQ 始终只读，不支持变更工单（MongoDB、RabbitMQ 和 RocketMQ 不提供 SQL 写语句）。
 
-1. **评估风险**。选择已连接的非生产可写 MySQL、PostgreSQL 或演练库。支持单行 `INSERT INTO 表 (列, ...) VALUES (常量, ...)`、`UPDATE 表 SET 列 = 常量 WHERE 列 = 常量` 和 `DELETE FROM 表 WHERE 列 = 常量`。多个等值条件用 AND 连接。仅支持普通英文标识符、数字、单引号字符串及写入值 NULL，字符串内的单引号用两个单引号表示。PostgreSQL 未指定模式时使用 public。单条上限 32 KiB。
-2. **核对影响**。更新和删除必须命中 1 至 1000 行。拒绝修改主键、未按主键定位的整表修改、多语句、手写 DDL、表达式、子查询和跨表写入。删除及不按完整主键定位的更新标为高风险。仅允许可以备份并恢复的普通表，拒绝可检测到的触发器和被外键引用的表。评估和复核需要读取整张表，执行及回滚会锁表，适用于维护窗口内的小表。MySQL 需 InnoDB 和严格模式，归档和变更会话使用 UTC。
+1. **评估风险**。选择已连接的非生产可写 MySQL、PostgreSQL、SQLite、ClickHouse、SelectDB / Doris 或演练库。支持单行 `INSERT INTO 表 (列, ...) VALUES (常量, ...)`、`UPDATE 表 SET 列 = 常量 WHERE 列 = 常量` 和 `DELETE FROM 表 WHERE 列 = 常量`。多个等值条件用 AND 连接。仅支持普通英文标识符、数字、单引号字符串及写入值 NULL，字符串内的单引号用两个单引号表示。PostgreSQL 未指定模式时使用 public。单条上限 32 KiB。ClickHouse 的更新/删除以同步 mutation 执行；SelectDB / Doris 仅允许 Unique Key 表更新/删除且条件必须覆盖完整 Key 列，Unique Key 表插入必须填写完整 Key 并拒绝覆盖已有主键（不做 Upsert）。
+2. **核对影响**。更新和删除必须命中 1 至 1000 行。拒绝修改主键、未按主键定位的整表修改、多语句、手写 DDL、表达式、子查询和跨表写入。删除及不按完整主键定位的更新标为高风险。MySQL、PostgreSQL 与 SQLite 仅允许可以备份并恢复的普通表，拒绝可检测到的触发器和被外键引用的表，评估和复核读取整张表，执行及回滚会锁表；ClickHouse 与 SelectDB / Doris 只读取表行数与条件命中数，不提供可回滚事务或自动备份。MySQL 需 InnoDB 和严格模式，归档和变更会话使用 UTC。
 3. **提交与复核**。填写申请人和原因，复核人查看原文和命中行数，填写不同署名与审批意见，可通过或驳回。待审批和待执行均可撤销。工单提交后 30 分钟内有效，断开或重启失效。可设置服务端 `DATADECK_CHANGE_APPROVAL_KEY` 要求审批时输入独立口令，默认未设置。团队模式要求不同的管理员账号。个人模式统一以 `admin` 记录，复核时必须重新输入当前登录密码（设置审批口令时则输入口令），不再要求第二名署名。管理员有重置其他成员密码的权限，正式审批仍需走组织流程。
-4. **备份并执行**。填写操作人和完整连接名。服务端与同步、修复、恢复共用目标写入互斥，重新核对连接、语句、表结构及数据。无论备份页的可选开关如何，都会先创建并校验本地整表保护备份。备份或执行前审计保存失败会停止变更。服务端从列名和绑定参数重新生成 SQL，事务内核对数据和影响行数，失败时请求回滚。超时、连接中断或结果待核实时，请核对目标数据与备份，禁止直接重试。
-5. **撤销已提交变更**。点「预览回滚」，核对备份、现有行数和恢复 SQL，5 分钟内输入操作人及完整连接名确认。将先保护当前表，再在事务中整表恢复并回读校验。工单回滚要求原目标、原备份和变更后数据指纹匹配，发现后续写入时停止，需另行对账。不会回退自增计数、序列或外部副作用。不要在回滚期内删除保护备份。
+4. **备份并执行**。填写操作人和完整连接名。服务端与同步、修复、恢复共用目标写入互斥，重新核对连接、语句、表结构及数据。MySQL、PostgreSQL 与 SQLite 无论备份页的可选开关如何，都会先创建并校验本地整表保护备份，事务内核对数据和影响行数，失败时请求回滚。ClickHouse 与 SelectDB / Doris 的直写跳过保护备份，以带参数的语句单次执行并核对命中/表行数，不提供事务与自动回滚；执行前审计保存失败仍会停止变更。超时、连接中断或结果待核实时，请核对目标数据与执行结果，禁止直接重试。
+5. **撤销已提交变更**。MySQL、PostgreSQL 与 SQLite 可点「预览回滚」，核对备份、现有行数和恢复 SQL，5 分钟内输入操作人及完整连接名确认。将先保护当前表，再在事务中整表恢复并回读校验。工单回滚要求原目标、原备份和变更后数据指纹匹配，发现后续写入时停止，需另行对账。不会回退自增计数、序列或外部副作用。不要在回滚期内删除保护备份。ClickHouse 与 SelectDB / Doris 的直写工单不支持预览回滚或自动回滚，只保留参数化语句与审计记录，需要修正时请新建变更工单并先核对目标数据。
 
 **预约执行** 在已审批工单内填写操作人、完整连接名和浏览器本地时间，点击「确认预约执行」。只允许在原 30 分钟有效期内执行一次，留空则按原流程立即执行。预约开始前可撤销整张工单。到点再次校验连接、权限、互斥、表结构与数据并执行保护备份。错过时间超过 30 秒、断开连接或服务重启均不补跑，失败不自动重试。生产资产仍禁止写入。
 
@@ -198,7 +198,7 @@ ClickHouse 源表映射到 MySQL 或 PostgreSQL 时，整数、浮点、Bool、S
 
 打开[数据比对](http://127.0.0.1:7788/#compare)，或从同步任务详情跳转到对应表。一次选择一张同名表，两端都可使用只读连接。示例选择 `shop_demo` → `sync_demo` 的 `products`，点击「开始比对」。初始两端各 12 行，其中 10 行相同。目标缺少 `id=12`，`id=2` 的价格不同，仅目标有 `id=99`，还缺一个普通索引。修复数据和变更结构分别预览、分别确认，成功后自动重新比对。
 
-ClickHouse 与 SelectDB / Doris 不参与数据比对、修复和结构变更：ClickHouse 排序键不是唯一约束，也没有事务快照；SelectDB / Doris 为只读接入，不提供结构迁移与数据修复。Elasticsearch 没有表、主键与结构迁移语义，Kafka 是消息日志，MongoDB 是文档模型、没有固定的表结构与 SQL 快照语义，RabbitMQ 和 RocketMQ 是消息队列、没有表快照，均不参与表结构比对、数据比对、修复和结构变更。
+ClickHouse 与 SelectDB / Doris 不参与数据比对、修复和结构变更：ClickHouse 排序键不是唯一约束，也没有事务快照；SelectDB / Doris 不提供结构迁移与数据修复，其变更工单写入仅覆盖单表 DML，不能替代数据比对与修复。Elasticsearch 没有表、主键与结构迁移语义，Kafka 是消息日志，MongoDB 是文档模型、没有固定的表结构与 SQL 快照语义，RabbitMQ 和 RocketMQ 是消息队列、没有表快照，均不参与表结构比对、数据比对、修复和结构变更。
 
 - 比对按源表列名对齐，按主键有序读取两端快照。支持整数、文本、UUID、二进制、日期时间主键及其组合。每 500 个主键校验一块，分块按两端主键并集计算，同时逐行核对各列。SQL NULL 与空字符串分开处理，整数和定点数避免转成浮点数。没有主键、主键不一致、字段不匹配时，只提供行数与结构结果。
 - 明细每类最多显示 100 行、每行 12 个字段，长值最多显示 160 个字符。统计覆盖已完成的整表扫描。两端快照各自建立，数据范围受账号可见性影响。并发写入、排序规则、JSON 文本表示、时区和浮点精度可能影响结果。对账前建议暂停写入或对齐两端数据时间点。
@@ -216,7 +216,7 @@ ClickHouse 与 SelectDB / Doris 不参与数据比对、修复和结构变更：
 
 打开[备份恢复](http://127.0.0.1:7788/#backup)。本地演练可以选 `shop_demo` 的 `products`、`inventory` 两张表，立即备份，点「恢复」并预览到 `sync_demo`。初始状态下，前者将覆盖原有的 12 行，后者将新建并写入 4 行。展开表名查看 DDL 和参数化写入 SQL。取消预览不会执行变更。
 
-- **备份范围**支持 MySQL InnoDB、PostgreSQL 独立普通表和 SQLite 示例库；ClickHouse、Kafka、Redis、SelectDB / Doris、Elasticsearch、MongoDB、RabbitMQ 与 RocketMQ 不参与备份恢复（ClickHouse 无一致性事务快照且未启用写入恢复，Kafka 不提供表级归档，SelectDB / Doris 为只读接入，Elasticsearch、MongoDB 与 RocketMQ 不提供表级归档与写入恢复，RabbitMQ 为只读管理接口）。整库按运行时账号可见的普通表清单处理，指定表计划固定选表。读取同一份只读快照，按表流式压缩，包含行数据和可重建的字段、主键、索引、默认值及注释。MySQL 归档专用会话使用 UTC 读写 TIMESTAMP。归档生成后回读文件核对 SHA-256。
+- **备份范围**支持 MySQL InnoDB、PostgreSQL 独立普通表和 SQLite 示例库；ClickHouse、Kafka、Redis、SelectDB / Doris、Elasticsearch、MongoDB、RabbitMQ 与 RocketMQ 不参与备份恢复（ClickHouse 无一致性事务快照且未启用备份与写入恢复，Kafka 不提供表级归档，SelectDB / Doris 不提供一致性事务快照与自动备份恢复，Elasticsearch、MongoDB 与 RocketMQ 不提供表级归档与写入恢复，RabbitMQ 为只读管理接口）。整库按运行时账号可见的普通表清单处理，指定表计划固定选表。读取同一份只读快照，按表流式压缩，包含行数据和可重建的字段、主键、索引、默认值及注释。MySQL 归档专用会话使用 UTC 读写 TIMESTAMP。归档生成后回读文件核对 SHA-256。
 - 这是逻辑备份，排除视图、触发器、外键、权限、序列当前值等对象，不包含 Redis、binlog 或 WAL。遇到 PostgreSQL 继承、分区、规则、启用行级安全的表，或无法重建的结构会停止。请避免备份期间改表。整库上限与结构浏览一致，最多加载 2 万个字段，单表至多 512 列。
 - **计划和清理**按服务端本地时间每天执行，创建即启用，服务必须在线。保留 1 至 100 份，成功后只清理同一计划超额的本地旧副本。手动和保护备份需手动清理，删除计划不删归档。断开源连接或重启服务后需重新启用。一次只运行一个归档、传输或恢复任务，后台任务限时 2 小时。
 - **恢复**只允许同引擎可写连接，演示库仅能恢复到 `sync_demo`。可选整个归档或其中部分表。恢复预览会读取整个归档和所选目标表，限时 60 秒。确认目标、表名、覆盖行数和 SQL 后，在 5 分钟内输入目标连接名。一次性确认绑定本次预览，执行前再次校验归档、结构和内容，同样行数下的值变化也会拦截。
@@ -260,7 +260,7 @@ ClickHouse 与 SelectDB / Doris 不参与数据比对、修复和结构变更：
 
 临时连接及一次性密码仅在运行时使用。已保存的资产按上述设置保留。页面刷新后可使用仍在线的连接。两种模式的执行历史都仅保存在当前页面内存中，最多 100 条。个人模式下手动收藏的命令、连接名和偏好明文存放在浏览器 localStorage，切换团队模式不会删除以前的浏览器数据。收藏中请勿包含凭据。导出文件不做脱敏，CSV 对可能被识别为公式的文本加单引号，NULL 输出为空，JSON 保留 null。超出 JavaScript 安全整数范围的整数输出为字符串。
 
-MySQL 和 PostgreSQL 查询通过数据库只读事务执行，内置 SQLite 使用 query_only；ClickHouse 和 SelectDB / Doris 没有只读事务，只依靠单条只读语句检查、连接配置强制只读和数据库侧账号权限，务必使用只读账号：ClickHouse 需限制 `file`、`url`、`remote`、`s3` 等外部表函数，SelectDB / Doris 需限制外部 Catalog、表函数与写入权限。Elasticsearch 仅通过受控的只读 HTTP 命令访问，不提供 SQL 写语句或任意 REST 请求，但仍应使用只读集群账号，并通过索引权限限制可读索引范围。命令检查是保守的关键词过滤，会拒绝正文含分号、部分敏感函数、事务控制、混合读写的 SQL，字符串或注释中的关键词也可能误判。支持常见 SELECT、WITH、SHOW、DESCRIBE、EXPLAIN。执行间不保持固定会话，不支持交互式事务。只读检查无法消除所有函数、扩展或资源消耗风险，权限应由数据库账号、Redis ACL 与 Elasticsearch 角色限制。
+MySQL 和 PostgreSQL 查询通过数据库只读事务执行，内置 SQLite 使用 query_only；ClickHouse 和 SelectDB / Doris 没有只读事务：只读连接依靠单条只读语句检查和数据库侧只读账号；非生产连接显式关闭只读后，写语句只能在变更工单中执行，平台拒绝混合读写与 DDL，但仍必须使用按需授权的最小权限账号。ClickHouse 需限制 `file`、`url`、`remote`、`s3` 等外部表函数；SelectDB / Doris 需限制外部 Catalog、表函数与超出需要的写入权限。Elasticsearch 仅通过受控的只读 HTTP 命令访问，不提供 SQL 写语句或任意 REST 请求，但仍应使用只读集群账号，并通过索引权限限制可读索引范围。命令检查是保守的关键词过滤，会拒绝正文含分号、部分敏感函数、事务控制、混合读写的 SQL，字符串或注释中的关键词也可能误判。支持常见 SELECT、WITH、SHOW、DESCRIBE、EXPLAIN。执行间不保持固定会话，不支持交互式事务。只读检查无法消除所有函数、扩展或资源消耗风险，权限应由数据库账号、Redis ACL 与 Elasticsearch 角色限制。
 
 MongoDB 工作台仅接受受控的只读命令，解析与拒绝规则见 [mongodb.go](mongodb.go) 和 [mongodb_parse.go](mongodb_parse.go)，不提供写语句或任意 `runCommand`；但 MongoDB 没有只读事务，`$where`、`$function`、`$accumulator` 等服务端脚本及危险聚合阶段会被拦截，仍应使用仅有 `read` 权限的账号，并限制可读库与集合。`find` 会返回文档内容，可能包含敏感数据；执行超时与资源消耗由服务端与账号权限控制。
 

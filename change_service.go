@@ -322,7 +322,11 @@ func (s *changeService) claim(id string, in changeRequest, src *source) (changeR
 		if r.Status != expected || r.Source != src.Info.ID {
 			return r, errChangeStatus
 		}
-		r.mark("running", in.Actor, "开始验证数据并生成保护备份")
+		if directChangeKind(src.Info.Kind) {
+			r.mark("running", in.Actor, "开始验证数据并执行变更（无事务与自动备份）")
+		} else {
+			r.mark("running", in.Actor, "开始验证数据并生成保护备份")
+		}
 	} else {
 		if r.Status != "success" || in.Token == "" || r.token != in.Token || r.rollback.req.Target != src.Info.ID || !r.rollback.expires.After(time.Now()) {
 			return r, errChangeStatus
@@ -336,6 +340,10 @@ func (s *changeService) execute(ctx context.Context, id string, in changeRequest
 	if !eligibleChange(src) {
 		return nil, readOnlyChange
 	}
+	direct := directChangeKind(src.Info.Kind)
+	if in.Action == "rollback" && direct {
+		return nil, errChangeStatus
+	}
 	if err := s.h.jobs.reserveWrite(src); err != nil {
 		return nil, err
 	}
@@ -346,31 +354,35 @@ func (s *changeService) execute(ctx context.Context, id string, in changeRequest
 	}
 	rollback := in.Action == "rollback"
 	b := s.h.backups
-	op := "protect"
-	if rollback {
-		op = "restore"
-	}
-	b.mu.Lock()
-	err = b.reserve(backupOperation{Kind: op, SourceName: r.Name, sourceID: src.Info.ID})
-	b.mu.Unlock()
-	if err == nil {
+	if direct {
+		err = s.apply(ctx, &r, src)
+	} else {
+		op := "protect"
 		if rollback {
-			b.mu.Lock()
-			_, e := b.entry(r.Backup)
-			b.mu.Unlock()
-			if err = validRestore(e, src); err == nil {
-				if _, err = b.restore(ctx, src, e, r.rollback); err != nil {
-					if errors.Is(err, errRestoreUnknown) {
-						err = errChangeUnknown
-					} else {
-						err = errors.New("恢复未完成，请检查备份和当前数据")
+			op = "restore"
+		}
+		b.mu.Lock()
+		err = b.reserve(backupOperation{Kind: op, SourceName: r.Name, sourceID: src.Info.ID})
+		b.mu.Unlock()
+		if err == nil {
+			if rollback {
+				b.mu.Lock()
+				_, e := b.entry(r.Backup)
+				b.mu.Unlock()
+				if err = validRestore(e, src); err == nil {
+					if _, err = b.restore(ctx, src, e, r.rollback); err != nil {
+						if errors.Is(err, errRestoreUnknown) {
+							err = errChangeUnknown
+						} else {
+							err = errors.New("恢复未完成，请检查备份和当前数据")
+						}
 					}
 				}
+			} else {
+				err = s.apply(ctx, &r, src)
 			}
-		} else {
-			err = s.apply(ctx, &r, src)
+			b.finish("变更工单保护操作完成", err)
 		}
-		b.finish("变更工单保护操作完成", err)
 	}
 	switch {
 	case errors.Is(err, errChangeUnknown):
@@ -382,7 +394,11 @@ func (s *changeService) execute(ctx context.Context, id string, in changeRequest
 	case rollback:
 		r.mark("rolledback", in.Actor, "已恢复变更前的表数据并回读校验")
 	default:
-		r.mark("success", in.Actor, fmt.Sprintf("事务已提交，实际影响 %d 行", r.Affected))
+		if direct {
+			r.mark("success", in.Actor, fmt.Sprintf("变更已执行，实际影响 %d 行（无事务与自动备份）", r.Affected))
+		} else {
+			r.mark("success", in.Actor, fmt.Sprintf("事务已提交，实际影响 %d 行", r.Affected))
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -395,6 +411,13 @@ func (s *changeService) apply(ctx context.Context, r *changeRecord, src *source)
 	a, err := assessChange(ctx, src, r.statement)
 	if err != nil || a.digest != r.digest {
 		return changedTarget
+	}
+	if directChangeKind(src.Info.Kind) {
+		if time.Now().After(r.Expires) {
+			return changedTarget
+		}
+		r.Affected, err = a.applyDirect(ctx, src)
+		return err
 	}
 	b := s.h.backups
 	e, err := b.capture(ctx, src, backupRequest{Source: src.Info.ID, Scope: "selected", Tables: []selection{a.plan.target}}, "safety", "")
