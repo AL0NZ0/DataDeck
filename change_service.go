@@ -395,7 +395,7 @@ func (s *changeService) execute(ctx context.Context, id string, in changeRequest
 		r.mark("rolledback", in.Actor, "已恢复变更前的表数据并回读校验")
 	default:
 		if direct {
-			r.mark("success", in.Actor, fmt.Sprintf("变更已执行，实际影响 %d 行（无事务与自动备份）", r.Affected))
+			r.mark("success", in.Actor, fmt.Sprintf("变更已执行，回读校验通过，预计影响 %d 行（无事务与自动备份）", r.Affected))
 		} else {
 			r.mark("success", in.Actor, fmt.Sprintf("事务已提交，实际影响 %d 行", r.Affected))
 		}

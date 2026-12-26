@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"net"
 	"os"
@@ -51,7 +52,7 @@ func chTestDatabase() string {
 }
 
 func TestClickHouseIntegration(t *testing.T) {
-	if os.Getenv("DATADECK_TEST_CLICKHOUSE") == "" {
+	if os.Getenv("DATADECK_TEST_CLICKHOUSE") != "1" {
 		t.Skip("set DATADECK_TEST_CLICKHOUSE=1 with a reachable ClickHouse to run")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -61,31 +62,22 @@ func TestClickHouseIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open setup: %v", err)
 	}
-	cleanup := func() {
-		for _, stmt := range []string{
-			"DROP VIEW IF EXISTS tenant_daily", "DROP VIEW IF EXISTS recent_events",
-			"DROP TABLE IF EXISTS events", "DROP TABLE IF EXISTS orders",
-		} {
-			_, _ = admin.db.Exec(stmt)
-		}
-	}
-	cleanup()
+	t.Cleanup(admin.close)
+	prefix := "dd_" + strings.ToLower(rand.Text()) + "_"
+	eventsName, ordersName := prefix+"events", prefix+"orders"
+	recentName, dailyName := prefix+"recent", prefix+"daily"
+	createCHFixture(t, ctx, admin, eventsName, "CREATE TABLE "+eventsName+" (id UInt64, tenant LowCardinality(String), amount Decimal(18,2), created_at DateTime64(3,'UTC'), tags Array(String), note Nullable(String), day Date MATERIALIZED toDate(created_at)) ENGINE=MergeTree ORDER BY (tenant, id)")
+	createCHFixture(t, ctx, admin, ordersName, "CREATE TABLE "+ordersName+" (id UInt64, event_id UInt64, status String, created_at DateTime) ENGINE=MergeTree ORDER BY id")
+	createCHFixture(t, ctx, admin, recentName, "CREATE VIEW "+recentName+" AS SELECT id, tenant, amount, created_at FROM "+eventsName)
+	createCHFixture(t, ctx, admin, dailyName, "CREATE MATERIALIZED VIEW "+dailyName+" ENGINE = SummingMergeTree ORDER BY tenant AS SELECT tenant, toDate(created_at) AS day, sum(amount) AS total FROM "+eventsName+" GROUP BY tenant, day")
 	for _, stmt := range []string{
-		"CREATE TABLE events (id UInt64, tenant LowCardinality(String), amount Decimal(18,2), created_at DateTime64(3,'UTC'), tags Array(String), note Nullable(String), day Date MATERIALIZED toDate(created_at)) ENGINE=MergeTree ORDER BY (tenant, id)",
-		"CREATE TABLE orders (id UInt64, event_id UInt64, status String, created_at DateTime) ENGINE=MergeTree ORDER BY id",
-		"CREATE VIEW recent_events AS SELECT id, tenant, amount, created_at FROM events",
-		"CREATE MATERIALIZED VIEW tenant_daily ENGINE = SummingMergeTree ORDER BY tenant AS SELECT tenant, toDate(created_at) AS day, sum(amount) AS total FROM events GROUP BY tenant, day",
-		"INSERT INTO events (id, tenant, amount, created_at, tags, note) VALUES (1,'acme',12.50,'2026-01-02 03:04:05.678',['a','b'],'note'),(2,'beta',0.01,'2026-01-03 00:00:00.000',[],NULL),(3,'acme',99.99,'2026-02-01 12:30:00.250',['x'],'n')",
-		"INSERT INTO orders VALUES (1,1,'paid','2026-01-02 03:04:05'),(2,2,'open','2026-01-03 00:00:00')",
+		"INSERT INTO " + eventsName + " (id, tenant, amount, created_at, tags, note) VALUES (1,'acme',12.50,'2026-01-02 03:04:05.678',['a','b'],'note'),(2,'beta',0.01,'2026-01-03 00:00:00.000',[],NULL),(3,'acme',99.99,'2026-02-01 12:30:00.250',['x'],'n')",
+		"INSERT INTO " + ordersName + " VALUES (1,1,'paid','2026-01-02 03:04:05'),(2,2,'open','2026-01-03 00:00:00')",
 	} {
 		if _, err := admin.db.ExecContext(ctx, stmt); err != nil {
-			admin.close()
-			cleanup()
-			t.Fatalf("seed %q: %v", stmt, err)
+			t.Fatalf("seed ClickHouse tables: %v", err)
 		}
 	}
-	t.Cleanup(func() { cleanup(); admin.close() })
-
 	for _, tc := range []struct {
 		proto, key, def string
 	}{
@@ -116,7 +108,7 @@ func TestClickHouseIntegration(t *testing.T) {
 					t.Errorf("inner table leaked: %s", tb.Name)
 				}
 			}
-			events, ok := byName["events"]
+			events, ok := byName[eventsName]
 			if !ok || events.View || events.Engine != "MergeTree" || len(events.Fields) != 7 {
 				t.Fatalf("events=%+v", events)
 			}
@@ -124,21 +116,21 @@ func TestClickHouseIntegration(t *testing.T) {
 			if day.Name != "day" || !day.Generated {
 				t.Errorf("materialized column not flagged: %+v", day)
 			}
-			if byName["orders"].View || len(byName["orders"].Fields) != 4 {
-				t.Errorf("orders=%+v", byName["orders"])
+			if byName[ordersName].View || len(byName[ordersName].Fields) != 4 {
+				t.Errorf("orders=%+v", byName[ordersName])
 			}
-			if !byName["recent_events"].View || !byName["tenant_daily"].View {
+			if !byName[recentName].View || !byName[dailyName].View {
 				t.Errorf("views not detected: %+v", byName)
 			}
 
-			res, err := src.run(ctx, query{Text: "SELECT id, tenant, amount, created_at, tags, note, day FROM events ORDER BY id LIMIT 3", Limit: 100, Timeout: 10})
+			res, err := src.run(ctx, query{Text: "SELECT id, tenant, amount, created_at, tags, note, day FROM " + eventsName + " ORDER BY id LIMIT 3", Limit: 100, Timeout: 10})
 			if err != nil {
 				t.Fatalf("select: %v", err)
 			}
 			if len(res.Columns) != 7 || len(res.Rows) != 3 || res.Rows[0][0] == "" {
 				t.Fatalf("result=%+v", res)
 			}
-			if _, err := src.run(ctx, query{Text: "INSERT INTO events (id, tenant) VALUES (9999, 'x')", Limit: 100, Timeout: 10}); err == nil {
+			if _, err := src.run(ctx, query{Text: "INSERT INTO " + eventsName + " (id, tenant) VALUES (9999, 'x')", Limit: 100, Timeout: 10}); err == nil {
 				t.Fatal("write accepted on read-only ClickHouse source")
 			}
 			rw, err := openSource(ctx, config{Kind: "clickhouse", Name: "rw", Host: host, Port: port, User: user, Password: pass, Database: chTestDatabase(), Protocol: tc.proto, Writable: true})
@@ -155,7 +147,7 @@ func TestClickHouseIntegration(t *testing.T) {
 			if _, err := readShape(ctx, src, events); err == nil || !strings.Contains(err.Error(), "MATERIALIZED") {
 				t.Fatalf("events shape error=%v", err)
 			}
-			shape, err := readShape(ctx, src, byName["orders"])
+			shape, err := readShape(ctx, src, byName[ordersName])
 			if err != nil {
 				t.Fatalf("orders shape: %v", err)
 			}
@@ -185,7 +177,7 @@ func TestClickHouseIntegration(t *testing.T) {
 			if rep.Health.Score == 0 {
 				t.Errorf("inspection health=%+v items=%+v", rep.Health, rep.Items)
 			}
-			nodes, err := explainQuery(ctx, src, "SELECT tenant, count() FROM events GROUP BY tenant ORDER BY count() DESC LIMIT 5")
+			nodes, err := explainQuery(ctx, src, "SELECT tenant, count() FROM "+eventsName+" GROUP BY tenant ORDER BY count() DESC LIMIT 5")
 			if err != nil || len(nodes) == 0 {
 				t.Errorf("explain nodes=%d err=%v", len(nodes), err)
 			}
@@ -200,7 +192,7 @@ func TestClickHouseIntegration(t *testing.T) {
 			if status, _ := checkQuery(ctx, src, automationSpec{SQL: "SELECT count() FROM system.processes", Measure: "scalar"}); status != "ok" {
 				t.Errorf("scalar check status=%s", status)
 			}
-			if status, _ := checkQuery(ctx, src, automationSpec{SQL: "SELECT * FROM events"}); status != "ok" {
+			if status, _ := checkQuery(ctx, src, automationSpec{SQL: "SELECT * FROM " + eventsName}); status != "ok" {
 				t.Errorf("row count check status=%s", status)
 			}
 		})
@@ -210,7 +202,7 @@ func TestClickHouseIntegration(t *testing.T) {
 // TestClickHouseSyncIntegration copies a plain ClickHouse table into the
 // SQLite sync demo target through the full sync job pipeline.
 func TestClickHouseSyncIntegration(t *testing.T) {
-	if os.Getenv("DATADECK_TEST_CLICKHOUSE") == "" {
+	if os.Getenv("DATADECK_TEST_CLICKHOUSE") != "1" {
 		t.Skip("set DATADECK_TEST_CLICKHOUSE=1 with a reachable ClickHouse to run")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -221,25 +213,13 @@ func TestClickHouseSyncIntegration(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 	t.Cleanup(ch.close)
-	const tbl = "dd_sync_probe"
-	if _, err := ch.db.ExecContext(ctx, "DROP TABLE IF EXISTS "+tbl); err != nil {
-		t.Fatalf("drop: %v", err)
-	}
-	if _, err := ch.db.ExecContext(ctx, `CREATE TABLE `+tbl+` (id UInt64, order_no String, customer Nullable(String), amount Decimal(18,2), status LowCardinality(String), created_at DateTime64(3, 'UTC')) ENGINE=MergeTree ORDER BY id`); err != nil {
-		t.Fatalf("create ch table: %v", err)
-	}
+	h, s := testSync(t, "")
+	tbl := "dd_sync_" + strings.ToLower(rand.Text())
+	createCHFixture(t, ctx, ch, tbl, `CREATE TABLE `+tbl+` (id UInt64, order_no String, customer Nullable(String), amount Decimal(18,2), status LowCardinality(String), created_at DateTime64(3, 'UTC')) ENGINE=MergeTree ORDER BY id`)
 	if _, err := ch.db.ExecContext(ctx, `INSERT INTO `+tbl+` VALUES (1,'A-1','张三',12.50,'已完成','2026-01-02 03:04:05.678'),(2,'A-2',NULL,0.01,'待支付','2026-01-03 00:00:00.000'),(3,'A-3','李四',99999.99,'已完成','2026-02-01 12:30:00.250')`); err != nil {
 		t.Fatalf("insert: %v", err)
 	}
 
-	h, s := testSync(t, "")
-	// Register after testSync so this cleanup runs before h.close (t.Cleanup
-	// is LIFO); h.close also closes sources appended to h, including ch.
-	t.Cleanup(func() {
-		if _, err := ch.db.Exec("DROP TABLE IF EXISTS " + tbl); err != nil {
-			t.Errorf("drop clickhouse table: %v", err)
-		}
-	})
 	// The demo sync_demo target only accepts demo sources; flag this throwaway
 	// test source accordingly so the whole job pipeline can be exercised.
 	ch.Info.Demo = true
@@ -249,9 +229,6 @@ func TestClickHouseSyncIntegration(t *testing.T) {
 	target := h.get("sync_demo")
 	if target == nil {
 		t.Fatal("sync_demo missing")
-	}
-	if _, err := target.writer.Exec("DROP TABLE IF EXISTS " + tbl); err != nil {
-		t.Fatalf("drop sqlite: %v", err)
 	}
 	if _, err := target.writer.Exec(`CREATE TABLE ` + tbl + ` (id INTEGER, order_no TEXT, customer TEXT, amount DECIMAL, status TEXT, created_at DATETIME)`); err != nil {
 		t.Fatalf("create sqlite table: %v", err)
@@ -296,4 +273,18 @@ func TestClickHouseSyncIntegration(t *testing.T) {
 	if err != nil || no != "A-1" || cust != "张三" || amt != 12.5 || st != "已完成" || !strings.Contains(created, "2026-01-02") || !strings.Contains(created, "03:04:05.678") {
 		t.Errorf("row1 = %q %q %q %q %q (%v)", no, cust, amount, st, created, err)
 	}
+}
+
+// Register cleanup only after a successful CREATE. Never pre-delete an object
+// in the caller's database. ClickHouse drops views through DROP TABLE too.
+func createCHFixture(t *testing.T, ctx context.Context, src *source, name, stmt string) {
+	t.Helper()
+	if _, err := src.db.ExecContext(ctx, stmt); err != nil {
+		t.Fatalf("create temporary ClickHouse object: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := src.db.Exec("DROP TABLE " + name); err != nil {
+			t.Errorf("cleanup ClickHouse fixture: %v", err)
+		}
+	})
 }

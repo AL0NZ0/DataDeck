@@ -14,6 +14,7 @@ import (
 
 func TestChangeSyntax(t *testing.T) {
 	for _, stmt := range []string{
+		"DELETE FROM products WHERE id=.", "UPDATE products SET price=, WHERE id=1",
 		"DELETE FROM products", "UPDATE products SET price=1", "DELETE FROM products WHERE 1=1",
 		"DROP TABLE products", "TRUNCATE products", "UPDATE products SET price=1 WHERE id=1 OR 1=1",
 		"UPDATE products SET price=1 WHERE id=1; DELETE FROM products", "UPDATE products SET price=(SELECT 1) WHERE id=1",

@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"errors"
 	"net"
 	"os"
 	"strconv"
@@ -129,7 +131,7 @@ func runDirectOrder(t *testing.T, h *hub, src *source, sql string) changeOrder {
 }
 
 func TestDirectClickHouseIntegration(t *testing.T) {
-	if os.Getenv("DATADECK_TEST_CLICKHOUSE") == "" {
+	if os.Getenv("DATADECK_TEST_CLICKHOUSE") != "1" {
 		t.Skip("set DATADECK_TEST_CLICKHOUSE=1 with a reachable ClickHouse to run")
 	}
 	host, port, user, pass := chTestEndpoint(t, "DATADECK_TEST_CLICKHOUSE_NATIVE", "127.0.0.1:19000")
@@ -148,44 +150,51 @@ func TestDirectClickHouseIntegration(t *testing.T) {
 	if err := h.add(src); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		_, _ = src.db.ExecContext(context.Background(), "DROP TABLE IF EXISTS dd_change_direct")
-	})
-	for _, stmt := range []string{
-		"DROP TABLE IF EXISTS dd_change_direct",
-		"CREATE TABLE dd_change_direct (id UInt64, name String, n Int64) ENGINE=MergeTree ORDER BY id",
-		"INSERT INTO dd_change_direct VALUES (1,'a',10),(2,'b',20)",
-	} {
-		if _, err := src.db.ExecContext(ctx, stmt); err != nil {
-			t.Fatalf("fixture %q: %v", stmt, err)
-		}
+	tbl := "dd_change_" + strings.ToLower(rand.Text())
+	createCHFixture(t, ctx, src, tbl, "CREATE TABLE "+tbl+" (id UInt64, name String, n Int64) ENGINE=MergeTree ORDER BY id")
+	if _, err := src.db.ExecContext(ctx, "INSERT INTO "+tbl+" VALUES (1,'a',10),(2,'b',20)"); err != nil {
+		t.Fatalf("seed direct change fixture: %v", err)
 	}
 	setupChanges(t, h)
 	for _, bad := range []string{
-		"UPDATE dd_change_direct SET name='x' WHERE id=999",
-		"UPDATE dd_change_direct SET id=9 WHERE id=1",
-		"INSERT INTO dd_change_direct (id,name) VALUES (4,'d'); DROP TABLE dd_change_direct",
+		"UPDATE " + tbl + " SET name='x' WHERE id=999",
+		"UPDATE " + tbl + " SET id=9 WHERE id=1",
+		"INSERT INTO " + tbl + " (id,name) VALUES (4,'d'); DROP TABLE " + tbl,
 	} {
 		if _, err := assessChange(ctx, src, bad); err == nil {
 			t.Errorf("assessChange accepted %q", bad)
 		}
 	}
-	runDirectOrder(t, h, src, "INSERT INTO dd_change_direct (id,name,n) VALUES (3,'c',30)")
-	runDirectOrder(t, h, src, "UPDATE dd_change_direct SET name='z', n=11 WHERE id=1")
-	runDirectOrder(t, h, src, "DELETE FROM dd_change_direct WHERE id=2")
+	// Keep both counts identical while changing one matched row after review.
+	stale := submitFixture(t, h.changes, src, "DELETE FROM "+tbl+" WHERE id=1")
+	approveFixture(t, h.changes, stale)
+	if _, err := src.db.ExecContext(ctx, "ALTER TABLE "+tbl+" UPDATE n=12 WHERE id=1 SETTINGS mutations_sync=2"); err != nil {
+		t.Fatal(err)
+	}
+	req := changeRequest{Source: src.Info.ID, Actor: "operator", Action: "execute", Confirm: src.Info.Name}
+	if _, err := h.changes.execute(ctx, stale, req); !errors.Is(err, changedTarget) {
+		t.Fatalf("stale direct order: %v", err)
+	}
+	if _, err := h.changes.execute(ctx, stale, req); !errors.Is(err, errChangeStatus) {
+		t.Fatal("stale order can be replayed")
+	}
+	runDirectOrder(t, h, src, "INSERT INTO "+tbl+" (id,name,n) VALUES (3,'c',30)")
+	runDirectOrder(t, h, src, "UPDATE "+tbl+" SET name='z', n=11 WHERE id=1")
+	runDirectOrder(t, h, src, "UPDATE "+tbl+" SET name='z' WHERE name='b'")
+	runDirectOrder(t, h, src, "DELETE FROM "+tbl+" WHERE id=2")
 	var count int64
-	if err := src.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM dd_change_direct").Scan(&count); err != nil || count != 2 {
+	if err := src.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+tbl).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("final ClickHouse rows = %d, err %v, want 2", count, err)
 	}
 	var name string
 	var n int64
-	if err := src.db.QueryRowContext(ctx, "SELECT name, n FROM dd_change_direct WHERE id=1").Scan(&name, &n); err != nil || name != "z" || n != 11 {
+	if err := src.db.QueryRowContext(ctx, "SELECT name, n FROM "+tbl+" WHERE id=1").Scan(&name, &n); err != nil || name != "z" || n != 11 {
 		t.Fatalf("updated ClickHouse row = %q/%d, err %v", name, n, err)
 	}
 }
 
 func TestDirectDorisIntegration(t *testing.T) {
-	if os.Getenv("DATADECK_TEST_DORIS") == "" {
+	if os.Getenv("DATADECK_TEST_DORIS") != "1" {
 		t.Skip("set DATADECK_TEST_DORIS=1 with a reachable Doris FE+BE to run")
 	}
 	endpoint := os.Getenv("DATADECK_TEST_DORIS_ADDR")
@@ -207,20 +216,13 @@ func TestDirectDorisIntegration(t *testing.T) {
 	pass := os.Getenv("DATADECK_TEST_DORIS_PASSWORD")
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	const dbName = "dd_doris_change_test"
+	dbName := "dd_change_" + strings.ToLower(rand.Text())
 	admin, err := openSource(ctx, config{Kind: "doris", Name: "doris-direct-admin", Host: host, Port: port, User: user, Password: pass, Database: "mysql"})
 	if err != nil {
 		t.Fatalf("open Doris admin: %v", err)
 	}
 	t.Cleanup(admin.close)
-	for _, stmt := range []string{"DROP DATABASE IF EXISTS " + dbName, "CREATE DATABASE " + dbName} {
-		if _, err := admin.db.ExecContext(ctx, stmt); err != nil {
-			t.Fatalf("setup %q: %v", stmt, err)
-		}
-	}
-	t.Cleanup(func() {
-		_, _ = admin.db.ExecContext(context.Background(), "DROP DATABASE IF EXISTS "+dbName)
-	})
+	createDorisFixture(t, ctx, admin, dbName)
 	src, err := openSource(ctx, config{Kind: "doris", Name: "doris-direct-test", Host: host, Port: port, User: user, Password: pass, Database: dbName, Writable: true})
 	if err != nil {
 		t.Fatalf("open writable Doris: %v", err)
@@ -241,21 +243,12 @@ func TestDirectDorisIntegration(t *testing.T) {
 		"INSERT INTO d VALUES (1,'a',10),(2,'b',20)",
 	}
 	for _, stmt := range seed {
-		var execErr error
-		for attempt := 0; attempt < 20; attempt++ {
-			_, execErr = src.db.ExecContext(ctx, stmt)
-			if execErr == nil {
-				break
-			}
-			time.Sleep(time.Second)
-		}
-		if execErr != nil {
-			t.Fatalf("seed %q: %v", stmt, execErr)
-		}
+		seedDorisFixture(t, ctx, src, stmt)
 	}
 	setupChanges(t, h)
 	for _, bad := range []string{
 		"INSERT INTO u (id,name,n) VALUES (1,'dup',9)",
+		"INSERT INTO u (id,name,n) VALUES (NULL,'missing',9)",
 		"INSERT INTO u (name,n) VALUES ('missing-key',1)",
 		"UPDATE d SET name='x' WHERE id=1",
 		"DELETE FROM d WHERE id=1",
@@ -282,4 +275,84 @@ func TestDirectDorisIntegration(t *testing.T) {
 
 func newTestSQLDB() *sql.DB {
 	return &sql.DB{}
+}
+
+// SQLite accepts the same bound predicates, including NULL. A trigger simulates
+// a successful driver return without a visible change.
+func TestDirectReadback(t *testing.T) {
+	ctx := t.Context()
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	src := &source{Info: info{Kind: "doris"}, db: db}
+	tbl := table{Name: "events", Fields: []field{{Name: "id", Primary: true}, {Name: "note"}}}
+	exec := func(stmt string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("CREATE TABLE events(id INTEGER PRIMARY KEY,note TEXT)")
+	exec("INSERT INTO events VALUES(1,'a'),(2,'b'),(3,NULL)")
+	mk := func(text string) changeAssessment {
+		t.Helper()
+		c, err := parseChange("doris", text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check, err := verifyDirectPlan(ctx, db, "doris", tbl, c, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return changeAssessment{table: tbl, plan: c, verify: check, changeRisk: changeRisk{Shape: c.statement("doris", tbl), Verb: c.verb, Matched: 1, Rows: 3}}
+	}
+	stmt := "UPDATE events SET note='b' WHERE id=1"
+	exec("CREATE TRIGGER ignored BEFORE UPDATE ON events BEGIN SELECT RAISE(IGNORE); END")
+	if _, err := mk(stmt).applyDirect(ctx, src); !errors.Is(err, errChangeUnknown) {
+		t.Fatalf("unchanged data accepted: %v", err)
+	}
+	exec("DROP TRIGGER ignored")
+	for _, stmt := range []string{
+		"UPDATE events SET note='b' WHERE note='a'",
+		"UPDATE events SET note=NULL WHERE id=2",
+		"INSERT INTO events (id,note) VALUES (4,NULL)",
+	} {
+		if n, err := mk(stmt).applyDirect(ctx, src); n != 1 || err != nil {
+			t.Fatalf("readback rejected: %d %v", n, err)
+		}
+	}
+	plan, _ := parseChange("doris", "INSERT INTO events(id,note) VALUES(NULL,'x')")
+	if _, err := directInsertKeyCount(ctx, db, "doris", tbl, plan); err == nil {
+		t.Fatal("accepted NULL key")
+	}
+
+	exec("CREATE TABLE logs(id INTEGER,note TEXT)")
+	exec("INSERT INTO logs VALUES (1,NULL),(1,'old'),(2,'other')")
+	logs := table{Name: "logs"}
+	c, _ := parseChange("doris", "DELETE FROM logs WHERE id=1")
+	read := func() [32]byte {
+		t.Helper()
+		n, sum, err := directSnapshot(ctx, db, "doris", logs, c)
+		if n != 2 || err != nil {
+			t.Fatalf("snapshot: %d %v", n, err)
+		}
+		return sum
+	}
+	sum := read()
+	exec("PRAGMA reverse_unordered_selects = ON")
+	exec("UPDATE logs SET note='unrelated' WHERE id=2")
+	if sum != read() {
+		t.Fatal("row order or unrelated row changed the fingerprint")
+	}
+	exec("UPDATE logs SET note='new' WHERE note='old'")
+	if sum == read() {
+		t.Fatal("same-count drift undetected")
+	}
+	exec("WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<999) INSERT INTO logs SELECT 1,'x' FROM ids")
+	if _, _, err := directSnapshot(ctx, db, "doris", logs, c); err == nil {
+		t.Fatal("oversized snapshot accepted")
+	}
 }

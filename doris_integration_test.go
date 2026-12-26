@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"net"
 	"os"
@@ -12,7 +13,7 @@ import (
 )
 
 // SelectDB / Doris integration tests run against a real FE + BE and create
-// and drop their own database dd_doris_test. Enable them with
+// and drop their own randomly named database. Enable them with
 // DATADECK_TEST_DORIS=1. The endpoint defaults to 127.0.0.1:19030 and can be
 // overridden with DATADECK_TEST_DORIS_ADDR; credentials come from
 // DATADECK_TEST_DORIS_USER (default root) and DATADECK_TEST_DORIS_PASSWORD
@@ -26,7 +27,7 @@ func dorisTestCell(v any) string {
 }
 
 func TestDorisIntegration(t *testing.T) {
-	if os.Getenv("DATADECK_TEST_DORIS") == "" {
+	if os.Getenv("DATADECK_TEST_DORIS") != "1" {
 		t.Skip("set DATADECK_TEST_DORIS=1 with a reachable Doris FE+BE to run")
 	}
 	endpoint := os.Getenv("DATADECK_TEST_DORIS_ADDR")
@@ -46,7 +47,7 @@ func TestDorisIntegration(t *testing.T) {
 		user = "root"
 	}
 	pass := os.Getenv("DATADECK_TEST_DORIS_PASSWORD")
-	const dbName = "dd_doris_test"
+	dbName := "dd_doris_" + strings.ToLower(rand.Text())
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -54,17 +55,8 @@ func TestDorisIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open admin: %v", err)
 	}
-	for _, stmt := range []string{"DROP DATABASE IF EXISTS " + dbName, "CREATE DATABASE " + dbName} {
-		if _, err := admin.db.ExecContext(ctx, stmt); err != nil {
-			admin.close()
-			t.Fatalf("setup %q: %v", stmt, err)
-		}
-	}
-	t.Cleanup(func() {
-		// Dropping the database also removes tables/views created by this test.
-		_, _ = admin.db.ExecContext(context.Background(), "DROP DATABASE IF EXISTS "+dbName)
-		admin.close()
-	})
+	t.Cleanup(admin.close)
+	createDorisFixture(t, ctx, admin, dbName)
 
 	src, err := openSource(ctx, config{Kind: "doris", Name: "doris-test", Host: host, Port: port, User: user, Password: pass, Database: dbName})
 	if err != nil {
@@ -79,32 +71,14 @@ func TestDorisIntegration(t *testing.T) {
 	}
 
 	// DDL needs a reachable BE; a freshly started BE may take a moment.
-	var seedErr error
-	for attempt := 0; attempt < 20; attempt++ {
-		seedErr = func() error {
-			for _, stmt := range []string{
-				"CREATE TABLE orders (id INT NOT NULL, status VARCHAR(16), amount DECIMAL(12,2), created_at DATETIME) UNIQUE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES(\"replication_num\"=\"1\")",
-				"CREATE TABLE events (id INT, tenant VARCHAR(16), amount DECIMAL(18,2), day DATE) DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES(\"replication_num\"=\"1\")",
-				"CREATE VIEW recent_orders AS SELECT id, status FROM orders",
-				"INSERT INTO orders (id,status,amount,created_at) VALUES (1,'paid',12.50,'2026-01-02 03:04:05'),(2,'open',0.01,'2026-01-03 00:00:00')",
-				"INSERT INTO events VALUES (1,'acme',10.25,'2026-01-02'),(2,'beta',20.50,'2026-01-03')",
-			} {
-				if _, err := src.db.ExecContext(ctx, stmt); err != nil {
-					return fmt.Errorf("%s: %w", stmt, err)
-				}
-			}
-			return nil
-		}()
-		if seedErr == nil {
-			break
-		}
-		if _, err := admin.db.ExecContext(ctx, "DROP DATABASE IF EXISTS "+dbName); err == nil {
-			_, _ = admin.db.ExecContext(ctx, "CREATE DATABASE "+dbName)
-		}
-		time.Sleep(time.Second)
-	}
-	if seedErr != nil {
-		t.Fatalf("seed Doris after retries: %v", seedErr)
+	for _, stmt := range []string{
+		"CREATE TABLE orders (id INT NOT NULL, status VARCHAR(16), amount DECIMAL(12,2), created_at DATETIME) UNIQUE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES(\"replication_num\"=\"1\")",
+		"CREATE TABLE events (id INT, tenant VARCHAR(16), amount DECIMAL(18,2), day DATE) DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES(\"replication_num\"=\"1\")",
+		"CREATE VIEW recent_orders AS SELECT id, status FROM orders",
+		"INSERT INTO orders (id,status,amount,created_at) VALUES (1,'paid',12.50,'2026-01-02 03:04:05'),(2,'open',0.01,'2026-01-03 00:00:00')",
+		"INSERT INTO events VALUES (1,'acme',10.25,'2026-01-02'),(2,'beta',20.50,'2026-01-03')",
+	} {
+		seedDorisFixture(t, ctx, src, stmt)
 	}
 
 	// Schema must map information_schema: unique-key column as primary,
@@ -275,4 +249,33 @@ func TestDorisIntegration(t *testing.T) {
 		}
 		_ = conn.Close()
 	}
+}
+
+func createDorisFixture(t *testing.T, ctx context.Context, admin *source, name string) {
+	t.Helper()
+	if _, err := admin.db.ExecContext(ctx, "CREATE DATABASE "+name); err != nil {
+		t.Fatalf("create temporary Doris database: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.db.Exec("DROP DATABASE " + name); err != nil {
+			t.Errorf("cleanup temporary Doris database: %v", err)
+		}
+	})
+}
+
+func seedDorisFixture(t *testing.T, ctx context.Context, src *source, stmt string) {
+	t.Helper()
+	// Only retry the initial DDL while BE starts. An ambiguous INSERT must
+	// never be repeated, even in a test.
+	var err error
+	for attempt := 0; attempt < 20; attempt++ {
+		if _, err = src.db.ExecContext(ctx, stmt); err == nil {
+			return
+		}
+		if ctx.Err() != nil || !strings.HasPrefix(stmt, "CREATE TABLE ") {
+			break
+		}
+		time.Sleep(time.Second)
+	}
+	t.Fatalf("seed temporary Doris database: %v", err)
 }
