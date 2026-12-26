@@ -25,6 +25,13 @@ func startContainer(t *testing.T, image string, port int, env []string, args ...
 
 func startDatabaseContainer(t *testing.T, image string, ports []int, env []string, args ...string) ([]int, func(...string) *exec.Cmd) {
 	t.Helper()
+	return startMappedDatabase(t, image, ports, nil, env, args...)
+}
+
+// Kafka must advertise the assigned host port before startup. Other services
+// let Docker choose an unused port at publish time.
+func startMappedDatabase(t *testing.T, image string, ports []int, bindings map[int]int, env []string, args ...string) ([]int, func(...string) *exec.Cmd) {
+	t.Helper()
 	contextName := "orbstack"
 	if v := os.Getenv("DATADECK_TEST_DOCKER_CONTEXT"); v != "" {
 		contextName = v
@@ -38,7 +45,11 @@ func startDatabaseContainer(t *testing.T, image string, ports []int, env []strin
 	}
 	run := []string{"run", "--detach", "--rm", "--pull=never"}
 	for _, port := range ports {
-		run = append(run, "--publish", fmt.Sprintf("127.0.0.1::%d", port))
+		hostPort := ""
+		if bindings[port] > 0 {
+			hostPort = strconv.Itoa(bindings[port])
+		}
+		run = append(run, "--publish", fmt.Sprintf("127.0.0.1:%s:%d", hostPort, port))
 	}
 	for _, v := range env {
 		name, _, _ := strings.Cut(v, "=")

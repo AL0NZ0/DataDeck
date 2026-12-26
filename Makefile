@@ -1,8 +1,13 @@
-.PHONY: build run test integration minio-integration smoke sync-smoke compare-smoke monitor-smoke backup-smoke inspection-smoke automation-smoke team-smoke live-smoke performance-smoke changes-smoke profiles-smoke alerts-smoke live-postgres-smoke frontend
+.PHONY: build run test integration adapters-integration minio-integration smoke sync-smoke compare-smoke monitor-smoke backup-smoke inspection-smoke automation-smoke team-smoke live-smoke performance-smoke changes-smoke profiles-smoke alerts-smoke live-postgres-smoke frontend
 PORT ?= 7788
 NPM_REGISTRY ?= https://registry.npmmirror.com
 GOPROXY ?= https://mirrors.aliyun.com/goproxy/,https://goproxy.cn
 export GOPROXY
+
+# Never let a normal make target pick up a developer's standalone test
+# endpoints. Use an explicit go test -run to target a provisioned fixture.
+unexport DATADECK_TEST_CLICKHOUSE DATADECK_TEST_DORIS DATADECK_TEST_ES DATADECK_TEST_KAFKA
+unexport DATADECK_TEST_MONGO_URI DATADECK_TEST_RABBITMQ_URL DATADECK_TEST_ROCKETMQ_ADDR
 
 build: frontend
 	CGO_ENABLED=1 go build -trimpath -o datadeck .
@@ -22,6 +27,9 @@ test: frontend
 
 integration:
 	go test -tags=integration -race -count=1 -timeout=210s -v .
+
+adapters-integration:
+	go test -tags=integration,adapters -race -count=1 -timeout=8m -run '^Test(DisposableAdapters|ClickHouseSQLSync)$$' -v .
 
 minio-integration:
 	go test -tags=minio -race -count=1 -timeout=100s -run '^TestBackupMinIO$$' -v .
