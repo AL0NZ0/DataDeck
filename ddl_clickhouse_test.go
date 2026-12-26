@@ -29,7 +29,9 @@ func TestClickHouseDDLTypeMapping(t *testing.T) {
 		{"Date", "DATE", "DATE"},
 		{"Date32", "DATE", "DATE"},
 		{"DateTime", "DATETIME", "TIMESTAMP WITHOUT TIME ZONE"},
+		{"DateTime('Asia/Shanghai')", "DATETIME", "TIMESTAMP WITHOUT TIME ZONE"},
 		{"DateTime64(3, 'UTC')", "DATETIME(3)", "TIMESTAMP(3) WITHOUT TIME ZONE"},
+		{"DateTime64(6, 'Etc/GMT+8')", "DATETIME(6)", "TIMESTAMP(6) WITHOUT TIME ZONE"},
 		{"Nullable(DateTime64(6))", "DATETIME(6)", "TIMESTAMP(6) WITHOUT TIME ZONE"},
 		{"Decimal(18, 2)", "DECIMAL(18,2)", "NUMERIC(18,2)"},
 		{"Decimal32(4)", "DECIMAL(9,4)", "NUMERIC(9,4)"},
@@ -54,15 +56,12 @@ func TestClickHouseDDLTypeMapping(t *testing.T) {
 	}
 	rejected := []string{
 		"FixedString(16)", "Int128", "UInt256", "Time", "Time64(3)", "JSON", "Array(UInt8)",
-		"Map(String, UInt64)", "Tuple(UInt8, String)", "Datetime64(9)", "DateTime64(3, 'UTC')",
+		"Map(String, UInt64)", "Tuple(UInt8, String)", "Datetime64(9)", "DateTime(3)",
+		"DateTime64(3, UTC)", "DateTime64(3, 'UTC', 'GMT')", "DateTime64(6, '')",
 		"Decimal(76, 10)", "Decimal(18)", "Decimal(0,0)", "Decimal(18, 20)", "Decimal32(10)",
 	}
 	for _, typ := range rejected {
 		col := ddlColumn{Name: "v", Type: typ}
-		// "DateTime64(3, 'UTC')" must map; keep only genuinely unsupported types in the loop.
-		if strings.HasPrefix(strings.ToLower(typ), "datetime64(3,") {
-			continue
-		}
 		if got, err := (ddlDialect{from: "clickhouse", to: "mysql"}).typeSQL(col); err == nil {
 			t.Errorf("mysql accepted %s as %q", typ, got)
 		}
@@ -148,11 +147,11 @@ func TestClickHouseDDLRender(t *testing.T) {
 
 func TestClickHouseDDLRejectsGeneratedAndComposite(t *testing.T) {
 	gen := table{Name: "events", Fields: []field{{Name: "id", Type: "UInt64"}, {Name: "day", Type: "Date", Generated: true}}}
-	if err := validateClickHouseSyncTable(gen); err == nil {
+	if err := validateClickHouseSyncTable(gen, "postgres"); err == nil {
 		t.Fatal("generated column accepted")
 	}
 	arr := table{Name: "t", Fields: []field{{Name: "tags", Type: "Array(String)"}}}
-	if err := validateClickHouseSyncTable(arr); err == nil || !strings.Contains(err.Error(), "Array/Map/Tuple/Nested") {
+	if err := validateClickHouseSyncTable(arr, "mysql"); err == nil || !strings.Contains(err.Error(), "Array/Map/Tuple/Nested") {
 		t.Fatalf("composite error = %v", err)
 	}
 }

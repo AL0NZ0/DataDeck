@@ -241,7 +241,7 @@ func buildDDL(ctx context.Context, src, dst *source, req ddlRequest, conn *sql.C
 			return nil, zero, errors.New("所选源表不存在或不是普通表，请刷新重试")
 		}
 		if clickHouseKind(src) {
-			if err = validateClickHouseSyncTable(t); err != nil {
+			if err = validateClickHouseSyncTable(t, dst.Info.Kind); err != nil {
 				return nil, zero, fmt.Errorf("%s：%w", tableTitle(t.Namespace, t.Name), err)
 			}
 		}

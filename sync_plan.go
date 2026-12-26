@@ -32,6 +32,8 @@ type copyPlan struct {
 	Cursor string
 	Key    string
 	Strict bool
+
+	sourceKind string // runtime-only dialect for cross-engine type checks
 }
 
 func identifier(kind, name string) string {
@@ -142,13 +144,22 @@ func isClickHouseCompositeType(typ string) bool {
 
 // validateClickHouseSyncTable rejects ClickHouse source columns whose values
 // cannot be copied into a MySQL/PostgreSQL/SQLite column.
-func validateClickHouseSyncTable(t table) error {
+func validateClickHouseSyncTable(t table, target string) error {
+	// Existing tables must use the same scalar and precision limits as new
+	// ones. The SQLite test fixture has no DDL mapping of its own.
+	if target == "sqlite" {
+		target = "postgres"
+	}
+	dialect := ddlDialect{from: "clickhouse", to: target}
 	for _, f := range t.Fields {
 		if f.Generated {
 			return fmt.Errorf("字段 %s 为 MATERIALIZED/ALIAS 生成列，暂不支持同步或自动建表，请手工处理", f.Name)
 		}
 		if isClickHouseCompositeType(f.Type) {
 			return fmt.Errorf("字段 %s 的类型 %s 无法同步：ClickHouse 的 Array/Map/Tuple/Nested 等复合类型暂不支持同步", f.Name, f.Type)
+		}
+		if _, err := dialect.typeSQL(ddlColumn{Type: f.Type}); err != nil {
+			return fmt.Errorf("字段 %s：%w", f.Name, err)
 		}
 	}
 	return nil
@@ -410,7 +421,7 @@ func planSync(ctx context.Context, src, dst *source, spec syncSpec) ([]copyPlan,
 			return nil, "", errors.New("找不到所选源表，请刷新后重新选择")
 		}
 		if clickHouseKind(src) {
-			if err = validateClickHouseSyncTable(t); err != nil {
+			if err = validateClickHouseSyncTable(t, dst.Info.Kind); err != nil {
 				return nil, "", fmt.Errorf("%s：%w", tableTitle(t.Namespace, t.Name), err)
 			}
 		}
@@ -424,7 +435,7 @@ func planSync(ctx context.Context, src, dst *source, spec syncSpec) ([]copyPlan,
 		if !ok {
 			return nil, "", fmt.Errorf("目标表 %s 缺失，请先预览并确认建表", tableTitle(ns, t.Name))
 		}
-		p := copyPlan{From: t, To: target, Cursor: item.Cursor}
+		p := copyPlan{From: t, To: target, Cursor: item.Cursor, sourceKind: src.Info.Kind}
 		if err = validatePlan(ctx, dst, &p, spec.Mode); err != nil {
 			return nil, "", fmt.Errorf("%s：%w", tableTitle(t.Namespace, t.Name), err)
 		}
@@ -448,11 +459,13 @@ func validatePlan(ctx context.Context, dst *source, p *copyPlan, mode string) er
 	for _, f := range p.To.Fields {
 		fields[f.Name] = f
 	}
-	var pk []string
+	var pk, unsignedNumeric []string
 	cursorType := ""
 	for _, f := range p.From.Fields {
 		d, ok := fields[f.Name]
-		if !ok || !compatibleColumn(f.Type, d.Type) {
+		if p.sourceKind == "clickhouse" && dst.Info.Kind == "postgres" && d.Type == "numeric" && clickHouseTypeBase(f.Type) == "uint64" {
+			unsignedNumeric = append(unsignedNumeric, f.Name)
+		} else if !ok || !compatibleColumn(f.Type, d.Type) {
 			return fmt.Errorf("字段 %s 缺失或类型不兼容", f.Name)
 		}
 		if d.Generated {
@@ -466,6 +479,22 @@ func validatePlan(ctx context.Context, dst *source, p *copyPlan, mode string) er
 		}
 		if f.Name == p.Cursor {
 			cursorType = typeFamily(f.Type)
+		}
+	}
+	if len(unsignedNumeric) > 0 {
+		// PostgreSQL's data_type omits NUMERIC precision and scale. Check every
+		// UInt64 mapping in one trip, including existing and re-planned tables.
+		var safe int
+		err := dst.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.columns
+			WHERE table_schema=$1 AND table_name=$2 AND column_name=ANY($3::text[]) AND data_type='numeric'
+			AND ((numeric_precision IS NULL AND numeric_scale IS NULL)
+				OR (numeric_scale >= 0 AND numeric_precision - numeric_scale >= 20))`,
+			p.To.Namespace, p.To.Name, unsignedNumeric).Scan(&safe)
+		if err != nil {
+			return syncFailure("无法核查 PostgreSQL NUMERIC 目标列精度", err)
+		}
+		if safe != len(unsignedNumeric) {
+			return errors.New("UInt64 需要至少 20 位整数、非负小数位的 NUMERIC 目标列，或不限定精度的 NUMERIC")
 		}
 	}
 	if mode == "incremental" {

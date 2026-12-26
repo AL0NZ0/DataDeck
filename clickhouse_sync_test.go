@@ -3,12 +3,79 @@ package main
 import (
 	"context"
 	"database/sql"
+	"math"
 	"strings"
 	"testing"
+	"time"
 )
 
-// Unit tests for the ClickHouse sync source support. No ClickHouse or SQL
-// server is contacted: only pure validators and plan preconditions are used.
+// No external services: pure validators and in-memory SQLite fixtures.
+
+func TestClickHouseCopyValues(t *testing.T) {
+	zone := time.FixedZone("UTC+8", 8*60*60)
+	local := time.Date(2026, 1, 2, 0, 4, 5, 678123000, zone)
+	for _, typ := range []string{"DateTime", "Nullable(DateTime64(6, 'Asia/Shanghai'))"} {
+		if got := clickHouseCopyValue(typ, local); got != local.UTC() {
+			t.Errorf("%s changed the instant or failed to convert to UTC: %v", typ, got)
+		}
+	}
+	for _, typ := range []string{"Date", "Nullable(Date32)"} {
+		if got := clickHouseCopyValue(typ, local); got != time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC) {
+			t.Errorf("%s changed the calendar day: %v", typ, got)
+		}
+	}
+	if got := clickHouseCopyValue("Nullable(UInt64)", uint64(math.MaxUint64)); got != "18446744073709551615" {
+		t.Fatalf("UInt64 was narrowed: %v", got)
+	}
+	if got := clickHouseCopyValue("Nullable(UInt64)", nil); got != nil {
+		t.Fatalf("NULL became %v", got)
+	}
+	if compatibleColumn("bigint", "numeric") || compatibleColumn("UInt64", "decimal(19,0)") {
+		t.Fatal("generic compatibility must not widen integer columns to arbitrary decimals")
+	}
+}
+
+func TestClickHouseEmptyCountDriftRollsBack(t *testing.T) {
+	// The ClickHouse reader uses plain SELECTs on a pool, so two independent
+	// SQLite databases can reproduce a source insert between COUNT and SELECT.
+	open := func(id, kind string) *source {
+		t.Helper()
+		db, err := sql.Open("sqlite3", ":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		db.SetMaxOpenConns(1)
+		if _, err := db.Exec("CREATE TABLE probe (id INTEGER)"); err != nil {
+			t.Fatal(err)
+		}
+		return &source{Info: info{ID: id, Kind: kind, Writable: kind == "sqlite"}, db: db}
+	}
+	src, dst := open("src", "clickhouse"), open("dst", "sqlite")
+	if _, err := dst.db.Exec("INSERT INTO probe VALUES (7)"); err != nil {
+		t.Fatal(err)
+	}
+	p := copyPlan{From: table{Name: "probe", Fields: []field{{Name: "id", Type: "UInt64"}}}, To: table{Name: "probe"}}
+	plans := []copyPlan{p}
+	_, next, err := copyMonitored(t.Context(), src, dst, plans, nil, func(event copyProgress) {
+		if event.Stage == "clearing" {
+			if _, err := src.db.Exec("INSERT INTO probe VALUES (9)"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	if err == nil || !strings.Contains(err.Error(), "行数") || next != nil || retryableSyncError(err) {
+		t.Fatalf("expected non-retryable count mismatch, got %v / %v", err, next)
+	}
+	countRows(t, dst, "SELECT COUNT(*) FROM probe WHERE id=7", 1)
+	if _, err := src.db.Exec("DELETE FROM probe"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = copyMonitored(t.Context(), src, dst, plans, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	countRows(t, dst, "SELECT COUNT(*) FROM probe", 0)
+}
 
 func TestClickHouseTypeFamily(t *testing.T) {
 	cases := []struct{ in, want string }{
@@ -137,7 +204,7 @@ func TestClickHouseCompositeTypesRejected(t *testing.T) {
 	err := validateClickHouseSyncTable(table{Name: "events", Fields: []field{
 		{Name: "id", Type: "Nullable(Int64)"},
 		{Name: "tags", Type: "Array(String)"},
-	}})
+	}}, "mysql")
 	if err == nil || !strings.Contains(err.Error(), "ClickHouse 的 Array/Map/Tuple/Nested 等复合类型暂不支持同步") {
 		t.Fatalf("validateClickHouseSyncTable composite error = %v", err)
 	}
@@ -145,8 +212,23 @@ func TestClickHouseCompositeTypesRejected(t *testing.T) {
 		{Name: "id", Type: "Nullable(Int64)"},
 		{Name: "name", Type: "String"},
 		{Name: "at", Type: "DateTime64(3)"},
-	}}); err != nil {
+	}}, "postgres"); err != nil {
 		t.Fatalf("validateClickHouseSyncTable scalar fields: %v", err)
+	}
+}
+
+func TestClickHouseExistingTableTypeLimits(t *testing.T) {
+	for _, kind := range []string{"mysql", "postgres"} {
+		for _, typ := range []string{"FixedString(16)", "Int128", "Nullable(UInt256)", "Time64(3)", "DateTime64(9)", "Unknown"} {
+			tbl := table{Name: "probe", Fields: []field{{Name: "v", Type: typ}}}
+			if err := validateClickHouseSyncTable(tbl, kind); err == nil {
+				t.Errorf("%s accepted unsupported existing-table source type %s", kind, typ)
+			}
+		}
+		tbl := table{Name: "probe", Fields: []field{{Name: "v", Type: "Decimal(76, 10)"}}}
+		if err := validateClickHouseSyncTable(tbl, kind); (err == nil) != (kind == "postgres") {
+			t.Errorf("%s Decimal(76,10) validation disagrees with DDL: %v", kind, err)
+		}
 	}
 }
 

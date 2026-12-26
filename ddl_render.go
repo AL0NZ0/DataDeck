@@ -47,12 +47,13 @@ func (d ddlDialect) ident(v string) (string, error) {
 }
 
 var (
-	typeParts     = regexp.MustCompile(`^([a-z][a-z0-9 ]*?)(\([0-9]+(?:,[0-9]+)?\))?( unsigned| with time zone| without time zone)?$`)
-	charsetName   = regexp.MustCompile(`^[a-zA-Z0-9_]+$`)
-	numberLiteral = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$`)
-	stringLiteral = regexp.MustCompile(`^'((?:[^']|'')*)'(?:::[a-zA-Z][a-zA-Z0-9 ]*(?:\([0-9]+(?:,[0-9]+)?\))?)?$`)
-	timeDefault   = regexp.MustCompile(`(?i)^current_timestamp(?:\(([0-6]?)\))?$`)
-	updateTime    = regexp.MustCompile(`(?i)(?:^| )on update (current_timestamp(?:\([0-6]?\))?)$`)
+	typeParts      = regexp.MustCompile(`^([a-z][a-z0-9 ]*?)(\([0-9]+(?:,[0-9]+)?\))?( unsigned| with time zone| without time zone)?$`)
+	charsetName    = regexp.MustCompile(`^[a-zA-Z0-9_]+$`)
+	numberLiteral  = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$`)
+	stringLiteral  = regexp.MustCompile(`^'((?:[^']|'')*)'(?:::[a-zA-Z][a-zA-Z0-9 ]*(?:\([0-9]+(?:,[0-9]+)?\))?)?$`)
+	timeDefault    = regexp.MustCompile(`(?i)^current_timestamp(?:\(([0-6]?)\))?$`)
+	updateTime     = regexp.MustCompile(`(?i)(?:^| )on update (current_timestamp(?:\([0-6]?\))?)$`)
+	clickHouseZone = regexp.MustCompile(`^'[a-z0-9_+.-]+(?:/[a-z0-9_+.-]+)*'$`)
 )
 
 func (d ddlDialect) typeSQL(c ddlColumn) (string, error) {
@@ -302,15 +303,22 @@ func (d ddlDialect) clickHouseTypeSQL(c ddlColumn) (string, error) {
 		}
 	case "datetime", "datetime64":
 		precision := "0"
+		var zone []string
+		if args != "" {
+			zone = split()
+		}
 		if base == "datetime64" {
 			precision = "3"
-			if args != "" {
-				precision = split()[0]
+			if len(zone) > 0 {
+				precision, zone = zone[0], zone[1:]
 			}
-			if !regexp.MustCompile(`^[0-9]$`).MatchString(precision) {
+			if len(precision) != 1 || precision[0] < '0' || precision[0] > '9' {
 				return "", bad
 			}
-		} else if args != "" {
+		}
+		// The driver returns the instant in the column's zone. The copy
+		// normalizes it to UTC instead of interpolating a zone into target DDL.
+		if len(zone) > 1 || len(zone) == 1 && !clickHouseZone.MatchString(zone[0]) {
 			return "", bad
 		}
 		if precision > "6" {
@@ -557,7 +565,7 @@ func (d ddlDialect) render(t table, shape ddlShape) (ddlTable, error) {
 		out.Warnings = append(out.Warnings, "ClickHouse 的排序键不是唯一约束，未生成主键或二级索引。")
 		for _, c := range shape.Columns {
 			base := clickHouseTypeBase(c.Type)
-			if base == "date" || base == "date32" || strings.HasPrefix(base, "datetime") {
+			if strings.HasPrefix(base, "datetime") {
 				out.Warnings = append(out.Warnings, "时间字段将按 UTC 写入目标库，请核对目标库会话时区。")
 				break
 			}

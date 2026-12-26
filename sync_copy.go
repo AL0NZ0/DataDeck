@@ -61,8 +61,8 @@ func copyMonitored(ctx context.Context, src, dst *source, plans []copyPlan, prev
 		read = tx
 	}
 
-	// Count only this attempt's cursor range, on the very snapshot to be
-	// copied. Keep the target transaction out of the (potentially slow) count.
+	// Count only this attempt's cursor range before opening the target
+	// transaction. ClickHouse has no shared snapshot between COUNT and SELECT.
 	counts := make([]int64, len(plans))
 	var total int64
 	for i, p := range plans {
@@ -130,15 +130,16 @@ func copyMonitored(ctx context.Context, src, dst *source, plans []copyPlan, prev
 		name := tableTitle(p.From.Namespace, p.From.Name)
 		emit("copying", i, 0)
 		n, position := int64(0), previous[p.Key]
-		if counts[i] > 0 {
-			n, position, err = copyRows(ctx, read, write, src.Info.Kind, kind, p, position, func(count int64) { emit("copying", i, count) })
+		// A ClickHouse table may have gained rows even if COUNT returned zero.
+		if counts[i] > 0 || clickHouseSyncSource(src) {
+			n, position, err = copyRows(ctx, read, write, src.Info.Kind, kind, p, position, counts[i], func(count int64) { emit("copying", i, count) })
 			if err != nil {
 				return nil, nil, fmt.Errorf("%s：%w", name, err)
 			}
 		}
 		emit("verifying", i, n)
 		if n != counts[i] {
-			return nil, nil, fmt.Errorf("%s 处理行数与源表快照不符", name)
+			return nil, nil, fmt.Errorf("%s 处理行数与源表统计不符", name)
 		}
 		if p.Cursor == "" {
 			var count int64
@@ -210,7 +211,29 @@ func rowQuery(kind string, p copyPlan, last string) (string, []any) {
 	}
 	return stmt, args
 }
-func copyRows(ctx context.Context, read syncReader, write *sql.Tx, sourceKind, targetKind string, p copyPlan, last string, progress func(int64)) (int64, string, error) {
+
+func clickHouseCopyValue(typ string, value any) any {
+	switch v := value.(type) {
+	case uint64:
+		// Keep the full unsigned range, even for drivers with signed parameters.
+		return strconv.FormatUint(v, 10)
+	case time.Time:
+		switch clickHouseTypeBase(typ) {
+		case "date", "date32":
+			// A calendar day has no offset. Converting the instant to UTC can
+			// move local midnight into the previous day.
+			return time.Date(v.Year(), v.Month(), v.Day(), 0, 0, 0, 0, time.UTC)
+		default:
+			return v.UTC()
+		}
+	case fmt.Stringer:
+		// Driver wrappers such as UUID, Decimal and net.IP have portable text.
+		return v.String()
+	}
+	return value
+}
+
+func copyRows(ctx context.Context, read syncReader, write *sql.Tx, sourceKind, targetKind string, p copyPlan, last string, expected int64, progress func(int64)) (int64, string, error) {
 	stmt, args := rowQuery(sourceKind, p, last)
 	rows, err := read.QueryContext(ctx, stmt, args...)
 	if err != nil {
@@ -245,6 +268,9 @@ func copyRows(ctx context.Context, read syncReader, write *sql.Tx, sourceKind, t
 		return nil
 	}
 	for rows.Next() {
+		if count+int64(len(batch)/n) >= expected {
+			return 0, "", errors.New("源表行数超过同步前统计，已停止同步")
+		}
 		if err = rows.Scan(ptrs...); err != nil {
 			return 0, "", syncFailure("源数据读取失败", err)
 		}
@@ -262,6 +288,9 @@ func copyRows(ctx context.Context, read syncReader, write *sql.Tx, sourceKind, t
 			}
 		}
 		for i, v := range values[:n] {
+			if sourceKind == "clickhouse" {
+				v = clickHouseCopyValue(p.From.Fields[i].Type, v)
+			}
 			switch data := v.(type) {
 			case []byte:
 				size += len(data)
@@ -273,16 +302,6 @@ func copyRows(ctx context.Context, read syncReader, write *sql.Tx, sourceKind, t
 			case time.Time:
 				if targetKind == "mysql" {
 					v = data.Format("2006-01-02 15:04:05.999999")
-				}
-			default:
-				if sourceKind == "clickhouse" {
-					// clickhouse-go can return wrapper values (Decimal, UUID,
-					// net.IP, ...); their canonical text is portable.
-					if text, ok := v.(fmt.Stringer); ok {
-						s := text.String()
-						v = s
-						size += len(s)
-					}
 				}
 			}
 			batch = append(batch, v)
