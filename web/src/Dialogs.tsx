@@ -12,8 +12,9 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react'
+import { supports } from './capabilities'
 import { api, Config, defaults, duration, engines, Prefs, RecordItem, Source } from './model'
-import { attributes, environments, parameters, Profile, Environment } from './profile'
+import { attributes, credentialMode, environments, parameters, Profile, Environment } from './profile'
 import { DbIcon, Modal, SearchBox, Toggle } from './ui'
 
 type Close = { close: () => void }
@@ -29,16 +30,34 @@ const ports = {
   rabbitmq: 15672,
   rocketmq: 9876,
 }
-const initial: Config = {
-  kind: 'mysql',
-  name: '',
-  host: '',
-  port: 3306,
-  user: '',
-  database: '',
-  password: '',
-  writable: false,
-  tls: true,
+function newConnection(kind: Config['kind']): Config {
+  const cfg: Config = {
+    kind,
+    name: '',
+    host: '',
+    port: ports[kind],
+    user: '',
+    database: '',
+    password: '',
+    writable: false,
+    tls: !['kafka', 'rabbitmq', 'rocketmq'].includes(kind),
+    protocol: undefined,
+    sasl: undefined,
+  }
+  switch (kind) {
+    case 'clickhouse':
+      return { ...cfg, protocol: 'native', user: 'default', database: 'default' }
+    case 'kafka':
+      return { ...cfg, sasl: 'none' }
+    case 'doris':
+      return { ...cfg, user: 'root' }
+    case 'rabbitmq':
+      return { ...cfg, database: '/' }
+    case 'redis':
+      return { ...cfg, database: '0' }
+    default:
+      return cfg
+  }
 }
 export function Connection({
   close,
@@ -46,69 +65,26 @@ export function Connection({
   saved,
   profile,
 }: Close & { connected?: (src: Source) => void; saved?: (p: Profile) => void; profile?: Profile }) {
-  const [cfg, setCfg] = useState(() => {
-    const c = profile ? parameters(profile) : initial
-    if (c.kind === 'doris') return { ...c, protocol: undefined, sasl: undefined }
-    if (c.kind === 'elasticsearch') return { ...c, writable: false, protocol: undefined, sasl: undefined }
-    if (c.kind === 'mongodb' || c.kind === 'rocketmq')
-      return { ...c, writable: false, protocol: undefined, sasl: undefined }
-    if (c.kind === 'rabbitmq')
-      return {
-        ...c,
-        writable: false,
-        protocol: undefined,
-        sasl: undefined,
-        database: c.database || '/',
-      }
-    return c
-  })
+  const [cfg, setCfg] = useState(() => (profile ? parameters(profile) : newConnection('mysql')))
   const [fields, setFields] = useState(attributes(profile))
   const [keep, setKeep] = useState(!!profile?.hasPassword)
   const production = fields.environment === 'prod'
   const persist = !!saved
-  const hasSecret = keep && (!!cfg.password || !!profile?.hasPassword)
+  const stored = keep && !!profile?.hasPassword
+  const hasSecret = !!cfg.password || stored
+  const auth = credentialMode(cfg)
   const [show, setShow] = useState(false)
   const [feedback, setFeedback] = useState({ ok: false, message: '' })
   const [busy, setBusy] = useState('')
   const request = useRef<AbortController>()
   useEffect(() => () => request.current?.abort(), [])
   function update(p: Partial<Config>) {
-    const next = { ...cfg, ...p }
-    if (next.kind === 'doris') {
-      next.protocol = undefined
-      next.sasl = undefined
-    }
-    if (next.kind === 'elasticsearch') {
-      next.writable = false
-      next.protocol = undefined
-      next.sasl = undefined
-    }
-    if (next.kind === 'mongodb' || next.kind === 'rabbitmq' || next.kind === 'rocketmq') {
-      next.writable = false
-      next.protocol = undefined
-      next.sasl = undefined
-    }
-    setCfg(next)
+    setCfg({ ...cfg, ...p })
     setFeedback({ ok: false, message: '' })
   }
   async function submit(test: boolean) {
-    const elasticsearch = cfg.kind === 'elasticsearch'
-    const mongodb = cfg.kind === 'mongodb'
-    const rocketmq = cfg.kind === 'rocketmq'
-    const keptPassword = keep && !!profile?.hasPassword
-    if (elasticsearch && (cfg.user.trim() !== '') !== (cfg.password !== '' || keptPassword)) {
-      setFeedback({ ok: false, message: 'Elasticsearch 请同时填写用户名和密码，或都留空使用无认证接入' })
-      return
-    }
-    if (mongodb && (cfg.user.trim() !== '') !== (cfg.password !== '' || keptPassword)) {
-      setFeedback({ ok: false, message: 'MongoDB 请同时填写用户名和密码，或都留空使用无认证接入' })
-      return
-    }
-    if (rocketmq && (cfg.user.trim() !== '') !== (cfg.password !== '' || keptPassword)) {
-      setFeedback({
-        ok: false,
-        message: 'RocketMQ 请同时填写 AccessKey 和 SecretKey，或都留空使用无认证接入',
-      })
+    if (auth === 'required' && !hasSecret && (test || !persist || keep)) {
+      setFeedback({ ok: false, message: rocketmq ? '请输入 SecretKey' : '请输入密码' })
       return
     }
     setBusy(test ? 'test' : 'save')
@@ -120,7 +96,7 @@ export function Connection({
           ...fields,
           password: keep ? cfg.password : '',
           forget: !keep,
-          startup: fields.startup && hasSecret,
+          startup: fields.startup && keep && hasSecret,
         }
         const record = await api<Profile>(
           profile ? 'profiles/' + profile.id : 'profiles',
@@ -173,103 +149,10 @@ export function Connection({
                   type="button"
                   className={cfg.kind === kind ? 'selected' : ''}
                   onClick={() => {
-                    if (kind === 'clickhouse') {
-                      update({
-                        ...initial,
-                        kind,
-                        protocol: 'native',
-                        port: 9000,
-                        user: 'default',
-                        database: 'default',
-                        writable: false,
-                        sasl: undefined,
-                      })
-                    } else if (kind === 'kafka') {
-                      update({
-                        ...initial,
-                        kind,
-                        port: 9092,
-                        user: '',
-                        password: '',
-                        database: '',
-                        sasl: 'none',
-                        writable: false,
-                        tls: false,
-                        protocol: undefined,
-                      })
-                    } else if (kind === 'doris') {
-                      update({
-                        ...initial,
-                        kind,
-                        port: 9030,
-                        user: 'root',
-                        database: '',
-                        writable: false,
-                        protocol: undefined,
-                        sasl: undefined,
-                      })
-                    } else if (kind === 'elasticsearch') {
-                      update({
-                        ...initial,
-                        kind,
-                        port: 9200,
-                        user: '',
-                        password: '',
-                        database: '',
-                        writable: false,
-                        tls: true,
-                        protocol: undefined,
-                        sasl: undefined,
-                      })
-                    } else if (kind === 'mongodb') {
-                      update({
-                        ...initial,
-                        kind,
-                        port: 27017,
-                        user: '',
-                        password: '',
-                        database: '',
-                        writable: false,
-                        tls: true,
-                        protocol: undefined,
-                        sasl: undefined,
-                      })
-                    } else if (kind === 'rabbitmq') {
-                      update({
-                        ...initial,
-                        kind,
-                        port: 15672,
-                        user: 'guest',
-                        password: 'guest',
-                        database: '/',
-                        writable: false,
-                        tls: false,
-                        protocol: undefined,
-                        sasl: undefined,
-                      })
-                    } else if (kind === 'rocketmq') {
-                      update({
-                        ...initial,
-                        kind,
-                        port: 9876,
-                        user: '',
-                        password: '',
-                        database: '',
-                        writable: false,
-                        tls: false,
-                        protocol: undefined,
-                        sasl: undefined,
-                      })
-                    } else {
-                      update({
-                        ...initial,
-                        kind,
-                        port: ports[kind],
-                        database: kind === 'redis' ? '0' : '',
-                        protocol: undefined,
-                        sasl: undefined,
-                      })
-                    }
+                    if (kind === cfg.kind) return
+                    setKeep(false)
+                    setShow(false)
+                    update(newConnection(kind))
                   }}
                 >
                   <DbIcon kind={kind} size={20} />
@@ -336,6 +219,7 @@ export function Connection({
                   value={sasl}
                   onChange={(e) => {
                     const value = e.target.value as NonNullable<Config['sasl']>
+                    if (value === 'none') setKeep(false)
                     update({
                       sasl: value,
                       ...(value === 'none' ? { user: '', password: '' } : {}),
@@ -362,13 +246,7 @@ export function Connection({
                         : '用户名'}
                 <input
                   required={
-                    kafka
-                      ? sasl !== 'none'
-                      : elasticsearch
-                        ? cfg.password !== '' || (keep && !!profile?.hasPassword)
-                        : mongodb || rocketmq
-                          ? cfg.password !== '' || (keep && !!profile?.hasPassword)
-                          : !redis
+                    kafka ? sasl !== 'none' : elasticsearch || mongodb || rocketmq ? hasSecret : !redis
                   }
                   disabled={kafka && sasl === 'none'}
                   placeholder={
@@ -407,18 +285,12 @@ export function Connection({
                     autoComplete="new-password"
                     type={show ? 'text' : 'password'}
                     disabled={kafka && sasl === 'none'}
-                    required={
-                      kafka
-                        ? sasl !== 'none' && !(profile?.hasPassword && keep)
-                        : elasticsearch || mongodb || rocketmq
-                          ? cfg.user.trim() !== '' && !(profile?.hasPassword && keep)
-                          : false
-                    }
+                    required={auth === 'required' && (!persist || keep) && !stored}
                     value={cfg.password}
                     placeholder={
                       kafka && sasl === 'none'
                         ? '可选（启用 SASL 时填写）'
-                        : profile?.hasPassword && keep
+                        : stored
                           ? '留空保留原密码'
                           : kafka
                             ? 'SASL 密码'
@@ -446,16 +318,14 @@ export function Connection({
               </label>
             </div>
             {elasticsearch && (
-              <p className="hint">认证可选：用户名与密码同时填写时使用 Basic 认证，两者都留空则无认证。</p>
+              <p className="hint">填写用户名时使用 Basic 认证。匿名连接请留空用户名与密码。</p>
             )}
             {mongodb && (
-              <p className="hint">
-                认证可选：用户名与密码同时填写或都留空；数据库留空默认使用 test（authSource=admin）。
-              </p>
+              <p className="hint">匿名连接请留空用户名与密码。数据库留空使用 test，认证库固定为 admin。</p>
             )}
             {rocketmq && (
               <p className="hint">
-                认证可选：AccessKey 与 SecretKey 同时填写或都留空；命名空间留空使用默认命名空间。
+                匿名连接请留空 AccessKey 与 SecretKey。命名空间仅用于标记，主题和消费组按账号可见范围显示。
               </p>
             )}
             {!kafka && (
@@ -467,9 +337,9 @@ export function Connection({
                     : mongodb
                       ? '数据库名（可选）'
                       : rabbitmq
-                        ? 'Vhost'
+                        ? 'Vhost 标记'
                         : rocketmq
-                          ? '命名空间（可选）'
+                          ? '命名空间标记（可选）'
                           : '数据库名'}
                 <input
                   required={!redis && !elasticsearch && !managed}
@@ -483,7 +353,7 @@ export function Connection({
                         : rabbitmq
                           ? '/（默认 vhost）'
                           : rocketmq
-                            ? '留空使用默认命名空间'
+                            ? '仅用于标记资产'
                             : '要连接的数据库'
                   }
                   value={cfg.database}
@@ -511,13 +381,15 @@ export function Connection({
             {clickhouse && (
               <div className="warning">
                 ClickHouse 默认只读；关闭只读后可通过变更工单执行单表 INSERT、UPDATE、DELETE（UPDATE、DELETE
-                以同步 mutation 执行）。不支持事务、自动备份与一键回滚，也不支持数据比对、数据同步目标与备份恢复。
+                以同步 mutation
+                执行）。不支持事务、自动备份与一键回滚，也不支持数据比对、数据同步目标与备份恢复。
               </div>
             )}
             {doris && (
               <div className="warning">
                 SelectDB / Doris 默认只读；关闭只读后可通过变更工单执行单表 INSERT、UPDATE、DELETE，UPDATE 与
-                DELETE 仅支持 Unique Key 表且条件需覆盖完整 Key 列。不支持事务、自动备份与一键回滚，也不支持数据比对、数据同步与备份恢复。
+                DELETE 仅支持 Unique Key 表且条件需覆盖完整 Key
+                列。不支持事务、自动备份与一键回滚，也不支持数据比对、数据同步与备份恢复。
               </div>
             )}
             {kafka && (
@@ -549,7 +421,8 @@ export function Connection({
                 <div className="warning">RabbitMQ 当前仅支持只读接入，不支持写入与变更工单</div>
                 <p className="hint">
                   通过 Management HTTP API（默认端口 15672）只读访问；支持 LIST QUEUES、LIST CONNECTIONS、LIST
-                  CHANNELS、OVERVIEW、HELP 等管理命令。
+                  CHANNELS、OVERVIEW、HELP 等管理命令。Vhost
+                  仅用于标记，结构树列出账号可见的全部队列。按范围查询请用 LIST QUEUES 加 vhost 名称。
                 </p>
               </>
             )}
@@ -563,7 +436,7 @@ export function Connection({
               </>
             )}
             {persist && production && <p className="warning">生产资产强制只读，同一目标不能另建可写连接。</p>}
-            {cfg.writable && (
+            {cfg.writable && !supports(cfg.kind, 'direct') && (
               <div className="warning">
                 {redis
                   ? 'Redis 写命令需再次确认。'
@@ -642,15 +515,20 @@ export function Connection({
               </label>
               <div className="profile-options">
                 <label>
-                  <input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} />
+                  <input
+                    type="checkbox"
+                    disabled={kafka && sasl === 'none'}
+                    checked={keep}
+                    onChange={(e) => setKeep(e.target.checked)}
+                  />
                   加密保存密码
                 </label>
                 {profile?.hasPassword && !keep && <span className="warning">保存后清除原密码</span>}
                 <label>
                   <input
                     type="checkbox"
-                    disabled={!hasSecret}
-                    checked={fields.startup && hasSecret}
+                    disabled={!keep || !hasSecret}
+                    checked={fields.startup && keep && hasSecret}
                     onChange={(e) => setFields({ ...fields, startup: e.target.checked })}
                   />
                   服务启动时自动连接
@@ -665,7 +543,10 @@ export function Connection({
                 </label>
               </div>
               <p className="hint">
-                启动重连需要保存密码。未勾选保存的密码仅用于本次测试。保存资产不会立即连接。
+                保存资产不会立即连接。启动重连需保存密码。未勾选保存的密码仅用于本次测试。
+                {auth === 'required' &&
+                  !keep &&
+                  (rocketmq ? '检测或连接时需输入一次性 SecretKey。' : '检测或连接时需输入一次性密码。')}
               </p>
             </div>
           )}
@@ -681,10 +562,8 @@ export function Connection({
             className="outline"
             type="submit"
             id="test"
-            title={
-              profile?.hasPassword && !cfg.password ? '请重新输入密码，或在资产列表检测保存的连接' : undefined
-            }
-            disabled={!!busy || (!!profile?.hasPassword && !cfg.password && keep)}
+            title={stored && !cfg.password ? '请重新输入密码，或在资产列表检测保存的连接' : undefined}
+            disabled={!!busy || (stored && !cfg.password)}
           >
             {busy === 'test' && <LoaderCircle size={15} className="spin" />}测试连接
           </button>

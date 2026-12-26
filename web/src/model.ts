@@ -162,11 +162,8 @@ export function preview(src: Source, t: Table, limit = 100) {
   if (src.kind === 'elasticsearch') return 'SEARCH ' + t.name + ' LIMIT ' + Math.min(limit, 100)
   if (src.kind === 'mongodb')
     return 'db.getCollection(' + JSON.stringify(t.name) + ').find({}).limit(' + Math.min(limit, 100) + ')'
-  if (src.kind === 'rabbitmq') {
-    // QUEUE /orders 表示默认 vhost "/"；其它 vhost 使用 QUEUE <vhost>/<queue>
-    const vhost = t.namespace || '/'
-    return 'QUEUE ' + (vhost === '/' ? '/' : vhost + '/') + t.name
-  }
+  if (src.kind === 'rabbitmq')
+    return 'SHOW QUEUE ' + JSON.stringify(t.namespace || '/') + ' ' + JSON.stringify(t.name)
   if (src.kind === 'rocketmq') return 'TOPIC ' + t.name
   const mark = src.kind === 'mysql' || src.kind === 'doris' ? String.fromCharCode(96) : '"'
   const name = [t.namespace, t.name]

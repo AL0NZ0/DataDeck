@@ -98,6 +98,95 @@ func TestProfileStorageAndAPI(t *testing.T) {
 
 func pWithID(p profile, id string) profile { p.ID = id; return p }
 
+func TestProfileDeferredPassword(t *testing.T) {
+	for _, kind := range []string{"kafka", "elasticsearch", "mongodb", "rabbitmq", "rocketmq"} {
+		t.Run(kind, func(t *testing.T) {
+			h := &hub{}
+			state := filepath.Join(t.TempDir(), "state")
+			if err := startProfiles(h, state); err != nil {
+				t.Fatal(err)
+			}
+			defer h.close()
+			p := sampleProfile()
+			p.Kind = kind
+			if kind == "kafka" {
+				p.SASL = "scram-sha-256"
+			}
+			noUser := p
+			noUser.User = ""
+			if noUser.validate() == nil {
+				t.Fatal("accepted password without username")
+			}
+			r := h.profiles
+			saved, err := r.edit("", profileEdit{profile: p})
+			if err != nil || !saved.HasPassword || saved.Password != "" {
+				t.Fatal("unable to save authenticated profile")
+			}
+			p.Startup = true
+			if _, err := r.edit(saved.ID, profileEdit{profile: p, Forget: true}); err == nil {
+				t.Fatal("enabled startup without a saved password")
+			}
+			p.Startup = false
+			view, err := r.edit(saved.ID, profileEdit{profile: p, Forget: true})
+			if err != nil || view.HasPassword || view.Password != "" || view.User != p.User {
+				t.Fatal("unable to remove password while retaining the username")
+			}
+			restarted := &hub{}
+			if err := startProfiles(restarted, state); err != nil {
+				t.Fatal(err)
+			}
+			defer restarted.close()
+			r = restarted.profiles
+			if len(r.records) != 1 || r.records[0].Password != "" || r.records[0].User != p.User {
+				t.Fatal("deferred profile did not round trip")
+			}
+			cfg := r.records[0].config
+			if cfg.normalize() == nil {
+				t.Fatal("live connection accepted an incomplete credential")
+			}
+			once := rand.Text()
+			r.open = func(_ context.Context, c config) (*source, error) {
+				if c.Password != once || c.User != p.User || c.Kind != kind || c.normalize() != nil {
+					t.Fatal("one-time password missing from the connection")
+				}
+				// There is no real driver behind this probe.
+				return &source{Info: info{ID: rand.Text(), Name: c.Name}}, nil
+			}
+			for _, connect := range []bool{false, true} {
+				if _, err := r.run(t.Context(), saved.ID, once, connect); err != nil {
+					t.Fatal(err)
+				}
+			}
+			records, err := r.disk.load()
+			if err != nil || records[0].Password != "" || r.records[0].Password != "" || r.list()[0].HasPassword {
+				t.Fatal("one-time password persisted")
+			}
+		})
+	}
+}
+
+func TestProfileImportCredentials(t *testing.T) {
+	for _, kind := range []string{"elasticsearch", "mongodb", "rabbitmq", "rocketmq", "kafka"} {
+		for _, user := range []string{"reader", ""} {
+			row := []string{"fixture", kind, "测试", "example.invalid", "1234", "", user, "是", "", "", "", "", ""}
+			raw := strings.Join(profileColumns, ",") + "\n" + strings.Join(row, ",")
+			profiles, err := parseProfiles([]byte(raw))
+			if (kind == "kafka" && user != "") || (kind == "rabbitmq" && user == "") {
+				if err == nil {
+					t.Errorf("%s accepted an unsupported import", kind)
+				}
+				continue
+			}
+			if err != nil || len(profiles) != 1 || profiles[0].User != user || profiles[0].Password != "" {
+				t.Fatalf("%s did not preserve import credentials", kind)
+			}
+			if err := profiles[0].normalize(); (err != nil) != (user != "") {
+				t.Errorf("%s unexpected live credential requirements", kind)
+			}
+		}
+	}
+}
+
 func TestProfileDiskFailure(t *testing.T) {
 	h := &hub{}
 	state := filepath.Join(t.TempDir(), "state")

@@ -1,3 +1,4 @@
+import { canCompareFrom, canCompareTo } from './capabilities'
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowRight,
@@ -62,33 +63,10 @@ function TableInfo({ title, table }: { title: string; table: Table }) {
 type Pair = { from: Table; to: Table }
 type ConnectionPair = { source: string; target: string }
 export function ComparePage({ initial, sources, connect, sync, refreshSchema, toast }: Props) {
-  const origins = sources.filter(
-    (s) =>
-      s.kind !== 'redis' &&
-      s.kind !== 'clickhouse' &&
-      s.kind !== 'kafka' &&
-      s.kind !== 'doris' &&
-      s.kind !== 'elasticsearch' &&
-      s.kind !== 'mongodb' &&
-      s.kind !== 'rabbitmq' &&
-      s.kind !== 'rocketmq' &&
-      !s.syncOnly,
-  )
+  const origins = sources.filter(canCompareFrom)
   const [origin, setOrigin] = useState(initial?.source || origins.find((s) => !s.demo)?.id || 'shop_demo')
   const src = origins.find((s) => s.id === origin)
-  const targets = sources.filter(
-    (s) =>
-      s.id !== origin &&
-      s.kind !== 'redis' &&
-      s.kind !== 'clickhouse' &&
-      s.kind !== 'kafka' &&
-      s.kind !== 'doris' &&
-      s.kind !== 'elasticsearch' &&
-      s.kind !== 'mongodb' &&
-      s.kind !== 'rabbitmq' &&
-      s.kind !== 'rocketmq' &&
-      (src?.demo ? s.syncOnly : !s.demo),
-  )
+  const targets = sources.filter((s) => canCompareTo(src, s))
   const [dest, setDest] = useState(initial?.target || '')
   const target = targets.find((s) => s.id === dest) || (src?.demo ? targets[0] : undefined)
   const targetID = target?.id
@@ -272,37 +250,6 @@ export function ComparePage({ initial, sources, connect, sync, refreshSchema, to
                 ? '目标连接只读，可查看差异，不能执行修复。'
                 : '比对只读。修复以源库为准，需另行预览 SQL 并确认。'}
               {target && !target.demo && '会扫描两端全表，超时 60 秒。建议在低峰期比对。'}
-            </div>
-          )}
-          {sources.some((s) => s.kind === 'clickhouse') && (
-            <div className="db-note">
-              <Info size={15} />
-              ClickHouse 暂不支持数据比对，不会出现在源库或目标库选择中。
-            </div>
-          )}
-          {sources.some((s) => s.kind === 'kafka') && (
-            <div className="db-note">
-              <Info size={15} />
-              Kafka 连接不支持数据比对，不会出现在源库或目标库选择中。
-            </div>
-          )}
-          {sources.some((s) => s.kind === 'doris') && (
-            <div className="db-note">
-              <Info size={15} />
-              SelectDB / Doris 暂不支持数据比对与结构修复，不会出现在源库或目标库选择中。
-            </div>
-          )}
-          {sources.some((s) => s.kind === 'elasticsearch') && (
-            <div className="db-note">
-              <Info size={15} />
-              Elasticsearch 暂不支持数据比对与修复，不会出现在源库或目标库选择中。
-            </div>
-          )}
-          {sources.some((s) => s.kind === 'mongodb' || s.kind === 'rabbitmq' || s.kind === 'rocketmq') && (
-            <div className="db-note">
-              <Info size={15} />
-              MongoDB / RabbitMQ / RocketMQ
-              仅支持只读查询与命令控制台，暂不支持数据比对与修复，不会出现在源库或目标库选择中。
             </div>
           )}
         </div>

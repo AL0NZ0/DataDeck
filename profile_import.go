@@ -46,6 +46,9 @@ func parseProfiles(raw []byte) ([]profile, error) {
 		if kind == "postgresql" {
 			kind = "postgres"
 		}
+		if kind == "kafka" && row[6] != "" {
+			return nil, fmt.Errorf("第 %d 行：Kafka 导入不指定 SASL，请留空用户名，导入后编辑认证方式和账号", i+2)
+		}
 		p := profile{config: config{Name: row[0], Kind: kind, Host: row[3], Port: port, Database: row[5], User: row[6], TLS: true},
 			Environment: map[string]string{"生产": "prod", "预发": "stage", "测试": "test", "开发": "dev"}[row[2]],
 			Business:    row[8], Project: row[9], Owner: row[10], Tags: row[11], Note: row[12]}

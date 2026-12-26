@@ -2,7 +2,7 @@ import { apiFetch } from './model'
 import { useState } from 'react'
 import { FileDown, Upload } from 'lucide-react'
 import { Modal } from './ui'
-import { environments, Profile } from './profile'
+import { assetScope, credentialMode, environments, Profile } from './profile'
 import { engines } from './model'
 
 const template =
@@ -38,6 +38,10 @@ export function ProfileImport({ close, done }: { close: () => void; done: (count
         <p>
           按模板填写 UTF-8 CSV 或 Excel 首张工作表，最多 200 条。请勿填写密码，导入后默认只读，需手动连接。
         </p>
+        <p className="hint">
+          RabbitMQ 必填用户名。Elasticsearch、MongoDB、RocketMQ 可填写用户名或 AccessKey，连接时再输入密码或
+          SecretKey。Kafka 留空用户名，导入后可编辑 SASL。
+        </p>
         <a
           className="profile-template"
           download="DataDeck-资产模板.csv"
@@ -71,19 +75,8 @@ export function ProfileImport({ close, done }: { close: () => void; done: (count
                     {p.name} · {environments[p.environment]}
                   </b>
                   <br />
-                  {engines[p.kind]} · {p.host}:{p.port} ·{' '}
-                  {p.kind === 'kafka'
-                    ? 'SASL ' + (p.sasl ?? 'none')
-                    : p.kind === 'elasticsearch'
-                      ? p.database || '全部索引'
-                      : p.kind === 'mongodb'
-                        ? p.database || 'test'
-                        : p.kind === 'rabbitmq'
-                          ? 'vhost ' + (p.database || '/')
-                          : p.kind === 'rocketmq'
-                            ? p.database || '默认命名空间'
-                            : p.database}{' '}
-                  · {p.tls ? 'TLS' : '未加密连接'}
+                  {engines[p.kind]} · {p.host}:{p.port} · {assetScope(p)} · {p.tls ? 'TLS' : '未加密连接'}
+                  {credentialMode(p) === 'required' && ' · 连接时需输入密码'}
                 </div>
               ))}
             </div>

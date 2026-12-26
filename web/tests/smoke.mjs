@@ -110,9 +110,84 @@ try {
   await title('展开资源管理器').click()
   await title('预览 products 前 100 行').click()
   await page.waitForFunction(() => document.querySelectorAll('tbody tr').length === 12)
+  // Keep queue and vhost separate even when names contain slashes,
+  // quotes, spaces or backslashes.
+  const fixtures = [
+    'clickhouse',
+    'doris',
+    'mysql',
+    'postgres',
+    'kafka',
+    'elasticsearch',
+    'mongodb',
+    'rabbitmq',
+    'rocketmq',
+    'redis',
+  ].map((kind) => ({
+    id: 'test-' + kind,
+    name: 'Fixture ' + kind,
+    database: 'sandbox',
+    kind,
+    demo: false,
+    writable: ['mysql', 'clickhouse', 'doris', 'kafka', 'redis'].includes(kind),
+  }))
+  const fake = fixtures.find((v) => v.kind === 'rabbitmq')
+  const queue = { namespace: 'ops/team', name: 'batch / "orders" \\ retry', fields: [] }
+  await page.route('**/api/sources', async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ response, json: [...(await response.json()), ...fixtures] })
+  })
+  await page.route('**/api/sources/test-*/schema', (route) =>
+    route.fulfill({
+      json: route
+        .request()
+        .url()
+        .endsWith('/' + fake.id + '/schema')
+        ? [queue]
+        : [],
+    }),
+  )
+
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await page.reload()
+  await page.locator('.db-row').filter({ hasText: fake.name }).click()
+  await page.getByTitle('查看队列 ' + queue.namespace + '/' + queue.name).click()
+  const command = 'SHOW QUEUE ' + JSON.stringify(queue.namespace) + ' ' + JSON.stringify(queue.name)
+  await page.waitForFunction(
+    (expected) => document.querySelector('.cm-content')?.innerText.trim() === expected,
+    command,
+  )
+  const options = async (label, expected) => {
+    const picker = page.getByRole('combobox', { name: label })
+    await picker.waitFor()
+    const list = await picker
+      .locator('option[value^="test-"]')
+      .evaluateAll((items) => items.map((el) => el.value.slice(5)))
+    assert.deepEqual(list, expected, label)
+    return picker
+  }
+  await button('数据同步').click()
+  const syncSource = await options('源库', ['clickhouse', 'mysql', 'postgres'])
+  await syncSource.selectOption('test-clickhouse')
+  await options('目标库', ['mysql'])
+  assert(await button('增量同步').isDisabled())
+  await button('数据比对').click()
+  await options('源库', ['mysql', 'postgres'])
+  await options('目标库', ['postgres'])
+  await button('备份恢复').click()
+  await options('源库', ['mysql', 'postgres'])
+  await button('变更工单').click()
+  await button('新建工单').click()
+  const change = await options('目标连接', ['clickhouse', 'doris', 'mysql'])
+  await change.selectOption('test-doris')
+  await page.getByText(/更新和删除要求 Unique Key 表/).waitFor()
+  await button('取消').click()
+  await button('自动化').click()
+  await page.locator('.auto-create button').filter({ hasText: '定时 SQL' }).click()
+  await options('任务连接', ['clickhouse', 'doris', 'mysql', 'postgres'])
   assert.deepEqual(errors, [])
   console.log(
-    'OK: live query, pagination, filter, CSV/JSON, table export, presets, table preview, favorites, format, shortcut, read-only, history, connection form, mobile',
+    'OK: live query, pagination, filter, CSV/JSON, table export, presets, table preview, favorites, format, shortcut, read-only, history, connection form, mobile, RabbitMQ quoting, engine-specific pickers',
   )
 } finally {
   await browser.close()

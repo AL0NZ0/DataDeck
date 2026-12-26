@@ -1,3 +1,4 @@
+import { supports, canCompareFrom, canCompareTo } from './capabilities'
 import { useEffect, useState, useCallback, useRef } from 'react'
 import {
   Activity,
@@ -106,34 +107,11 @@ function Editor({
   saved: (id: string) => void
 }) {
   const kind = initial.kind
-  const choices = sources.filter((s) =>
-    kind === 'replication'
-      ? ['mysql', 'postgres'].includes(s.kind)
-      : s.kind !== 'redis' &&
-        s.kind !== 'kafka' &&
-        s.kind !== 'elasticsearch' &&
-        s.kind !== 'mongodb' &&
-        s.kind !== 'rabbitmq' &&
-        s.kind !== 'rocketmq' &&
-        !(kind === 'compare' && (s.kind === 'clickhouse' || s.kind === 'doris')) &&
-        (kind !== 'compare' || !s.syncOnly),
-  )
+  const choices = sources.filter((s) => (kind === 'compare' ? canCompareFrom(s) : supports(s.kind, kind)))
   const [name, rename] = useState(initial.name || '')
   const [source, choose] = useState(initial.source ?? choices[0]?.id ?? '')
   const src = choices.find((s) => s.id === source)
-  const targets = sources.filter(
-    (s) =>
-      s.kind !== 'redis' &&
-      s.kind !== 'kafka' &&
-      s.kind !== 'elasticsearch' &&
-      s.kind !== 'mongodb' &&
-      s.kind !== 'rabbitmq' &&
-      s.kind !== 'rocketmq' &&
-      s.id !== source &&
-      s.demo === src?.demo &&
-      (!s.demo || s.syncOnly) &&
-      !(kind === 'compare' && (s.kind === 'clickhouse' || s.kind === 'doris')),
-  )
+  const targets = sources.filter((s) => canCompareTo(src, s))
   const [target, dest] = useState(initial.target ?? targets[0]?.id ?? '')
   const [sql, edit] = useState(initial.sql || '')
   const [measure, metric] = useState(initial.measure || 'rows')
@@ -264,31 +242,11 @@ function Editor({
               请先在数据源中连接 {kind === 'replication' ? 'MySQL 副本或 PostgreSQL 实例' : 'SQL 数据库'}。
             </div>
           )}
-          {kind !== 'replication' && sources.some((s) => s.kind === 'kafka') && (
+          {kind === 'sql' && (
             <div className="hint">
-              {kind === 'sql'
-                ? 'Kafka 连接不支持定时 SQL，不会出现在任务连接选择中。'
-                : 'Kafka 连接不支持一致性校验，不会出现在源库或目标库选择中。'}
+              支持 MySQL、PostgreSQL、ClickHouse、Doris 和 SQLite 示例库。其他中间件可使用巡检与告警。
             </div>
           )}
-          {kind === 'compare' && sources.some((s) => s.kind === 'doris') && (
-            <div className="hint">SelectDB / Doris 暂不支持一致性校验，不会出现在源库或目标库选择中。</div>
-          )}
-          {kind !== 'replication' && sources.some((s) => s.kind === 'elasticsearch') && (
-            <div className="hint">
-              {kind === 'sql'
-                ? 'Elasticsearch 连接不支持定时 SQL，不会出现在任务连接选择中。'
-                : 'Elasticsearch 连接不支持一致性校验，不会出现在源库或目标库选择中。'}
-            </div>
-          )}
-          {kind !== 'replication' &&
-            sources.some((s) => s.kind === 'mongodb' || s.kind === 'rabbitmq' || s.kind === 'rocketmq') && (
-              <div className="hint">
-                {kind === 'sql'
-                  ? 'MongoDB / RabbitMQ / RocketMQ 连接仅支持只读查询与命令控制台，不支持定时 SQL，不会出现在任务连接选择中。'
-                  : 'MongoDB / RabbitMQ / RocketMQ 连接仅支持只读查询与命令控制台，不支持一致性校验，不会出现在源库或目标库选择中。'}
-              </div>
-            )}
           {kind === 'sql' && (
             <>
               <label>
@@ -368,7 +326,7 @@ function Editor({
               </div>
               <small>
                 逐表读取两端快照，按主键校验。无主键或字段不匹配时标为未完整核验。只记录差异计数，不修复数据。建议在低峰期运行。
-                ClickHouse 与 SelectDB / Doris 暂不支持一致性校验。
+                支持 MySQL、PostgreSQL 和 SQLite 示例库。
               </small>
             </>
           )}
@@ -747,23 +705,6 @@ export function AutomationPage({ sources, navigate }: Props) {
             </article>
           )
         })}
-        {sources.some((s) => s.kind === 'kafka') && (
-          <div className="db-note">Kafka 连接不支持定时 SQL 与一致性校验，可使用巡检与告警监控集群状态。</div>
-        )}
-        {sources.some((s) => s.kind === 'doris') && (
-          <div className="db-note">SelectDB / Doris 连接不支持一致性校验，定时 SQL 仍可使用。</div>
-        )}
-        {sources.some((s) => s.kind === 'elasticsearch') && (
-          <div className="db-note">
-            Elasticsearch 连接不支持定时 SQL、一致性校验与复制监控，可使用巡检与告警监控集群状态。
-          </div>
-        )}
-        {sources.some((s) => s.kind === 'mongodb' || s.kind === 'rabbitmq' || s.kind === 'rocketmq') && (
-          <div className="db-note">
-            MongoDB / RabbitMQ / RocketMQ 连接仅支持只读查询与命令控制台，不支持定时
-            SQL、一致性校验与复制监控，可使用巡检与告警监控集群状态。
-          </div>
-        )}
         <div className="db-note">
           服务端时间 {book.serverTime.replace('T', ' ').replace(/\.\d+/, ' ')} · 每个任务保留 30
           条记录。手动执行不发送钉钉消息。

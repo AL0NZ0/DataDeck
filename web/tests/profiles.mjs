@@ -69,6 +69,83 @@ const read = async (name) => {
   assert(!JSON.stringify(data).includes(secret))
   return data
 }
+async function checkMiddlewareProfiles() {
+  await page.setViewportSize({ width: 1440, height: 960 })
+  const dialog = page.getByRole('dialog')
+  await button('新建资产').click()
+  for (const name of ['ClickHouse', 'SelectDB / Doris', 'MySQL']) {
+    await button(name).click()
+    await field('只读模式').click()
+    const warning = await dialog.innerText()
+    assert.equal(warning.includes('执行前自动备份'), name === 'MySQL')
+    assert.equal(warning.includes('自动备份与一键回滚'), name !== 'MySQL')
+  }
+  await button('取消').click()
+
+  await page.route('**/api/test', (route) =>
+    route.fulfill({ status: 400, json: { error: '不应发起未提供凭据的测试请求' } }),
+  )
+  const item = (name) => page.locator('.profile-item').filter({ hasText: '合成-' + name })
+  for (const [engine, account] of [
+    ['Kafka', 'Kafka/SASL 用户名'],
+    ['RabbitMQ', '用户名'],
+    ['MongoDB', '用户名（可选）'],
+    ['Elasticsearch', '用户名（可选）'],
+    ['RocketMQ', 'AccessKey（可选）'],
+    ['Kafka', ''],
+  ]) {
+    const name = account ? engine : '匿名'
+    await button('新建资产').click()
+    await button(engine).click()
+    await field('连接名称').fill('合成-' + name)
+    await field('主机地址').fill('fixture.invalid')
+    if (account) {
+      if (engine === 'Kafka') await field('SASL 认证').selectOption('scram-sha-256')
+      await field(account).fill('reader')
+      const password = dialog.locator('input[type=password]')
+      assert.equal(await password.inputValue(), '')
+      await button('测试连接').click()
+      await dialog.getByText(engine === 'RocketMQ' ? '请输入 SecretKey' : '请输入密码').waitFor()
+      if (engine === 'RabbitMQ') await password.fill(secret)
+    }
+    assert(await field('服务启动时自动连接').isDisabled())
+    const request = page.waitForRequest((r) => r.method() === 'POST' && r.url() === origin + '/api/profiles')
+    await button('保存资产').click()
+    assert(!(await request).postDataJSON().password)
+    await item(name)
+      .getByText(account ? '需本次密码' : '无认证', { exact: true })
+      .waitFor()
+  }
+  const saved = (await read('profiles')).filter((p) => p.name.startsWith('合成-'))
+  assert.equal(saved.length, 6)
+  assert(saved.every((p) => !p.hasPassword && !p.startup))
+  // Never send probes to the synthetic broker. Check only the chosen IDs and
+  // whether the operator supplied a secret, without retaining its contents.
+  const probes = []
+  await page.route('**/api/profiles/*/check', async (route) => {
+    const req = route.request()
+    const id = req.url().split('/').at(-2)
+    probes.push([saved.find((p) => p.id === id)?.name, req.postDataJSON().password === secret])
+    await route.fulfill({ json: {} })
+  })
+  await page.getByLabel('名称、主机、负责人、标签').fill('合成-')
+  await button('批量检测').click()
+  await dialog.getByText(/跳过 5 条/).waitFor()
+  const batch = page.waitForResponse('**/api/profiles/*/check')
+  await button('确认').click()
+  await batch
+  await item('RabbitMQ').getByRole('button', { name: '检测', exact: true }).click()
+  const prompt = field('合成-RabbitMQ · 本次密码')
+  assert(await prompt.evaluate((input) => input.required))
+  await prompt.fill(secret)
+  const individual = page.waitForResponse('**/api/profiles/*/check')
+  await button('确认').click()
+  await individual
+  assert.deepEqual(probes, [
+    ['合成-匿名', false],
+    ['合成-RabbitMQ', true],
+  ])
+}
 try {
   db = docker(
     [
@@ -181,9 +258,10 @@ try {
   await button('确认').click()
   await card().waitFor({ state: 'detached' })
   assert.equal((await read('profiles')).length, 1)
+  await checkMiddlewareProfiles()
   assert.deepEqual(errors, [])
   console.log(
-    'OK: isolated PG asset, write guard, encryption, probes, restart with alerts, import preview, mobile, shortcuts, disconnect and delete',
+    'OK: isolated PG asset, write guard, encryption, probes, restart with alerts, import preview, mobile, shortcuts, middleware prompts, anonymous batch and backup warnings',
   )
 } finally {
   await browser?.close()

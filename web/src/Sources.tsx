@@ -1,3 +1,4 @@
+import { supports } from './capabilities'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Activity,
@@ -14,7 +15,7 @@ import {
 import { api, engines, Source } from './model'
 import { DbIcon, Modal, SearchBox } from './ui'
 import { Confirm, Connection } from './Dialogs'
-import { Destination, environments, Profile } from './profile'
+import { assetScope, credentialMode, Destination, environments, Profile } from './profile'
 import { ProfileImport } from './ProfileImport'
 import { formatTime } from './sync'
 import './profiles.css'
@@ -29,6 +30,7 @@ type Props = {
   toast: (msg: string) => void
 }
 type Trial = { p: Profile; op: 'connect' | 'check' }
+const needsPassword = (p: Profile) => !p.hasPassword && credentialMode(p) === 'required'
 const match = (needle: string, ...parts: string[]) => parts.some((v) => v.toLowerCase().includes(needle))
 
 export function Sources({ sources, connect, connected, remove, open, go, toast }: Props) {
@@ -81,6 +83,9 @@ export function Sources({ sources, connect, connected, remove, open, go, toast }
       (!env || p.environment === env) &&
       match(needle, p.name, p.host, p.database, p.owner, p.tags, p.business, p.project, p.note),
   )
+  const available = visible.filter((p) => !busy(p))
+  const candidates = available.filter((p) => !needsPassword(p))
+  const skipped = available.length - candidates.length
   const others = sources.filter(
     (s) =>
       !s.profileId &&
@@ -109,13 +114,12 @@ export function Sources({ sources, connect, connected, remove, open, go, toast }
     }
   }
   function attempt(p: Profile, op: Trial['op']) {
-    if (p.hasPassword || (['elasticsearch', 'mongodb', 'rocketmq'].includes(p.kind) && !p.user))
-      void run({ op, p })
+    if (p.hasPassword || credentialMode(p) === 'anonymous') void run({ op, p })
     else ask({ op, p })
   }
   async function checkAll() {
     const controller = (cancel.current = new AbortController())
-    const queue = visible.filter((p) => !busy(p))
+    const queue = [...candidates]
     const total = queue.length
     let done = 0,
       failed = 0
@@ -138,21 +142,21 @@ export function Sources({ sources, connect, connected, remove, open, go, toast }
     await refresh()
     mark([])
     setBatch('')
-    toast('检测完成，成功 ' + (done - failed) + ' 条，失败 ' + failed + ' 条')
+    toast(
+      '检测完成，成功 ' +
+        (done - failed) +
+        ' 条，失败 ' +
+        failed +
+        ' 条' +
+        (skipped ? '，跳过 ' + skipped + ' 条' : ''),
+    )
   }
   const shortcuts = (s: Source) => (
     <div className="profile-links">
       <button onClick={() => open(s)}>打开工作台</button>
       <button onClick={() => go('live', s.id)}>实时监控</button>
       <button onClick={() => go('alerts', s.id)}>告警配置</button>
-      {s.kind !== 'redis' &&
-        s.kind !== 'clickhouse' &&
-        s.kind !== 'kafka' &&
-        s.kind !== 'doris' &&
-        s.kind !== 'elasticsearch' &&
-        s.kind !== 'mongodb' &&
-        s.kind !== 'rabbitmq' &&
-        s.kind !== 'rocketmq' && <button onClick={() => go('backup', s.id)}>备份</button>}
+      {supports(s.kind, 'backup') && <button onClick={() => go('backup', s.id)}>备份</button>}
       <button onClick={() => go('inspection', s.id)}>巡检</button>
       {!s.demo && (
         <button onClick={() => leave(s)}>
@@ -220,7 +224,8 @@ export function Sources({ sources, connect, connected, remove, open, go, toast }
         <SearchBox label="名称、主机、负责人、标签" value={query} change={search} />
         <button
           className="outline"
-          disabled={!!checking.length || !visible.some((p) => !p.busy)}
+          disabled={!!checking.length || !candidates.length}
+          title={skipped && !candidates.length ? '请单独检测并输入本次密码' : undefined}
           onClick={() => setBatch('确认')}
         >
           <Activity size={15} />
@@ -324,19 +329,8 @@ export function Sources({ sources, connect, connected, remove, open, go, toast }
                       引擎与地址
                       <b>
                         {engines[p.kind]} {last?.version} · {p.host}:{p.port}
-                        {p.kind === 'kafka'
-                          ? ' · SASL ' + (p.sasl ?? 'none')
-                          : p.kind === 'elasticsearch'
-                            ? ' / ' + (p.database || '全部索引')
-                            : p.kind === 'mongodb'
-                              ? ' / ' + (p.database || 'test')
-                              : p.kind === 'rabbitmq'
-                                ? ' vhost ' + (p.database || '/')
-                                : p.kind === 'rocketmq'
-                                  ? p.database
-                                    ? ' / 命名空间 ' + p.database
-                                    : ''
-                                  : ' / ' + p.database}
+                        {' · '}
+                        {assetScope(p)}
                       </b>
                     </div>
                     <div>
@@ -368,7 +362,15 @@ export function Sources({ sources, connect, connected, remove, open, go, toast }
                         .map((t, i) => (
                           <span key={i}>{t}</span>
                         ))}
-                      <small>{p.hasPassword ? '已存密码' : '未存密码'}</small>
+                      <small>
+                        {p.hasPassword
+                          ? '已存密码'
+                          : needsPassword(p)
+                            ? '需本次密码'
+                            : credentialMode(p) === 'anonymous'
+                              ? '无认证'
+                              : '未存密码'}
+                      </small>
                       {p.startup && (
                         <small>
                           <RefreshCw size={12} />
@@ -402,22 +404,7 @@ export function Sources({ sources, connect, connected, remove, open, go, toast }
                   <DbIcon kind={s.kind} />
                   <strong>{s.name}</strong>
                   <small>
-                    {engines[s.kind]} ·{' '}
-                    {s.demo
-                      ? s.syncOnly
-                        ? '同步专用示例'
-                        : '本地示例'
-                      : s.kind === 'kafka'
-                        ? 'SASL ' + (s.sasl ?? 'none')
-                        : s.kind === 'elasticsearch'
-                          ? s.database || '全部索引'
-                          : s.kind === 'mongodb'
-                            ? s.database || 'test'
-                            : s.kind === 'rabbitmq'
-                              ? 'vhost ' + (s.database || '/')
-                              : s.kind === 'rocketmq'
-                                ? s.database || '默认命名空间'
-                                : s.database}{' '}
+                    {engines[s.kind]} · {s.demo ? (s.syncOnly ? '同步专用示例' : '本地示例') : assetScope(s)}{' '}
                     · {s.writable ? '可写' : '只读'}
                   </small>
                 </div>
@@ -456,8 +443,12 @@ export function Sources({ sources, connect, connected, remove, open, go, toast }
           title="批量检测"
           text={
             '使用已保存的配置检测当前筛选的 ' +
-            visible.filter((p) => !p.busy).length +
-            ' 条资产。未保存密码的资产将尝试空密码，不会注册连接。'
+            candidates.length +
+            ' 条资产，不会注册连接。' +
+            (skipped ? '跳过 ' + skipped + ' 条需单独输入密码的资产。' : '') +
+            (candidates.some((p) => !p.hasPassword && credentialMode(p) === 'optional')
+              ? '其余未保存密码的连接将尝试空密码。'
+              : '')
           }
           close={() => setBatch('')}
           proceed={checkAll}
@@ -503,13 +494,14 @@ export function Sources({ sources, connect, connected, remove, open, go, toast }
           >
             <div className="modal-body form-body">
               <label>
-                {prompt.p.name} · 本次密码
+                {prompt.p.name} · {prompt.p.kind === 'rocketmq' ? '本次 SecretKey' : '本次密码'}
                 <input
                   name="password"
                   type="password"
                   autoFocus
                   autoComplete="new-password"
-                  placeholder="无密码可留空"
+                  required={needsPassword(prompt.p)}
+                  placeholder={needsPassword(prompt.p) ? '必填' : '无密码可留空'}
                 />
               </label>
               <p className="hint">本次输入仅用于此次连接，不会保存。</p>

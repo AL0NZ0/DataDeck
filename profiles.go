@@ -56,7 +56,7 @@ type profileRegistry struct {
 }
 
 func (p *profile) validate() error {
-	if err := p.config.normalize(); err != nil {
+	if err := p.config.normalizeConfig(true); err != nil {
 		return err
 	}
 	if !slices.Contains([]string{"prod", "stage", "test", "dev"}, p.Environment) {

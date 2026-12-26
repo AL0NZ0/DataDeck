@@ -1,3 +1,4 @@
+import { supports, canWrite } from './capabilities'
 import { useEffect, useState } from 'react'
 import {
   ArrowRight,
@@ -99,40 +100,14 @@ export function SyncForm({
   serverTime: string
   dingTalk: Snapshot['dingTalk']
 }) {
-  const kafka = sources.some((s) => s.kind === 'kafka')
-  const doris = sources.some((s) => s.kind === 'doris')
-  const elasticsearch = sources.some((s) => s.kind === 'elasticsearch')
-  const commandOnly = sources.some(
-    (s) => s.kind === 'mongodb' || s.kind === 'rabbitmq' || s.kind === 'rocketmq',
-  )
-  const origins = sources.filter(
-    (s) =>
-      s.kind !== 'redis' &&
-      s.kind !== 'kafka' &&
-      s.kind !== 'doris' &&
-      s.kind !== 'elasticsearch' &&
-      s.kind !== 'mongodb' &&
-      s.kind !== 'rabbitmq' &&
-      s.kind !== 'rocketmq' &&
-      !s.syncOnly,
-  )
+  const origins = sources.filter((s) => !s.syncOnly && supports(s.kind, 'syncSource'))
   const [origin, setOrigin] = useState(
     initial?.source || origins.find((s) => !s.demo)?.id || origins[0]?.id || '',
   )
   const src = origins.find((s) => s.id === origin)
   const clickhouse = src?.kind === 'clickhouse'
   const targets = sources.filter(
-    (s) =>
-      s.id !== origin &&
-      s.kind !== 'redis' &&
-      s.kind !== 'kafka' &&
-      s.kind !== 'clickhouse' &&
-      s.kind !== 'doris' &&
-      s.kind !== 'elasticsearch' &&
-      s.kind !== 'mongodb' &&
-      s.kind !== 'rabbitmq' &&
-      s.kind !== 'rocketmq' &&
-      (src?.demo ? s.syncOnly : !s.demo && s.writable),
+    (s) => s.id !== origin && s.demo === src?.demo && supports(s.kind, 'syncTarget') && canWrite(s),
   )
   const [target, setTarget] = useState(initial?.target || '')
   const dest = targets.find((s) => s.id === target) || (src?.demo ? targets[0] : undefined)
@@ -256,7 +231,9 @@ export function SyncForm({
         <div>
           <h1>{initial ? '编辑同步任务' : '新建同步任务'}</h1>
           <p>
-            {locked ? '修改名称、执行计划和失败策略会保留原有游标。' : '选择源库和目标库，按同名表同步数据。'}
+            {locked
+              ? '修改名称、执行计划和失败策略会保留原有游标。'
+              : 'MySQL 和 PostgreSQL 可双向同步，ClickHouse 仅可作为全量源库。'}
           </p>
         </div>
         {!locked && (
@@ -266,31 +243,6 @@ export function SyncForm({
           </button>
         )}
       </div>
-      {kafka && (
-        <div className="db-note">
-          <Info size={15} />
-          Kafka 连接不支持数据同步，不会出现在源库或目标库选择中。
-        </div>
-      )}
-      {doris && (
-        <div className="db-note">
-          <Info size={15} />
-          SelectDB / Doris 连接不支持数据同步，不会出现在源库或目标库选择中。
-        </div>
-      )}
-      {elasticsearch && (
-        <div className="db-note">
-          <Info size={15} />
-          Elasticsearch 仅支持只读查询，不支持数据同步，不会出现在源库或目标库选择中。
-        </div>
-      )}
-      {commandOnly && (
-        <div className="db-note">
-          <Info size={15} />
-          MongoDB / RabbitMQ / RocketMQ
-          仅支持只读查询与命令控制台，暂不支持数据同步，不会出现在源库或目标库选择中。
-        </div>
-      )}
       <div className="sync-columns">
         <section className="sync-card mapping">
           <div className="sync-head">
@@ -337,7 +289,7 @@ export function SyncForm({
             <div className="db-note">
               <Info size={15} />
               {targets.length
-                ? '缺失表可先预览 SQL 并确认建表。已有目标表不会被修改结构。'
+                ? '缺失表可预览并确认建表。已有表结构保持不变，全量同步会替换目标表数据。'
                 : '请先新建可写的 MySQL 或 PostgreSQL 目标连接。'}
             </div>
           )}

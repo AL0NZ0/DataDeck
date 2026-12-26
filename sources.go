@@ -218,6 +218,12 @@ func (h *hub) remove(id string) error {
 }
 
 func (c *config) normalize() error {
+	return c.normalizeConfig(false)
+}
+
+// Profiles may defer a required password until the operator connects. Every
+// live connection, including a test or startup probe, uses normalize instead.
+func (c *config) normalizeConfig(deferPassword bool) error {
 	c.Name = strings.TrimSpace(c.Name)
 	c.Host = strings.TrimSpace(c.Host)
 	if c.Name == "" || len([]rune(c.Name)) > 48 {
@@ -232,6 +238,8 @@ func (c *config) normalize() error {
 	if len(c.User) > 256 || len(c.Database) > 256 || len(c.Password) > 8192 || strings.ContainsAny(c.Name+c.User+c.Database, "\r\n\x00") {
 		return errors.New("连接参数长度或格式无效")
 	}
+	missingPassword := c.Password == "" && !deferPassword
+	incompletePair := (c.User == "" && c.Password != "") || (c.User != "" && missingPassword)
 	if c.Kind == "kafka" {
 		c.Database = ""
 		c.SASL = strings.ToLower(strings.TrimSpace(c.SASL))
@@ -243,7 +251,7 @@ func (c *config) normalize() error {
 		}
 		if c.SASL == "none" {
 			c.User, c.Password = "", ""
-		} else if c.User == "" || c.Password == "" {
+		} else if c.User == "" || missingPassword {
 			return errors.New("启用 Kafka SASL 认证时请填写用户名和密码")
 		}
 	} else {
@@ -275,7 +283,7 @@ func (c *config) normalize() error {
 	}
 	if c.Kind == "elasticsearch" {
 		c.Database = strings.TrimSpace(c.Database)
-		if (c.User == "") != (c.Password == "") {
+		if incompletePair {
 			return errors.New("Elasticsearch 请同时填写用户名和密码，或都留空使用无认证接入")
 		}
 		if c.Database != "" {
@@ -289,7 +297,7 @@ func (c *config) normalize() error {
 	}
 	if c.Kind == "mongodb" {
 		c.Database = strings.TrimSpace(c.Database)
-		if (c.User == "") != (c.Password == "") {
+		if incompletePair {
 			return errors.New("MongoDB 请同时填写用户名和密码，或都留空使用无认证接入")
 		}
 		if c.Writable {
@@ -298,7 +306,7 @@ func (c *config) normalize() error {
 	}
 	if c.Kind == "rabbitmq" {
 		c.Database = strings.TrimSpace(c.Database)
-		if c.User == "" || c.Password == "" {
+		if c.User == "" || missingPassword {
 			return errors.New("RabbitMQ 管理接口需要用户名和密码")
 		}
 		if c.Database == "" {
@@ -310,7 +318,7 @@ func (c *config) normalize() error {
 	}
 	if c.Kind == "rocketmq" {
 		c.Database = strings.TrimSpace(c.Database)
-		if (c.User == "") != (c.Password == "") {
+		if incompletePair {
 			return errors.New("RocketMQ 请同时填写 AccessKey 和 SecretKey，或都留空使用无认证接入")
 		}
 		if c.Writable {

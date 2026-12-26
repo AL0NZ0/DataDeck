@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import {
   engines,
+  preview,
   Kind,
   quickElasticsearch,
   quickKafka,
@@ -307,14 +308,14 @@ export function Explorer({
                   tables.map((t) => {
                     const name = t.name,
                       vhost = t.namespace || '/'
-                    // 后端约定 `QUEUE /orders` 表示 vhost=/、队列 orders；显式 vhost 形如 prod/orders。
-                    const command = 'QUEUE ' + (vhost === '/' ? '/' : vhost + '/') + name
+                    const command = preview(s, t)
                     return (
                       <button
                         className={
-                          'tree-row command' + (tab.source === s.id && tab.table === name ? ' selected' : '')
+                          'tree-row command' +
+                          (tab.source === s.id && tab.text === command ? ' selected' : '')
                         }
-                        key={s.id + ':queue:' + vhost + '/' + name}
+                        key={command}
                         title={'查看队列 ' + vhost + '/' + name}
                         onClick={() => onRedis(s, command)}
                       >

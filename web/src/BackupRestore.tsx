@@ -1,3 +1,4 @@
+import { supports, canWrite } from './capabilities'
 import { useEffect, useState } from 'react'
 import { FileCode2, LoaderCircle, RotateCcw, ShieldCheck, Table2 } from 'lucide-react'
 import { api, Source } from './model'
@@ -28,15 +29,7 @@ export function BackupRestore({
   done: (target: string) => void
 }) {
   const targets = sources.filter(
-    (s) =>
-      s.kind !== 'kafka' &&
-      s.kind !== 'doris' &&
-      s.kind !== 'elasticsearch' &&
-      s.kind !== 'mongodb' &&
-      s.kind !== 'rabbitmq' &&
-      s.kind !== 'rocketmq' &&
-      s.kind === backup.kind &&
-      (backup.demo ? s.syncOnly : !s.demo && s.writable),
+    (s) => supports(s.kind, 'backup') && s.kind === backup.kind && s.demo === backup.demo && canWrite(s),
   )
   const [id, setId] = useState(backup.demo ? targets[0]?.id || '' : '')
   const target = targets.find((s) => s.id === id)
@@ -129,19 +122,13 @@ export function BackupRestore({
         {!plan && (
           <>
             <div className="hint">
-              {backup.kind === 'kafka'
-                ? 'Kafka 连接不支持备份与恢复。'
-                : backup.kind === 'doris'
-                  ? 'SelectDB / Doris 连接不支持备份与恢复。'
-                  : backup.kind === 'elasticsearch'
-                    ? 'Elasticsearch 连接不支持备份与恢复。'
-                    : backup.kind === 'mongodb' || backup.kind === 'rabbitmq' || backup.kind === 'rocketmq'
-                      ? 'MongoDB / RabbitMQ / RocketMQ 仅支持只读查询与命令控制台，暂不支持备份与恢复。'
-                      : backup.demo
-                        ? '示例备份仅可恢复到 sync_demo。'
-                        : targets.length
-                          ? '仅限同引擎可写连接。请确认目标库有足够空间，恢复期间暂停相关写入。'
-                          : '请先新建同引擎的可写连接。'}
+              {!supports(backup.kind, 'backup')
+                ? '当前引擎不支持恢复。'
+                : backup.demo
+                  ? '示例备份仅可恢复到 sync_demo。'
+                  : targets.length
+                    ? '仅限同引擎可写连接。请确认目标库有足够空间，恢复期间暂停相关写入。'
+                    : '请先新建同引擎的可写连接。'}
             </div>
             <div className="sync-field">
               恢复范围

@@ -1,3 +1,4 @@
+import { supports } from './capabilities'
 import { useEffect, useState } from 'react'
 import {
   CalendarClock,
@@ -27,15 +28,7 @@ export function BackupForm({
   busy: boolean
   submit: (spec: BackupSpec) => void
 }) {
-  const available = sources.filter(
-    (s) =>
-      s.kind !== 'kafka' &&
-      s.kind !== 'doris' &&
-      s.kind !== 'elasticsearch' &&
-      s.kind !== 'mongodb' &&
-      s.kind !== 'rabbitmq' &&
-      s.kind !== 'rocketmq',
-  )
+  const available = sources.filter((s) => supports(s.kind, 'backup'))
   const [source, setSource] = useState(initialSource || '')
   const from =
     available.find((s) => s.id === source) ||
@@ -90,10 +83,7 @@ export function BackupForm({
         }}
       >
         {!available.length && (
-          <div className="warning">
-            当前没有可用于备份的连接：Redis、ClickHouse、Kafka、Doris、Elasticsearch、MongoDB、RabbitMQ 与
-            RocketMQ 暂不支持备份。
-          </div>
+          <div className="warning">请先连接 MySQL 或 PostgreSQL，也可以使用 SQLite 示例库演练。</div>
         )}
         <div className="backup-controls">
           <Picker

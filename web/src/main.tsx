@@ -1,3 +1,4 @@
+import { supports } from './capabilities'
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
@@ -81,13 +82,7 @@ import commands from './commands.json'
 import './style.css'
 import { LoginGate, TeamPage, Account, Identity } from './Team'
 
-const isCommandKind = (kind: string) =>
-  kind === 'redis' ||
-  kind === 'kafka' ||
-  kind === 'elasticsearch' ||
-  kind === 'mongodb' ||
-  kind === 'rabbitmq' ||
-  kind === 'rocketmq'
+const isCommandKind = (kind?: Source['kind']) => !!kind && !supports(kind, 'sql')
 
 const navigation = [
   ['work', '工作台', SquareTerminal],
@@ -395,13 +390,8 @@ function App({ identity }: { identity: Identity }) {
     })
   }
   function showTable(s: Source, t: Table) {
-    if (s.kind === 'rabbitmq') {
-      const vhost = t.namespace || '/'
-      openCommand(s, 'QUEUE ' + (vhost === '/' ? '/' : vhost + '/') + t.name)
-      return
-    }
-    if (s.kind === 'rocketmq') {
-      openCommand(s, 'TOPIC ' + t.name)
+    if (s.kind === 'rabbitmq' || s.kind === 'rocketmq') {
+      openCommand(s, preview(s, t))
       return
     }
     if (s.kind === 'kafka') {
@@ -515,7 +505,7 @@ function App({ identity }: { identity: Identity }) {
     window.addEventListener('pointercancel', end)
   }
   const commandOnly = isCommandKind(src.kind)
-  const planSupported = !commandOnly && src.kind !== 'doris'
+  const planSupported = supports(src.kind, 'plan')
   const presets: Record<string, Record<string, string>> = commands
   return (
     <>
@@ -602,7 +592,7 @@ function App({ identity }: { identity: Identity }) {
                   >
                     {t.running ? (
                       <LoaderCircle className="spin" size={15} />
-                    ) : isCommandKind(sources.find((s) => s.id === t.source)?.kind ?? '') ? (
+                    ) : isCommandKind(sources.find((s) => s.id === t.source)?.kind) ? (
                       <Braces size={16} />
                     ) : (
                       <FileCode2 size={16} />
@@ -904,7 +894,7 @@ function App({ identity }: { identity: Identity }) {
           }}
         />
       )}
-      {plan && !isCommandKind(plan.source.kind) && plan.source.kind !== 'doris' && (
+      {plan && supports(plan.source.kind, 'plan') && (
         <Modal title="分析选中或当前 SQL" wide close={() => showPlan(undefined)}>
           <div className="modal-body">
             <QueryPlan source={plan.source} initial={plan.sql} />

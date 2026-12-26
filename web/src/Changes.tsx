@@ -1,3 +1,4 @@
+import { supports, canWrite } from './capabilities'
 import { useActor } from './Team'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ClipboardCheck, History, Plus, RefreshCw, ShieldCheck, Undo2 } from 'lucide-react'
@@ -50,7 +51,7 @@ type Book = { personal?: boolean; orders: Order[]; keyRequired: boolean }
 export type Draft = { source: string; sql: string }
 type Props = { sources: Source[]; initial?: Draft; clear: () => void }
 function RiskView({ v, kind }: { v: Risk; kind?: Source['kind'] }) {
-  const direct = kind === 'clickhouse' || kind === 'doris'
+  const direct = supports(kind, 'direct')
   return (
     <div className="cr-risk">
       <div className={'cr-rank ' + v.risk}>
@@ -67,9 +68,13 @@ function RiskView({ v, kind }: { v: Risk; kind?: Source['kind'] }) {
         {direct ? '当前表行数' : '全表备份'} <b>{v.rows} 行</b>
       </div>
       {!v.keyed && v.verb !== 'INSERT' && (
-        <small>{direct ? '未按完整 Key 定位，执行前请核对命中范围。' : '未按完整主键定位，请核对命中范围。'}</small>
+        <small>
+          {kind === 'clickhouse'
+            ? 'ClickHouse 排序键不保证唯一，请核对全部命中行。'
+            : '未按完整主键定位，请核对命中范围。'}
+        </small>
       )}
-      {direct && <small>直写执行：无事务、无自动备份、不支持回滚。</small>}
+      {direct && <small>直写没有事务、自动备份或回滚。请避免其他应用同时写入。</small>}
     </div>
   )
 }
@@ -160,9 +165,11 @@ function NewOrder({
           placeholder="UPDATE 表名 SET 字段 = 常量 WHERE 主键 = 常量"
         />
         <small>
-          {target?.kind === 'clickhouse' || target?.kind === 'doris'
-            ? '仅单表 INSERT、UPDATE 或 DELETE。UPDATE / DELETE 以同步方式校验并执行；SelectDB / Doris 仅支持 Unique Key 表且 WHERE 必须覆盖完整 Key 列。最多命中 1000 行；直写无事务、无自动备份、不支持回滚。'
+          {supports(target?.kind, 'direct')
+            ? '仅单表 INSERT、UPDATE 或 DELETE。更新和删除会核对命中行内容，上限 1000 行、512 列、16 MiB。直写无事务、无自动备份，不支持回滚。'
             : '仅单表 INSERT、UPDATE 或 DELETE。条件使用等值匹配，可用 AND 连接。最多命中 1000 行。评估会读取整表，执行和回滚会锁表。'}
+          {target?.kind === 'doris' && ' 更新和删除要求 Unique Key 表，条件须包含完整 Key。'}
+          {target?.kind === 'clickhouse' && ' 禁止覆盖整表的更新和删除。'}
           {target?.kind === 'postgres' ? ' 未指定模式时使用 public。' : ''}
         </small>
         {risk && <RiskView v={risk} kind={target?.kind} />}
@@ -230,7 +237,7 @@ function Detail({
   const [busy, block] = useState(false)
   const [when, setWhen] = useState('')
   const path = 'changes/' + v.id
-  const direct = v.kind === 'clickhouse' || v.kind === 'doris'
+  const direct = supports(v.kind, 'direct')
   const pending = v.status === 'pending',
     approved = v.status === 'approved',
     scheduled = v.status === 'scheduled',
@@ -308,7 +315,9 @@ function Detail({
       )}
       {v.status === 'unknown' && (
         <div role="alert" className="query-error">
-          {direct ? '请先核对目标数据与实际执行结果，切勿直接重试。' : '请先核对目标数据和备份，切勿直接重试。'}
+          {direct
+            ? '写入可能已生效，请核对目标数据与实际执行结果，切勿直接重试。'
+            : '请先核对目标数据和备份，切勿直接重试。'}
         </div>
       )}
       <h3>
@@ -426,7 +435,7 @@ function Detail({
               </label>
               <small>
                 {direct
-                  ? '留空立即执行。预约时间须早于工单失效时间，仅执行一次；连接断开或数据变化时停止。直写无事务与自动备份。'
+                  ? '留空立即执行。预约仅执行一次，须早于工单失效时间。执行前会复核表结构和命中范围，无法隔离外部并发写入。'
                   : '留空立即执行。预约时间须早于工单失效时间，仅执行一次。自动备份，数据变化或备份失败时停止。'}
               </small>
             </>
@@ -482,21 +491,7 @@ function Detail({
   )
 }
 export function Changes({ sources, initial, clear }: Props) {
-  const targets = sources.filter((s) => {
-    if (
-      s.kind === 'redis' ||
-      s.kind === 'kafka' ||
-      s.kind === 'elasticsearch' ||
-      s.kind === 'mongodb' ||
-      s.kind === 'rabbitmq' ||
-      s.kind === 'rocketmq' ||
-      s.environment === 'prod'
-    ) {
-      return false
-    }
-    if (s.kind === 'clickhouse' || s.kind === 'doris') return s.writable && !s.demo
-    return s.writable || s.syncOnly
-  })
+  const targets = sources.filter((s) => supports(s.kind, 'change') && canWrite(s))
   const [draft, compose] = useState(initial)
   const [book, set] = useState<Book>({ orders: [], keyRequired: false })
   const [id, pick] = useState('')

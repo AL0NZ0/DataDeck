@@ -8,7 +8,6 @@ import {
   Download,
   FileArchive,
   HardDrive,
-  Info,
   LoaderCircle,
   Pause,
   Play,
@@ -527,44 +526,9 @@ export function BackupPage({
           )
         ) : (
           <>
-            {sources.some((s) => s.kind === 'kafka') && (
-              <div className="db-note">
-                <Info size={15} />
-                Kafka 连接不支持逻辑备份与恢复，不会出现在备份源选择中。
-              </div>
-            )}
-            {sources.some((s) => s.kind === 'doris') && (
-              <div className="db-note">
-                <Info size={15} />
-                SelectDB / Doris 连接不支持逻辑备份与恢复，不会出现在备份源选择中。
-              </div>
-            )}
-            {sources.some((s) => s.kind === 'elasticsearch') && (
-              <div className="db-note">
-                <Info size={15} />
-                Elasticsearch 连接不支持逻辑备份与恢复，不会出现在备份源选择中。
-              </div>
-            )}
-            {sources.some((s) => s.kind === 'mongodb' || s.kind === 'rabbitmq' || s.kind === 'rocketmq') && (
-              <div className="db-note">
-                <Info size={15} />
-                MongoDB / RabbitMQ / RocketMQ
-                仅支持只读查询与命令控制台，暂不支持逻辑备份与恢复，不会出现在备份源选择中。
-              </div>
-            )}
             <BackupForm
               initialSource={initialSource}
-              sources={sources.filter(
-                (s) =>
-                  s.kind !== 'redis' &&
-                  s.kind !== 'clickhouse' &&
-                  s.kind !== 'kafka' &&
-                  s.kind !== 'doris' &&
-                  s.kind !== 'elasticsearch' &&
-                  s.kind !== 'mongodb' &&
-                  s.kind !== 'rabbitmq' &&
-                  s.kind !== 'rocketmq',
-              )}
+              sources={sources}
               state={state}
               busy={busy}
               submit={submit}
@@ -574,7 +538,8 @@ export function BackupPage({
               <div>
                 <strong>高风险操作前备份</strong>
                 <p>
-                  开启后，全量同步、比对修复和结构变更前备份受影响的表。变更工单执行和恢复覆盖前始终备份，备份失败会阻止执行。
+                  开启后，全量同步、比对修复和结构变更前备份受影响的表。MySQL、PostgreSQL 和 SQLite
+                  的工单执行及覆盖恢复始终先备份。ClickHouse 和 Doris 直写工单不提供保护备份。
                 </p>
               </div>
               <fieldset className="backup-toggle" disabled={busy}>
