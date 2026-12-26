@@ -27,9 +27,6 @@ func sampleRabbit(ctx context.Context, src *source, r *liveSnapshot) {
 		r.Values[key] = float64(n)
 	}
 
-	var conns []rabbitConnection
-	connsOK := false
-
 	ov, ovErr := c.overview(sctx)
 	if ovErr == nil {
 		r.Epoch = strings.TrimSpace(ov.ClusterName)
@@ -42,6 +39,8 @@ func sampleRabbit(ctx context.Context, src *source, r *liveSnapshot) {
 			setCount("messagesReady", ready)
 			setCount("messagesUnacknowledged", unack)
 			setCount("messages", total)
+		} else {
+			r.Issues["queues"] = "无法读取队列消息统计，请检查 Management 插件和访问权限"
 		}
 		if total, ok := rabbitStatTotal(ov.MessageStats, "publish"); ok {
 			r.Counters["messageRate"] = uint64(total)
@@ -49,7 +48,7 @@ func sampleRabbit(ctx context.Context, src *source, r *liveSnapshot) {
 		if rate, ok := rabbitStatRate(ov.MessageStats, "publish"); ok && rate >= 0 && !math.IsNaN(rate) && !math.IsInf(rate, 0) {
 			r.Values["messageRate"] = rate
 		}
-	} else {
+	} else if r.mode == sampleInteractive {
 		// Degraded path: the overview can be unavailable while list endpoints
 		// still answer (for example a restricted monitoring user). Fill what
 		// we can from the lists; unavailable keys stay absent.
@@ -77,27 +76,25 @@ func sampleRabbit(ctx context.Context, src *source, r *liveSnapshot) {
 		if chs, err := c.listChannels(sctx); err == nil {
 			setCount("channels", int64(len(chs)))
 		}
-		if cs, err := c.listConnections(sctx); err == nil {
-			conns, connsOK = cs, true
-			setCount("connections", int64(len(cs)))
-		}
+	} else {
+		r.Issues["metrics"] = "无法读取 RabbitMQ 概览，请检查 Management 插件和访问权限"
 	}
 
-	if !connsOK {
-		if cs, err := c.listConnections(sctx); err == nil {
-			conns, connsOK = cs, true
+	// Only interactive diagnostics need connection identities. Background
+	// samplers must not fetch or cache per-client rows, even on overview failure.
+	if r.mode == sampleInteractive {
+		if conns, err := c.listConnections(sctx); err == nil {
+			if ovErr != nil {
+				setCount("connections", int64(len(conns)))
+			}
+			limit := min(len(conns), rabbitMaxSessions)
+			r.Sessions = make([]liveSession, 0, limit)
+			for _, cn := range conns[:limit] {
+				r.Sessions = append(r.Sessions, rabbitSession(cn))
+			}
+		} else {
+			r.Issues["sessions"] = "无法读取 RabbitMQ 连接明细，请检查权限或采集超时"
 		}
-	}
-	if connsOK {
-		limit := len(conns)
-		if limit > rabbitMaxSessions {
-			limit = rabbitMaxSessions
-		}
-		sessions := make([]liveSession, 0, limit)
-		for _, cn := range conns[:limit] {
-			sessions = append(sessions, rabbitSession(cn))
-		}
-		r.Sessions = sessions
 	}
 
 	if nodes, err := c.listNodes(sctx); err == nil {

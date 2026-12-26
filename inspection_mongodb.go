@@ -73,7 +73,7 @@ func (r *inspectionReport) inspectMongoReplication(ctx context.Context, src *sou
 
 	lag, ok := mongoReplicationLag(doc)
 	if !ok {
-		r.unavailable("复制延迟", "副本集状态缺少主从 optimeDate 时间信息")
+		r.unavailable("复制延迟", "无法计算复制延迟，请检查主从节点状态及 optimeDate 是否完整")
 		return
 	}
 	value := fmt.Sprintf("%.1fs", lag)

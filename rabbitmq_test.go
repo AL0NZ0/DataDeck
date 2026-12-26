@@ -922,6 +922,9 @@ func TestRabbitMockSchema(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "5000") || !strings.Contains(err.Error(), "上限") {
 			t.Fatalf("rabbitSchema over 5000 error = %v", err)
 		}
+		if !strings.Contains(err.Error(), "LIST QUEUES <vhost>") || strings.Contains(err.Error(), "为连接指定") {
+			t.Fatalf("rabbitSchema should suggest a scoped workbench command: %v", err)
+		}
 	})
 
 	t.Run("unauthorized surfaces readable error", func(t *testing.T) {
@@ -990,6 +993,54 @@ func rabbitMockDataServer(t *testing.T, d rabbitMockData) *httptest.Server {
 	}))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+func TestRabbitBackgroundSamplesSkipClientDetails(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		mode         sampleMode
+		failOverview bool
+	}{
+		{"summary", sampleSummary, false},
+		{"history", sampleHistory, false},
+		{"degraded", sampleSummary, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				switch req.URL.Path {
+				case "/api/overview":
+					if tc.failOverview {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
+					rabbitWriteJSON(w, 200, map[string]any{
+						"object_totals": map[string]any{"connections": 42, "channels": 7, "queues": 1, "consumers": 2, "exchanges": 3},
+						"queue_totals":  map[string]any{"messages": 19, "messages_ready": 14, "messages_unacknowledged": 5},
+					})
+				case "/api/nodes":
+					rabbitWriteJSON(w, 200, []map[string]any{{"running": true, "mem_alarm": true}})
+				default:
+					t.Errorf("后台采样意外请求了明细接口 %s", req.URL.Path)
+					http.NotFound(w, req)
+				}
+			}))
+			defer srv.Close()
+			src := rabbitNewTestSource(t, srv.URL)
+			r := newLiveSnapshot()
+			r.mode = tc.mode
+			sampleRabbit(t.Context(), src, &r)
+			if len(r.Sessions) != 0 || r.Values["alarms"] != 1 {
+				t.Fatal("后台采样需要保留节点告警并省略会话")
+			}
+			if tc.failOverview {
+				if _, ok := r.Values["connections"]; ok || r.Issues["metrics"] == "" {
+					t.Fatal("概览失败时不得发布无效连接计数")
+				}
+			} else if r.Values["connections"] != 42 || r.Values["channels"] != 7 || r.Values["messagesReady"] != 14 {
+				t.Fatal("后台采样应保留概览中的连接、通道、队列计数")
+			}
+		})
+	}
 }
 
 func TestRabbitMockSample(t *testing.T) {
@@ -1369,7 +1420,7 @@ func rabbitITExpect(t *testing.T, what string, code int, body []byte, allowed ..
 func TestRabbitIntegration(t *testing.T) {
 	rawURL := os.Getenv("DATADECK_TEST_RABBITMQ_URL")
 	if rawURL == "" {
-		rawURL = "http://127.0.0.1:15672"
+		t.Skip("请指定 DATADECK_TEST_RABBITMQ_URL 启用隔离实例测试")
 	}
 	user := os.Getenv("DATADECK_TEST_RABBITMQ_USER")
 	if user == "" {
@@ -1381,7 +1432,7 @@ func TestRabbitIntegration(t *testing.T) {
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		t.Skipf("DATADECK_TEST_RABBITMQ_URL 不是有效的 http(s) URL: %q", rawURL)
+		t.Fatal("DATADECK_TEST_RABBITMQ_URL 不是有效的 http(s) URL")
 	}
 	port := 15672
 	if u.Scheme == "https" {
@@ -1390,7 +1441,7 @@ func TestRabbitIntegration(t *testing.T) {
 	if p := u.Port(); p != "" {
 		port, err = strconv.Atoi(p)
 		if err != nil {
-			t.Skipf("DATADECK_TEST_RABBITMQ_URL 端口无效: %q", rawURL)
+			t.Fatal("DATADECK_TEST_RABBITMQ_URL 端口无效")
 		}
 	}
 	cfg := config{Kind: "rabbitmq", Name: "dd-rabbit-test", Host: u.Hostname(), Port: port, User: user, Password: pass, Database: "/", TLS: u.Scheme == "https"}
@@ -1407,9 +1458,6 @@ func TestRabbitIntegration(t *testing.T) {
 	pingErr := conn.ping(pingCtx)
 	pingCancel()
 	if pingErr != nil {
-		if strings.Contains(pingErr.Error(), "不可达") || strings.Contains(pingErr.Error(), "超时") {
-			t.Skipf("RabbitMQ 管理接口不可达（%s），跳过集成测试: %v", rawURL, pingErr)
-		}
 		t.Fatalf("RabbitMQ 管理接口探测失败: %v", pingErr)
 	}
 

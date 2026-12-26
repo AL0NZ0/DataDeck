@@ -156,66 +156,53 @@ func mongoArrayDocs(raw any) []bson.D {
 	return out
 }
 
-// mongoReplicationLag returns the maximum secondary lag in seconds, derived
-// from replSetGetStatus optimeDate values. ok is false for non-replica sets
-// or responses without a usable primary timestamp.
+// Only a complete set of data-bearing members can establish the maximum
+// replication lag. A missing or recovering secondary must not clear an alarm.
 func mongoReplicationLag(doc bson.D) (float64, bool) {
-	raw, ok := mongoLookup(doc, "members")
-	if !ok {
-		return 0, false
-	}
-	members := mongoArrayDocs(raw)
-	if len(members) == 0 {
-		return 0, false
-	}
+	raw, _ := mongoLookup(doc, "members")
+	members, _ := mongoAsArray(raw)
 	primaryName := mongoStringField(doc, "primary")
-	var primaryTime any
-	foundPrimary := false
-	for _, m := range members {
-		isPrimary := mongoStringField(m, "stateStr") == "PRIMARY"
-		if primaryName != "" && mongoStringField(m, "name") == primaryName {
-			isPrimary = true
+	var primary, oldestSecondary time.Time
+	for _, member := range members {
+		m, ok := mongoAsDoc(member)
+		if !ok {
+			return 0, false
 		}
-		if isPrimary {
-			if v, ok := mongoLookup(m, "optimeDate"); ok {
-				primaryTime = v
-				foundPrimary = true
-				break
+		state := mongoStringField(m, "stateStr")
+		if state == "ARBITER" {
+			continue
+		}
+		if value, present := mongoLookup(m, "health"); present {
+			if health, ok := mongoToFloat(value); !ok || health != 1 {
+				return 0, false
 			}
 		}
+		value, _ := mongoLookup(m, "optimeDate")
+		at, ok := mongoToTime(value)
+		if !ok || at.UnixMilli() <= 0 {
+			return 0, false
+		}
+		if state == "" && primaryName != "" && mongoStringField(m, "name") == primaryName {
+			state = "PRIMARY"
+		}
+		switch state {
+		case "PRIMARY":
+			if !primary.IsZero() {
+				return 0, false
+			}
+			primary = at
+		case "SECONDARY":
+			if oldestSecondary.IsZero() || at.Before(oldestSecondary) {
+				oldestSecondary = at
+			}
+		default:
+			return 0, false
+		}
 	}
-	if !foundPrimary || primaryTime == nil {
+	if primary.IsZero() || oldestSecondary.IsZero() {
 		return 0, false
 	}
-	maxLag := 0.0
-	seenSecondary := false
-	for _, m := range members {
-		state := mongoStringField(m, "stateStr")
-		if state != "SECONDARY" {
-			continue
-		}
-		v, ok := mongoLookup(m, "optimeDate")
-		if !ok {
-			continue
-		}
-		p, ok1 := mongoToTime(primaryTime)
-		s, ok2 := mongoToTime(v)
-		if !ok1 || !ok2 {
-			continue
-		}
-		seenSecondary = true
-		lag := p.Sub(s).Seconds()
-		if lag < 0 {
-			lag = 0
-		}
-		if lag > maxLag {
-			maxLag = lag
-		}
-	}
-	if !seenSecondary {
-		return 0, true
-	}
-	return maxLag, true
+	return max(0, primary.Sub(oldestSecondary).Seconds()), true
 }
 
 func mongoCursorResult(ctx context.Context, cur *mongo.Cursor, limit int, skipSystem bool) (result, error) {

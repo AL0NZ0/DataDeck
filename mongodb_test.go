@@ -618,21 +618,66 @@ func TestMongoLiveHelpers(t *testing.T) {
 	}
 }
 
+func TestMongoReplicationAlertRequiresCompleteSample(t *testing.T) {
+	const metric = "replicationLag"
+	ts := bson.DateTime(1700000000000)
+	member := func(state string, at bson.DateTime) bson.D {
+		return bson.D{{Key: "stateStr", Value: state}, {Key: "optimeDate", Value: at}}
+	}
+	primary := member("PRIMARY", ts)
+	secondary := member("SECONDARY", ts)
+	arbiter := bson.D{{Key: "stateStr", Value: "ARBITER"}}
+	rule := alertRule{Kind: "mongodb", alertConfig: alertConfig{Metric: metric, Op: ">=", Threshold: 10}}
+	var run alertRuntime
+	now := time.Now()
+	sample := func(members ...any) liveSnapshot {
+		now = now.Add(alertPeriod)
+		r := newLiveSnapshot()
+		r.At = now
+		mongoLiveReplication(bson.D{{Key: "members", Value: bson.A(members)}}, &r)
+		return r
+	}
+	lagging := sample(primary, member("SECONDARY", ts-12000), arbiter)
+	if event := rule.evaluate(&run, lagging); event == nil || event.Action != "firing" {
+		t.Fatal("12 秒延迟应触发告警")
+	}
+	for _, r := range []liveSnapshot{
+		sample(primary, arbiter),
+		sample(secondary),
+		sample(primary, primary, secondary),
+		sample(primary, secondary, member("RECOVERING", ts)),
+		sample(primary, secondary, bson.D{{Key: "stateStr", Value: "SECONDARY"}}),
+		sample(primary, secondary, member("SECONDARY", 0)),
+		sample(primary, append(member("SECONDARY", ts), bson.E{Key: "health", Value: 0.0})),
+	} {
+		if _, ok := r.Values[metric]; ok || r.Issues["replication"] == "" {
+			t.Fatal("不完整的副本集状态不能作为完整的复制延迟样本")
+		}
+		if event := rule.evaluate(&run, r); event != nil || run.Fired == nil {
+			t.Fatal("不完整的副本集状态不应解除告警")
+		}
+	}
+	healthy := sample(secondary, arbiter, primary)
+	if event := rule.evaluate(&run, healthy); event == nil || event.Action != "recovered" || healthy.Values[metric] != 0 {
+		t.Fatal("有效的零延迟样本应解除告警")
+	}
+}
+
 func mongoTestSetup(t *testing.T) (*source, context.Context, string) {
 	t.Helper()
 	uri := strings.TrimSpace(os.Getenv("DATADECK_TEST_MONGO_URI"))
 	if uri == "" {
-		uri = "mongodb://root:ddpass@127.0.0.1:27017/?authSource=admin"
+		t.Skip("未设置 DATADECK_TEST_MONGO_URI，跳过 MongoDB 集成测试")
 	}
 	u, err := url.Parse(uri)
-	if err != nil || u.Hostname() == "" {
-		t.Fatalf("DATADECK_TEST_MONGO_URI 无效: %v", err)
+	if err != nil || u.Scheme != "mongodb" || u.Hostname() == "" || strings.Contains(u.Host, ",") {
+		t.Fatal("DATADECK_TEST_MONGO_URI 需指定单个 MongoDB 测试实例")
 	}
 	port := 27017
 	if p := u.Port(); p != "" {
 		n, perr := strconv.Atoi(p)
 		if perr != nil || n < 1 || n > 65535 {
-			t.Fatalf("DATADECK_TEST_MONGO_URI 端口无效: %q", p)
+			t.Fatal("DATADECK_TEST_MONGO_URI 端口无效")
 		}
 		port = n
 	}
@@ -643,25 +688,32 @@ func mongoTestSetup(t *testing.T) (*source, context.Context, string) {
 	}
 	dbName := fmt.Sprintf("dd_mongo_test_%d", time.Now().UnixNano())
 	cfg := config{Kind: "mongodb", Name: "mongo-test", Host: u.Hostname(), Port: port, User: user, Password: pass, Database: dbName}
+	switch strings.ToLower(u.Query().Get("tls")) {
+	case "true":
+		cfg.TLS = true
+	case "", "false":
+	default:
+		t.Fatal("DATADECK_TEST_MONGO_URI 的 tls 参数无效")
+	}
 	if err := cfg.normalize(); err != nil {
-		t.Fatalf("测试配置归一化失败: %v", err)
+		t.Fatal("MongoDB 测试配置无效")
 	}
 	mc, err := newMongoConn(cfg)
 	if err != nil {
-		t.Skipf("无法构造 MongoDB 测试连接: %v", err)
+		t.Fatal("无法构造 MongoDB 测试连接")
 	}
 	pingCtx, pingCancel := context.WithTimeout(context.Background(), 4*time.Second)
 	err = mc.ping(pingCtx)
 	pingCancel()
 	if err != nil {
 		mc.close()
-		t.Skipf("MongoDB 测试实例不可用（%s），跳过集成测试: %v", u.Host, err)
+		t.Fatal("MongoDB 测试实例不可用，请检查连接与认证配置")
 	}
 	t.Cleanup(func() {
 		cctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
-		if derr := mc.client.Database(dbName).Drop(cctx); derr != nil && cctx.Err() == nil {
-			t.Logf("清理测试库 %s 失败: %v", dbName, derr)
+		if derr := mc.client.Database(dbName).Drop(cctx); derr != nil {
+			t.Errorf("清理 MongoDB 临时测试库 %s 失败", dbName)
 		}
 		mc.close()
 	})

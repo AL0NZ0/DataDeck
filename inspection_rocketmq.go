@@ -49,8 +49,8 @@ func (r *inspectionReport) inspectRocket(ctx context.Context, src *source) {
 		r.add("消费组数量", "info", strconv.Itoa(len(groups)), "各 Broker 订阅组配置的并集数量，包含系统消费组。")
 	}
 
-	if backlog, ok, err := c.rocketBacklogTotals(ctx, masters); err != nil || !ok {
-		r.unavailable("消息总积压", "未能从 Broker 读取消费积压统计，可能尚无消费组提交消费位点或采集超时")
+	if backlog, err := c.rocketBacklogTotals(ctx, masters); err != nil {
+		r.unavailable("消息总积压", rocketShortError(err))
 	} else {
 		status := "ok"
 		switch {

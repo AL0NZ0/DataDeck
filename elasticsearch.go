@@ -75,6 +75,9 @@ type esHealth struct {
 }
 
 type esClusterStats struct {
+	NodeResults struct {
+		Failed int `json:"failed"`
+	} `json:"_nodes"`
 	ClusterUUID string `json:"cluster_uuid"`
 	Status      string `json:"status"`
 	Indices     struct {
@@ -266,12 +269,18 @@ func (e *esClient) info(ctx context.Context) (esInfo, error) {
 func (e *esClient) health(ctx context.Context) (esHealth, error) {
 	var health esHealth
 	err := e.do(ctx, "/_cluster/health", &health)
+	if err == nil && health.TimedOut {
+		return esHealth{}, errors.New("Elasticsearch 集群健康检查超时，请稍后重试")
+	}
 	return health, err
 }
 
 func (e *esClient) stats(ctx context.Context) (esClusterStats, error) {
 	var stats esClusterStats
-	err := e.do(ctx, "/_cluster/stats?filter_path=cluster_uuid,status,indices.count,indices.docs.count,indices.store.size_in_bytes,nodes.count.total,nodes.jvm.mem.heap_used_in_bytes,nodes.jvm.mem.heap_max_in_bytes,nodes.fs.total_in_bytes,nodes.fs.available_in_bytes", &stats)
+	err := e.do(ctx, "/_cluster/stats?filter_path=_nodes.failed,cluster_uuid,status,indices.count,indices.docs.count,indices.store.size_in_bytes,nodes.count.total,nodes.jvm.mem.heap_used_in_bytes,nodes.jvm.mem.heap_max_in_bytes,nodes.fs.total_in_bytes,nodes.fs.available_in_bytes", &stats)
+	if err == nil && (stats.NodeResults.Failed != 0 || stats.Nodes.Count.Total <= 0) {
+		return esClusterStats{}, errors.New("Elasticsearch 节点统计不完整，请检查节点状态")
+	}
 	return stats, err
 }
 
@@ -630,6 +639,30 @@ func esSourceText(raw json.RawMessage) string {
 	return b.String()
 }
 
+// COUNT and SEARCH can return HTTP 200 even when some shards failed. Never
+// report a partial count as a total or a partial search as an empty result.
+type esQueryStatus struct {
+	TimedOut        bool `json:"timed_out"`
+	TerminatedEarly bool `json:"terminated_early"`
+	Shards          struct {
+		Failed *int `json:"failed"`
+	} `json:"_shards"`
+}
+
+func (s esQueryStatus) check() error {
+	switch {
+	case s.TimedOut:
+		return errors.New("Elasticsearch 查询超时，结果不完整，请缩小查询范围后重试")
+	case s.TerminatedEarly:
+		return errors.New("Elasticsearch 查询提前终止，结果不完整")
+	case s.Shards.Failed == nil || *s.Shards.Failed < 0:
+		return errors.New("Elasticsearch 响应中缺少有效的分片状态")
+	case *s.Shards.Failed > 0:
+		return fmt.Errorf("Elasticsearch 有 %d 个分片查询失败，结果不完整，请检查分片状态", *s.Shards.Failed)
+	}
+	return nil
+}
+
 func (s *source) esExec(ctx context.Context, cmd esCommand) (result, error) {
 	out := result{Columns: []field{}, Rows: [][]any{}}
 	switch cmd.verb {
@@ -648,8 +681,8 @@ func (s *source) esExec(ctx context.Context, cmd esCommand) (result, error) {
 		}
 		return esBuildResult(esFields([]string{"命令", "说明"}, []string{"String", "String"}), rows), nil
 	case "CLUSTER":
-		var h esHealth
-		if err := s.es.do(ctx, "/_cluster/health", &h); err != nil {
+		h, err := s.es.health(ctx)
+		if err != nil {
 			return out, esExplainError(err, "无法读取 Elasticsearch 集群健康状态")
 		}
 		cols := esFields([]string{"cluster", "status", "nodes", "data_nodes", "active_primary_shards", "active_shards", "relocating_shards", "initializing_shards", "unassigned_shards", "pending_tasks", "active_shards_percent"},
@@ -741,12 +774,19 @@ func (s *source) esExec(ctx context.Context, cmd esCommand) (result, error) {
 			return out, err
 		}
 		var raw struct {
-			Count int64 `json:"count"`
+			esQueryStatus
+			Count *int64 `json:"count"`
 		}
 		if err := s.es.do(ctx, "/"+index+"/_count", &raw); err != nil {
 			return out, esExplainError(err, "索引不存在："+index)
 		}
-		return esBuildResult(esFields([]string{"count"}, []string{"Int64"}), [][]any{{raw.Count}}), nil
+		if err := raw.check(); err != nil {
+			return out, err
+		}
+		if raw.Count == nil || *raw.Count < 0 {
+			return out, errors.New("Elasticsearch 响应中缺少有效的文档数量")
+		}
+		return esBuildResult(esFields([]string{"count"}, []string{"Int64"}), [][]any{{*raw.Count}}), nil
 	case "SEARCH":
 		index, err := s.esResolveIndex(cmd.index)
 		if err != nil {
@@ -757,6 +797,7 @@ func (s *source) esExec(ctx context.Context, cmd esCommand) (result, error) {
 			limit = 10
 		}
 		var raw struct {
+			esQueryStatus
 			Hits struct {
 				Hits []struct {
 					Index  string          `json:"_index"`
@@ -768,6 +809,12 @@ func (s *source) esExec(ctx context.Context, cmd esCommand) (result, error) {
 		path := "/" + index + "/_search?size=" + strconv.Itoa(limit) + "&track_total_hits=false"
 		if err := s.es.do(ctx, path, &raw); err != nil {
 			return out, esExplainError(err, "索引不存在："+index)
+		}
+		if err := raw.check(); err != nil {
+			return out, err
+		}
+		if raw.Hits.Hits == nil {
+			return out, errors.New("Elasticsearch 响应中缺少搜索结果列表")
 		}
 		rows := make([][]any, 0, len(raw.Hits.Hits))
 		for _, hit := range raw.Hits.Hits {

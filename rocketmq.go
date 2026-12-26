@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -577,32 +578,31 @@ type rocketTopicLag struct {
 	ConsumerOffset int64
 }
 
-// rocketBacklogTotals sums the totalDiff reported by each master broker via
-// GET_BROKER_CONSUME_STATS. ok is true only when at least one broker returned
-// a valid stats document.
-func (c *rocketConn) rocketBacklogTotals(ctx context.Context, masters []rocketBrokerEntry) (int64, bool, error) {
+// Never return a partial total. A smaller sum after a broker failure would
+// otherwise be interpreted as recovery by the alert evaluator.
+func (c *rocketConn) rocketBacklogTotals(ctx context.Context, masters []rocketBrokerEntry) (int64, error) {
+	if len(masters) == 0 {
+		return 0, errors.New("没有可采集消息积压的 Broker")
+	}
 	var total int64
-	ok := false
-	var lastErr error
 	for _, b := range masters {
 		if err := ctx.Err(); err != nil {
-			lastErr = err
-			break
+			return 0, err
 		}
 		obj, err := c.call(ctx, b.Addr, rocketCodeBrokerConsumeStats, nil, nil)
 		if err != nil {
-			lastErr = err
-			continue
+			return 0, errors.New("未能从所有 Broker 采集消息积压，请检查连接、权限或超时")
 		}
-		var stats rocketBrokerConsumeStats
-		if err := rocketDecode(obj, &stats); err != nil {
-			lastErr = fmt.Errorf("RocketMQ 消费积压统计解析失败：%w", err)
-			continue
+		// rocketParseJSON preserves numbers. Inspect just the aggregate,
+		// without decoding the full per-group offset table a second time.
+		value, _ := obj["totalDiff"].(json.Number)
+		n, err := value.Int64()
+		if err != nil || n < 0 || n > math.MaxInt64-total {
+			return 0, errors.New("Broker 返回的消息积压统计 totalDiff 缺失、无效或超出范围")
 		}
-		ok = true
-		total += stats.TotalDiff
+		total += n
 	}
-	return total, ok, lastErr
+	return total, nil
 }
 
 // rocketGroupLagByBroker collects lag for a group from every master broker.

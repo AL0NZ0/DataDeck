@@ -62,10 +62,16 @@ func sampleMongo(ctx context.Context, src *source, r *liveSnapshot) {
 				r.Issues["replication"] = "无法读取副本集状态，请检查服务版本或连接"
 			}
 		}
-	} else if lag, ok := mongoReplicationLag(repl); ok {
+	} else {
+		mongoLiveReplication(repl, r)
+	}
+}
+
+func mongoLiveReplication(repl bson.D, r *liveSnapshot) {
+	if lag, ok := mongoReplicationLag(repl); ok {
 		r.Values["replicationLag"] = lag
 	} else {
-		r.Issues["replication"] = "副本集状态缺少主节点或成员时间信息"
+		r.Issues["replication"] = "无法计算复制延迟，请检查主从节点状态及 optimeDate 是否完整"
 	}
 }
 

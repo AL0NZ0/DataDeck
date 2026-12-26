@@ -57,7 +57,6 @@ const rocketReadOnlyPrefix = "RocketMQ 仅支持只读管理命令"
 // TCP connection bounded by the caller's context and a hard 6s timeout.
 type rocketConn struct {
 	addr      string
-	host      string
 	useTLS    bool
 	accessKey string
 	secretKey string
@@ -87,7 +86,6 @@ func newRocketConn(c config) (*rocketConn, error) {
 	}
 	return &rocketConn{
 		addr:      net.JoinHostPort(host, strconv.Itoa(port)),
-		host:      host,
 		useTLS:    c.TLS,
 		accessKey: c.User,
 		secretKey: c.Password,
@@ -194,25 +192,16 @@ func rocketCallError(err error, addr string) error {
 
 func (c *rocketConn) dial(ctx context.Context, addr string) (net.Conn, error) {
 	dialer := &net.Dialer{Timeout: rocketMQRequestTimeout}
-	raw, err := dialer.DialContext(ctx, "tcp", addr)
-	if err != nil {
-		return nil, err
-	}
 	if !c.useTLS {
-		return raw, nil
+		return dialer.DialContext(ctx, "tcp", addr)
 	}
-	tlsConn := tls.Client(raw, rocketTLSConfig(c.host))
-	if err := tlsConn.HandshakeContext(ctx); err != nil {
-		_ = raw.Close()
-		return nil, err
-	}
-	return tlsConn, nil
+	// Derive ServerName from the actual NameServer or Broker being dialed.
+	d := tls.Dialer{NetDialer: dialer, Config: rocketTLSConfig()}
+	return d.DialContext(ctx, "tcp", addr)
 }
 
-// rocketTLSConfig is the TLS client configuration used for remoting when the
-// source has TLS enabled. ServerName is the configured NameServer host.
-func rocketTLSConfig(host string) *tls.Config {
-	return &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
+func rocketTLSConfig() *tls.Config {
+	return &tls.Config{MinVersion: tls.VersionTLS12}
 }
 
 // rocketGroupConsumeStatsList is the value of one consumeStatsList entry in

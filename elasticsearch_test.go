@@ -296,6 +296,93 @@ func TestElasticsearchConnectionErrors(t *testing.T) {
 	}
 }
 
+func TestElasticsearchRejectsPartialQueryResults(t *testing.T) {
+	for _, tc := range []struct {
+		verb      string
+		body      string
+		wantError string
+	}{
+		{"COUNT", `{"_shards":{"failed":1,"failures":[{"reason":"hidden-detail"}]},"count":12}`, "分片"},
+		{"SEARCH", `{"_shards":{"failed":1},"hits":{"hits":[{"_id":"hidden-detail"}]}}`, "分片"},
+		{"SEARCH", `{"timed_out":true,"_shards":{"failed":0},"hits":{"hits":[]}}`, "超时"},
+		{"COUNT", `{"terminated_early":true,"_shards":{"failed":0},"count":19}`, "提前终止"},
+		{"COUNT", `{"count":0}`, "分片状态"},
+		{"COUNT", `{"_shards":{"failed":0}}`, "文档数量"},
+		{"SEARCH", `{"_shards":{"failed":0},"hits":{}}`, "搜索结果列表"},
+		{"COUNT", `{"_shards":{"failed":0},"count":0}`, ""},
+		{"SEARCH", `{"timed_out":false,"_shards":{"failed":0,"skipped":1},"hits":{"hits":[]}}`, ""},
+		{"CLUSTER", `{"timed_out":true,"status":"green"}`, "超时"},
+	} {
+		t.Run(tc.verb, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			src := &source{es: &esClient{base: srv.URL, client: srv.Client()}}
+			result, err := src.esExec(t.Context(), esCommand{verb: tc.verb, index: "orders"})
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || strings.Contains(err.Error(), "hidden-detail") || len(result.Rows) != 0 {
+					t.Fatalf("partial query: error=%v rows=%d", err, len(result.Rows))
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.verb == "COUNT" && (len(result.Rows) != 1 || result.Rows[0][0] != int64(0)) {
+				t.Fatal("有效零计数必须可展示")
+			}
+			if tc.verb == "SEARCH" && len(result.Rows) != 0 {
+				t.Fatal("有效空搜索必须保留为空结果")
+			}
+		})
+	}
+}
+
+func TestElasticsearchClusterPendingTasks(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"green","number_of_nodes":1,"number_of_pending_tasks":113,"number_of_in_flight_fetch":2}`))
+	}))
+	defer srv.Close()
+	src := &source{es: &esClient{base: srv.URL, client: srv.Client()}}
+	out, err := src.esExec(t.Context(), esCommand{verb: "CLUSTER"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := esCell(t, out, 0, "pending_tasks"); got != int64(113) {
+		t.Fatalf("pending_tasks = %v, want 113", got)
+	}
+}
+
+func TestElasticsearchPartialNodeStatsDoNotPublishUsage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/_cluster/health":
+			_, _ = w.Write([]byte(`{"status":"yellow","number_of_nodes":2}`))
+		case "/_cluster/stats":
+			if !strings.Contains(req.URL.Query().Get("filter_path"), "_nodes.failed") {
+				t.Error("cluster stats must request the failed node count")
+			}
+			_, _ = w.Write([]byte(`{"_nodes":{"failed":1},"nodes":{"count":{"total":1},"fs":{"total_in_bytes":100,"available_in_bytes":90}}}`))
+		default:
+			t.Errorf("unexpected path %s", req.URL.Path)
+			http.NotFound(w, req)
+		}
+	}))
+	defer srv.Close()
+	src := &source{es: &esClient{base: srv.URL, client: srv.Client()}}
+	r := newLiveSnapshot()
+	sampleElasticsearch(t.Context(), src, &r)
+	if r.Values["nodes"] != 2 || r.Issues["stats"] == "" {
+		t.Fatal("节点采集失败时应保留独立的集群健康指标并报告统计不完整")
+	}
+	for _, key := range []string{"storeBytes", "docs", "indices", "diskUsedPercent"} {
+		if _, ok := r.Values[key]; ok {
+			t.Errorf("incomplete aggregate %s should be absent", key)
+		}
+	}
+}
+
 func TestElasticsearchHelpers(t *testing.T) {
 	for status, want := range map[string]float64{"red": 0, "yellow": 1, "GREEN": 2} {
 		if got, ok := esStatusValue(status); !ok || got != want {

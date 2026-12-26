@@ -41,7 +41,7 @@ func kafkaTestConfig(t *testing.T, writable bool) config {
 }
 
 func TestKafkaIntegration(t *testing.T) {
-	if os.Getenv("DATADECK_TEST_KAFKA") == "" {
+	if os.Getenv("DATADECK_TEST_KAFKA") != "1" {
 		t.Skip("set DATADECK_TEST_KAFKA=1 with a reachable Kafka broker to run")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -72,7 +72,7 @@ func TestKafkaIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer raw.Close()
+	t.Cleanup(raw.Close)
 	adm := kadm.NewClient(raw)
 	t.Cleanup(func() {
 		c, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -149,7 +149,7 @@ func TestKafkaIntegration(t *testing.T) {
 	write(create)
 
 	// Metadata visibility is asynchronous in Kafka; wait briefly.
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		_, err = rw.run(ctx, query{Text: "DESCRIBE " + topic, Source: rw.Info.ID})
 		if err == nil || time.Now().After(deadline) {
@@ -338,11 +338,18 @@ func TestKafkaIntegration(t *testing.T) {
 	}
 
 	// Live snapshot, inspection and alert rule inputs.
+	// The independent reader may cache metadata for up to five seconds.
+	// Require the four expanded partitions and the binary topic to appear.
 	snap := ro.collectLive(ctx, sampleInteractive)
+	deadline = time.Now().Add(10 * time.Second)
+	for snap.Values["partitions"] < 5 && time.Now().Before(deadline) && ctx.Err() == nil {
+		time.Sleep(250 * time.Millisecond)
+		snap = ro.collectLive(ctx, sampleInteractive)
+	}
 	if msg := snap.Issues["connection"]; msg != "" {
 		t.Fatalf("live connection issue: %s", msg)
 	}
-	if snap.Values["brokers"] != 1 || snap.Values["topics"] < 1 || snap.Values["partitions"] < 4 || snap.Values["underReplicated"] != 0 || snap.Values["offlinePartitions"] != 0 {
+	if snap.Values["brokers"] != 1 || snap.Values["topics"] < 2 || snap.Values["partitions"] < 5 || snap.Values["underReplicated"] != 0 || snap.Values["offlinePartitions"] != 0 {
 		t.Errorf("live values=%v issues=%v", snap.Values, snap.Issues)
 	}
 	if snap.Counters["messages"] == 0 || snap.Epoch == "" || snap.Uptime != 0 {
@@ -377,7 +384,7 @@ func TestKafkaIntegration(t *testing.T) {
 
 	// DELETE removes the topic.
 	write("DELETE TOPIC " + topic)
-	deadline = time.Now().Add(5 * time.Second)
+	deadline = time.Now().Add(10 * time.Second)
 	for {
 		_, err = rw.run(ctx, query{Text: "DESCRIBE " + topic, Source: rw.Info.ID})
 		if err != nil || time.Now().After(deadline) {

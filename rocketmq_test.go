@@ -172,8 +172,8 @@ func TestRocketConfigValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newRocketConn ACL/TLS: %v", err)
 	}
-	if c.accessKey != "ak" || c.secretKey != "sk" || !c.useTLS || c.host != "ns.local" {
-		t.Fatalf("ACL/TLS fields not stored: %+v", c)
+	if c.accessKey != "ak" || c.secretKey != "sk" || !c.useTLS || c.addr != "ns.local:9876" {
+		t.Fatal("ACL/TLS fields not stored")
 	}
 	c.close()
 
@@ -194,9 +194,9 @@ func TestRocketConfigValidation(t *testing.T) {
 }
 
 func TestRocketTLSConfig(t *testing.T) {
-	cfg := rocketTLSConfig("ns.local")
-	if cfg.ServerName != "ns.local" {
-		t.Fatalf("ServerName = %q, want ns.local", cfg.ServerName)
+	cfg := rocketTLSConfig()
+	if cfg.ServerName != "" || cfg.InsecureSkipVerify {
+		t.Fatal("RocketMQ 必须按实际连接的 NameServer 或 Broker 校验证书")
 	}
 	if cfg.MinVersion != tls.VersionTLS12 {
 		t.Fatalf("MinVersion = %d, want TLS1.2 (%d)", cfg.MinVersion, tls.VersionTLS12)
@@ -526,6 +526,42 @@ func startRocketTestServer(t *testing.T, code int16, remark, body string) (strin
 	return ln.Addr().String(), results
 }
 
+func TestRocketBacklogRequiresAllBrokers(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c := &rocketConn{}
+	defer c.close()
+	if _, err := c.rocketBacklogTotals(ctx, nil); err == nil {
+		t.Fatal("缺少 Broker 不应返回零积压")
+	}
+	for _, tc := range []struct {
+		name  string
+		code  int16
+		body  string
+		want  int64
+		valid bool
+	}{
+		{"complete", 0, `{"totalDiff":7}`, 12, true},
+		{"zero", 0, `{"totalDiff":0}`, 5, true},
+		{"failed", 1, "", 0, false},
+		{"missing", 0, `{}`, 0, false},
+		{"null", 0, `{"totalDiff":null}`, 0, false},
+		{"negative", 0, `{"totalDiff":-3}`, 0, false},
+		{"fraction", 0, `{"totalDiff":1.5}`, 0, false},
+		{"overflow", 0, `{"totalDiff":9223372036854775807}`, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, _ := startRocketTestServer(t, 0, "", `{"totalDiff":5}`)
+			second, _ := startRocketTestServer(t, tc.code, "", tc.body)
+			brokers := []rocketBrokerEntry{{ID: "0", Addr: first}, {ID: "0", Addr: second}}
+			total, err := c.rocketBacklogTotals(ctx, brokers)
+			if (err == nil) != tc.valid || total != tc.want {
+				t.Fatalf("total=%d err=%v, want total=%d valid=%t", total, err, tc.want, tc.valid)
+			}
+		})
+	}
+}
+
 func TestRocketWireProtocolRoundTrip(t *testing.T) {
 	addr, results := startRocketTestServer(t, 0, "", `{"ok":true,"topicList":["a","b"]}`)
 	c, err := newRocketConn(config{Host: "127.0.0.1", Port: rocketTestPort(t, addr)})
@@ -687,33 +723,31 @@ func TestRocketPing(t *testing.T) {
 // Integration tests (require a reachable RocketMQ NameServer)
 // ---------------------------------------------------------------------------
 
-// rocketTestSource builds a read-only source for the NameServer at
-// DATADECK_TEST_ROCKETMQ_ADDR (default 127.0.0.1:9876) and skips the test when
-// it is unreachable.
+// Integration is opt-in. Once requested, connection failures fail the test.
 func rocketTestSource(t *testing.T) *source {
 	t.Helper()
 	addr := strings.TrimSpace(os.Getenv("DATADECK_TEST_ROCKETMQ_ADDR"))
 	if addr == "" {
-		addr = "127.0.0.1:9876"
+		t.Skip("未设置 DATADECK_TEST_ROCKETMQ_ADDR，跳过 RocketMQ 集成测试")
 	}
 	host, portStr, err := net.SplitHostPort(addr)
 	if err != nil {
-		t.Skipf("RocketMQ 测试地址无效 %q: %v", addr, err)
+		t.Fatal("DATADECK_TEST_ROCKETMQ_ADDR 需指定测试 NameServer 的主机与端口")
 	}
 	port, err := strconv.Atoi(portStr)
-	if err != nil {
-		t.Skipf("RocketMQ 测试端口无效 %q: %v", addr, err)
+	if err != nil || port < 1 || port > 65535 {
+		t.Fatal("DATADECK_TEST_ROCKETMQ_ADDR 端口无效")
 	}
 	conn, err := newRocketConn(config{Host: host, Port: port})
 	if err != nil {
-		t.Fatalf("newRocketConn: %v", err)
+		t.Fatal("无法构造 RocketMQ 测试连接")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	err = conn.ping(ctx)
 	cancel()
 	if err != nil {
 		conn.close()
-		t.Skipf("RocketMQ 不可达（%s）：%v", addr, err)
+		t.Fatal("RocketMQ 测试实例不可用，请检查连接配置")
 	}
 	t.Cleanup(conn.close)
 	return &source{rocket: conn}

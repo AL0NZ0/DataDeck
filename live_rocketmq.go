@@ -38,14 +38,10 @@ func sampleRocket(ctx context.Context, src *source, r *liveSnapshot) {
 		r.Values["consumerGroups"] = float64(len(groups))
 	}
 
-	// Backlog: sum of each broker's reported totalDiff from
-	// GET_BROKER_CONSUME_STATS. Only written when at least one broker
-	// answered with a valid stats document.
-	backlog, backlogOK, backlogErr := c.rocketBacklogTotals(ctx, masters)
-	if len(masters) > 0 && backlogOK {
+	if backlog, err := c.rocketBacklogTotals(ctx, masters); err != nil {
+		r.Issues["backlog"] = rocketShortError(err)
+	} else {
 		r.Values["backlog"] = float64(backlog)
-	} else if backlogErr != nil {
-		r.Issues["backlog"] = rocketShortError(backlogErr)
 	}
 
 	// Write TPS: first window of each master's putTps runtime metric.

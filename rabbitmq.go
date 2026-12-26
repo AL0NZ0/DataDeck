@@ -1129,7 +1129,7 @@ func (s *source) rabbitSchema(ctx context.Context) ([]table, error) {
 		return nil, rabbitExplainError(err, "")
 	}
 	if len(queues) > rabbitMaxQueues {
-		return nil, fmt.Errorf("RabbitMQ 队列数量为 %d，超过 %d 个上限，请为连接指定 vhost 或缩小可见范围", len(queues), rabbitMaxQueues)
+		return nil, fmt.Errorf("RabbitMQ 可见队列共 %d 个，超过结构列表的 %d 个上限，请在工作台使用 LIST QUEUES <vhost> 分别查看", len(queues), rabbitMaxQueues)
 	}
 	tables := make([]table, 0, len(queues))
 	for _, q := range queues {

@@ -1,10 +1,31 @@
 package main
 
 import (
+	"crypto/tls"
 	"encoding/base64"
 	"strings"
 	"testing"
+
+	"errors"
+	"github.com/twmb/franz-go/pkg/kadm"
+	"github.com/twmb/franz-go/pkg/kgo"
 )
+
+func TestKafkaTLSUsesAdvertisedBrokerName(t *testing.T) {
+	opts, err := kafkaClientOpts(config{Host: "seed.example.invalid", Port: 9093, TLS: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl, err := kgo.NewClient(opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	cfg, _ := cl.OptValue(kgo.DialTLSConfig).(*tls.Config)
+	if cfg == nil || cfg.ServerName != "" || cfg.InsecureSkipVerify || cfg.MinVersion < tls.VersionTLS12 {
+		t.Fatal("Kafka 必须按实际连接的 Broker 校验证书并启用 TLS 1.2 或以上版本")
+	}
+}
 
 func TestKafkaTokens(t *testing.T) {
 	toks, err := kafkaTokens(`CREATE TOPIC "my topic" CONFIG "a=b=c\ d"`)
@@ -130,5 +151,29 @@ func TestKafkaAlertMetrics(t *testing.T) {
 	want := []string{"unavailable", "latency", "brokers", "underReplicated", "offlinePartitions", "messages"}
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Fatalf("metrics=%v want %v", names, want)
+	}
+}
+
+func TestKafkaIncompleteSamples(t *testing.T) {
+	p := kadm.PartitionDetails{0: {Leader: 1, Replicas: []int32{1, 2}, ISR: []int32{1}}, 1: {Leader: -1, Err: errors.New("no leader")}}
+	topics := kadm.TopicDetails{"test": {Partitions: p}, "internal": {IsInternal: true}}
+	if counts, ok := kafkaSummary(topics); !ok || counts != (kafkaTotals{topics: 1, partitions: 2, underReplicated: 1, offline: 1}) {
+		t.Fatal("lost offline partition")
+	}
+	ends := kadm.ListedOffsets{"test": {0: {Offset: 4}}}
+	if _, ok := kafkaEndTotal(topics, ends); ok {
+		t.Fatal("accepted partial offsets")
+	}
+	ends["test"][1] = kadm.ListedOffset{Offset: -1}
+	if _, ok := kafkaEndTotal(topics, ends); ok {
+		t.Fatal("accepted negative offset")
+	}
+	ends["test"][1] = kadm.ListedOffset{Offset: 0}
+	if n, ok := kafkaEndTotal(topics, ends); !ok || n != 4 {
+		t.Fatal("lost valid zero")
+	}
+	topics["missing"] = kadm.TopicDetail{Err: errors.New("metadata")}
+	if _, ok := kafkaSummary(topics); ok {
+		t.Fatal("accepted partial metadata")
 	}
 }

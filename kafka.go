@@ -29,7 +29,9 @@ func kafkaClientOpts(c config) ([]kgo.Opt, error) {
 		kgo.DialTimeout(6 * time.Second),
 	}
 	if c.TLS {
-		opts = append(opts, kgo.DialTLSConfig(&tls.Config{ServerName: c.Host, MinVersion: tls.VersionTLS12}))
+		// franz-go fills ServerName for each advertised broker, including
+		// brokers whose certificates differ from the bootstrap endpoint.
+		opts = append(opts, kgo.DialTLSConfig(&tls.Config{MinVersion: tls.VersionTLS12}))
 	}
 	switch c.SASL {
 	case "", "none":

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -28,7 +29,7 @@ func esTestConfig(t *testing.T) config {
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
-		t.Fatalf("DATADECK_TEST_ES_URL=%q is invalid", raw)
+		t.Fatal("invalid DATADECK_TEST_ES_URL")
 	}
 	portText := u.Port()
 	if portText == "" {
@@ -39,7 +40,7 @@ func esTestConfig(t *testing.T) config {
 	}
 	port, err := strconv.Atoi(portText)
 	if err != nil {
-		t.Fatalf("DATADECK_TEST_ES_URL=%q has invalid port", raw)
+		t.Fatal("invalid DATADECK_TEST_ES_URL port")
 	}
 	return config{
 		Kind: "elasticsearch", Name: "es-test", Host: u.Hostname(), Port: port, TLS: u.Scheme == "https",
@@ -78,12 +79,6 @@ func esTestSeed(t *testing.T, c *esClient, method, path, contentType, body strin
 	}
 	if strings.Contains(string(data), `"errors":true`) {
 		t.Fatalf("seed %s %s reported errors: %s", method, path, strings.TrimSpace(string(data)))
-	}
-}
-
-func esTestCleanup(c *esClient) {
-	for _, index := range []string{"dd_orders", "dd_logs"} {
-		_, _, _ = esTestRequest(c, http.MethodDelete, "/"+index, "", "")
 	}
 }
 
@@ -128,7 +123,7 @@ func esFindRow(t *testing.T, out result, col string, value any) int {
 }
 
 func TestElasticsearchIntegration(t *testing.T) {
-	if os.Getenv("DATADECK_TEST_ES") == "" {
+	if os.Getenv("DATADECK_TEST_ES") != "1" {
 		t.Skip("set DATADECK_TEST_ES=1 with a reachable Elasticsearch 8.x endpoint to run")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -139,21 +134,28 @@ func TestElasticsearchIntegration(t *testing.T) {
 		t.Fatalf("open admin: %v", err)
 	}
 	defer admin.close()
-	esTestCleanup(admin.es)
-	defer esTestCleanup(admin.es)
+	prefix := "dd_" + strings.ToLower(rand.Text()) + "_"
+	ordersIndex, logsIndex := prefix+"orders", prefix+"logs"
+	cleanup := func(index string) {
+		if status, _, err := esTestRequest(admin.es, http.MethodDelete, "/"+index, "", ""); err != nil || status != 200 {
+			t.Errorf("cleanup temporary index: HTTP %d", status)
+		}
+	}
 
 	ordersMapping := `{"settings":{"number_of_shards":1,"number_of_replicas":0},"mappings":{"properties":{"order_id":{"type":"keyword"},"status":{"type":"keyword"},"amount":{"type":"double"},"customer":{"properties":{"name":{"type":"keyword"},"city":{"type":"keyword"}}},"created_at":{"type":"date"},"note":{"type":"text"}}}}`
 	logsMapping := `{"settings":{"number_of_shards":1,"number_of_replicas":0},"mappings":{"properties":{"level":{"type":"keyword"},"message":{"type":"text"},"ts":{"type":"date"}}}}`
-	esTestSeed(t, admin.es, http.MethodPut, "/dd_orders", "application/json", ordersMapping)
-	esTestSeed(t, admin.es, http.MethodPut, "/dd_logs", "application/json", logsMapping)
+	esTestSeed(t, admin.es, http.MethodPut, "/"+ordersIndex, "application/json", ordersMapping)
+	defer cleanup(ordersIndex)
+	esTestSeed(t, admin.es, http.MethodPut, "/"+logsIndex, "application/json", logsMapping)
+	defer cleanup(logsIndex)
 	bulk := strings.Join([]string{
-		`{"index":{"_index":"dd_orders","_id":"1"}}`,
+		`{"index":{"_index":"` + ordersIndex + `","_id":"1"}}`,
 		`{"order_id":"A001","status":"paid","amount":99.5,"customer":{"name":"alice","city":"shanghai"},"created_at":"2026-01-01T10:00:00Z","note":"first"}`,
-		`{"index":{"_index":"dd_orders","_id":"2"}}`,
+		`{"index":{"_index":"` + ordersIndex + `","_id":"2"}}`,
 		`{"order_id":"A002","status":"pending","amount":20,"customer":{"name":"bob","city":"beijing"},"created_at":"2026-01-02T11:30:00Z","note":"second"}`,
-		`{"index":{"_index":"dd_orders","_id":"3"}}`,
+		`{"index":{"_index":"` + ordersIndex + `","_id":"3"}}`,
 		`{"order_id":"A003","status":"paid","amount":150.25,"customer":{"name":"carol","city":"shanghai"},"created_at":"2026-01-03T09:15:00Z","note":"third"}`,
-		`{"index":{"_index":"dd_logs","_id":"l1"}}`,
+		`{"index":{"_index":"` + logsIndex + `","_id":"l1"}}`,
 		`{"level":"info","message":"boot","ts":"2026-01-01T00:00:00Z"}`,
 		"",
 	}, "\n")
@@ -167,9 +169,9 @@ func TestElasticsearchIntegration(t *testing.T) {
 	var orders, logs *table
 	for i := range tables {
 		switch tables[i].Name {
-		case "dd_orders":
+		case ordersIndex:
 			orders = &tables[i]
-		case "dd_logs":
+		case logsIndex:
 			logs = &tables[i]
 		default:
 			if strings.HasPrefix(tables[i].Name, ".") {
@@ -189,27 +191,24 @@ func TestElasticsearchIntegration(t *testing.T) {
 			t.Errorf("dd_orders field %q type = %q, want %q", name, fields[name], wantType)
 		}
 	}
-	if len(tables) != 2 {
-		t.Errorf("schema returned %d indices, want 2 user indices: %+v", len(tables), tables)
-	}
 
 	// A configured default index narrows schema loading and index-less commands.
 	indexCfg := cfg
-	indexCfg.Name, indexCfg.Database = "es-orders", "dd_orders"
+	indexCfg.Name, indexCfg.Database = "es-orders", ordersIndex
 	indexed, err := openSource(ctx, indexCfg)
 	if err != nil {
 		t.Fatalf("open with default index: %v", err)
 	}
 	defer indexed.close()
 	one, err := indexed.schema(ctx)
-	if err != nil || len(one) != 1 || one[0].Name != "dd_orders" {
+	if err != nil || len(one) != 1 || one[0].Name != ordersIndex {
 		t.Fatalf("schema with default index = %+v, %v", one, err)
 	}
 
 	if out := esRun(t, indexed, "COUNT"); len(out.Rows) != 1 || esCell(t, out, 0, "count") != int64(3) {
 		t.Fatalf("COUNT default index = %+v", out)
 	}
-	if out := esRun(t, indexed, "COUNT dd_logs"); len(out.Rows) != 1 || esCell(t, out, 0, "count") != int64(1) {
+	if out := esRun(t, indexed, "COUNT "+logsIndex); len(out.Rows) != 1 || esCell(t, out, 0, "count") != int64(1) {
 		t.Fatalf("COUNT dd_logs = %+v", out)
 	}
 	if _, err := admin.run(ctx, query{Text: "COUNT"}); err == nil || !strings.Contains(err.Error(), "请指定索引名") {
@@ -235,8 +234,13 @@ func TestElasticsearchIntegration(t *testing.T) {
 	if esCell(t, cluster, 0, "cluster") != health.ClusterName || health.ClusterName == "" {
 		t.Fatalf("CLUSTER cluster name = %v, want %q", esCell(t, cluster, 0, "cluster"), health.ClusterName)
 	}
-	if esCell(t, cluster, 0, "status") != strings.ToLower(health.Status) || esCell(t, cluster, 0, "nodes") != int64(health.NumberOfNodes) || esCell(t, cluster, 0, "data_nodes") != int64(health.NumberOfDataNodes) || esCell(t, cluster, 0, "unassigned_shards") != int64(health.UnassignedShards) || esCell(t, cluster, 0, "relocating_shards") != int64(health.RelocatingShards) || esCell(t, cluster, 0, "initializing_shards") != int64(health.InitializingShards) || esCell(t, cluster, 0, "pending_tasks") != int64(health.NumberOfPendingTasks) {
+	if esCell(t, cluster, 0, "status") != strings.ToLower(health.Status) || esCell(t, cluster, 0, "nodes") != int64(health.NumberOfNodes) || esCell(t, cluster, 0, "data_nodes") != int64(health.NumberOfDataNodes) || esCell(t, cluster, 0, "unassigned_shards") != int64(health.UnassignedShards) || esCell(t, cluster, 0, "relocating_shards") != int64(health.RelocatingShards) || esCell(t, cluster, 0, "initializing_shards") != int64(health.InitializingShards) {
 		t.Fatalf("CLUSTER = %+v, health = %+v", cluster.Rows, health)
+	}
+	// Pending tasks can change on every cluster-state publication, including
+	// between the two requests above. Verify exact field mapping in a fixture.
+	if v, ok := esCell(t, cluster, 0, "pending_tasks").(int64); !ok || v < 0 {
+		t.Fatalf("invalid pending_tasks: %v", esCell(t, cluster, 0, "pending_tasks"))
 	}
 	if v, ok := esCell(t, cluster, 0, "active_shards").(int64); !ok || v != int64(health.ActiveShards) || v < 2 {
 		t.Fatalf("CLUSTER active_shards = %v", esCell(t, cluster, 0, "active_shards"))
@@ -252,10 +256,10 @@ func TestElasticsearchIntegration(t *testing.T) {
 		t.Fatalf("NODES heap_percent = %v", esCell(t, nodes, 0, "heap_percent"))
 	}
 	indices := esRun(t, admin, "CAT INDICES")
-	if len(indices.Rows) != 2 {
+	if len(indices.Rows) < 2 {
 		t.Fatalf("CAT INDICES rows = %d, want 2: %+v", len(indices.Rows), indices)
 	}
-	orderRow := esFindRow(t, indices, "index", "dd_orders")
+	orderRow := esFindRow(t, indices, "index", ordersIndex)
 	if esCell(t, indices, orderRow, "docs") != int64(3) || esCell(t, indices, orderRow, "health") != "green" || esCell(t, indices, orderRow, "status") != "open" || esCell(t, indices, orderRow, "primaries") != int64(1) || esCell(t, indices, orderRow, "replicas") != int64(0) {
 		t.Fatalf("CAT INDICES dd_orders = %+v", indices.Rows[orderRow])
 	}
@@ -268,19 +272,19 @@ func TestElasticsearchIntegration(t *testing.T) {
 	}
 
 	// MAPPING and SEARCH.
-	mapping := esRun(t, admin, "MAPPING dd_orders")
+	mapping := esRun(t, admin, "MAPPING "+ordersIndex)
 	if esCell(t, mapping, esFindRow(t, mapping, "field", "customer.name"), "type") != "keyword" || esCell(t, mapping, esFindRow(t, mapping, "field", "amount"), "type") != "double" {
 		t.Fatalf("MAPPING dd_orders = %+v", mapping)
 	}
 	if _, ok := esCell(t, mapping, esFindRow(t, mapping, "field", "customer.name"), "index").(string); !ok {
 		t.Fatalf("MAPPING index column = %+v", mapping.Columns)
 	}
-	search := esRun(t, admin, "SEARCH dd_orders LIMIT 2")
+	search := esRun(t, admin, "SEARCH "+ordersIndex+" LIMIT 2")
 	if len(search.Rows) != 2 {
 		t.Fatalf("SEARCH LIMIT 2 rows = %d", len(search.Rows))
 	}
 	for _, row := range search.Rows {
-		if row[esCol(t, search, "_index")] != "dd_orders" || row[esCol(t, search, "_id")] == "" {
+		if row[esCol(t, search, "_index")] != ordersIndex || row[esCol(t, search, "_id")] == "" {
 			t.Errorf("SEARCH row = %+v", row)
 		}
 		var doc map[string]any
@@ -291,7 +295,7 @@ func TestElasticsearchIntegration(t *testing.T) {
 			t.Errorf("SEARCH _source missing order_id: %+v", doc)
 		}
 	}
-	wild := esRun(t, admin, "SEARCH dd_* LIMIT 10")
+	wild := esRun(t, admin, "SEARCH "+prefix+"* LIMIT 10")
 	if len(wild.Rows) != 4 {
 		t.Fatalf("SEARCH dd_* rows = %d, want 4: %+v", len(wild.Rows), wild)
 	}
@@ -299,13 +303,13 @@ func TestElasticsearchIntegration(t *testing.T) {
 	for _, row := range wild.Rows {
 		seen[fmt.Sprint(row[esCol(t, wild, "_index")])] = true
 	}
-	if !seen["dd_orders"] || !seen["dd_logs"] {
+	if !seen[ordersIndex] || !seen[logsIndex] {
 		t.Fatalf("SEARCH dd_* indices = %+v", seen)
 	}
 	if out := esRun(t, indexed, "SEARCH LIMIT 1"); len(out.Rows) != 1 {
 		t.Fatalf("SEARCH default index LIMIT 1 = %+v", out)
 	}
-	if out := esRun(t, indexed, "MAPPING"); len(out.Rows) == 0 && len(out.Columns) != 3 {
+	if out := esRun(t, indexed, "MAPPING"); len(out.Rows) == 0 || len(out.Columns) != 3 {
 		t.Fatalf("MAPPING default index = %+v", out)
 	}
 
@@ -313,17 +317,17 @@ func TestElasticsearchIntegration(t *testing.T) {
 	// names that could escape the validated REST path.
 	for _, text := range []string{
 		"DELETE dd_orders", "GET /_search", "POST dd_orders/_doc", "CAT NODES", "CAT INDICES LIMIT 1001",
-		"SEARCH dd_orders LIMIT 101", "SEARCH ../etc", "SEARCH _internal", "COUNT dd_missing",
-		"MAPPING dd_missing", "CLUSTER; HELP", "SEARCH dd_orders extra",
+		"SEARCH dd_orders LIMIT 101", "SEARCH ../etc", "SEARCH _internal", "COUNT " + prefix + "missing",
+		"MAPPING " + prefix + "missing", "CLUSTER; HELP", "SEARCH dd_orders extra",
 	} {
 		if out, err := admin.run(ctx, query{Text: text, Timeout: 15}); err == nil {
 			t.Errorf("run(%q) succeeded unexpectedly: %+v", text, out)
 		}
 	}
-	if _, err := admin.run(ctx, query{Text: "COUNT dd_missing"}); err == nil || !strings.Contains(err.Error(), "索引不存在") {
+	if _, err := admin.run(ctx, query{Text: "COUNT " + prefix + "missing"}); err == nil || !strings.Contains(err.Error(), "索引不存在") {
 		t.Errorf("COUNT missing index error = %v, want friendly not-found", err)
 	}
-	if out := esRun(t, admin, "COUNT dd_orders"); esCell(t, out, 0, "count") != int64(3) {
+	if out := esRun(t, admin, "COUNT "+ordersIndex); esCell(t, out, 0, "count") != int64(3) {
 		t.Fatalf("rejected commands must not change data: %+v", out)
 	}
 
