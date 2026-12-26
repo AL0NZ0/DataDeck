@@ -13,6 +13,55 @@ import (
 	"time"
 )
 
+func TestDirectDefinitionSum(t *testing.T) {
+	for _, kind := range []string{"clickhouse", "doris"} {
+		sum := func(def string) [32]byte {
+			t.Helper()
+			hash, err := directDefinitionSum(kind, def)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return hash
+		}
+		// Closing parentheses in literals and nested expressions must not
+		// mask subsequent column changes. Keep significant literal whitespace.
+		base := "CREATE TABLE probe (`a)` VARCHAR(16) DEFAULT 'x'')', b INT NOT NULL DEFAULT 12, c INT AS (abs(b + (1))))"
+		orig := sum(base)
+		for _, changed := range []string{
+			strings.Replace(base, "12", "34", 1),
+			strings.Replace(base, "NOT NULL", "NULL", 1),
+			strings.Replace(base, "x", "x ", 1),
+			strings.Replace(base, "(1)", "(2)", 1),
+		} {
+			if orig == sum(changed) {
+				t.Fatalf("%s failed to detect changed definition", kind)
+			}
+		}
+		if (orig == sum(base+" PARTITION BY RANGE (b) (...)")) != (kind == "doris") {
+			t.Fatalf("incorrect partition handling for %s", kind)
+		}
+		for _, invalid := range []string{"", "CREATE VIEW v AS (SELECT 1)", "CREATE TABLE probe ()", "CREATE TABLE probe (x INT", "CREATE TABLE probe (a String DEFAULT 'nested)"} {
+			if _, err := directDefinitionSum(kind, invalid); !errors.Is(err, errDirectDefinition) {
+				t.Fatalf("accepted incomplete %s definition", kind)
+			}
+		}
+	}
+}
+
+func TestDirectDefinitionMetadataFailure(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, kind := range []string{"clickhouse", "doris"} {
+		src := &source{Info: info{Kind: kind}, db: db}
+		if _, err := directDefinition(t.Context(), src, table{Name: "fixture"}); err != errDirectDefinition {
+			t.Fatalf("%s metadata failure must return only a sanitized error", kind)
+		}
+	}
+}
+
 func TestDirectChangeUnit(t *testing.T) {
 	for _, tc := range []struct {
 		kind, sql, want string
@@ -130,6 +179,39 @@ func runDirectOrder(t *testing.T, h *hub, src *source, sql string) changeOrder {
 	return order
 }
 
+// Change only a default on an omitted column. Both the row count and all
+// explicitly supplied values stay the same, so the DDL must invalidate the
+// old preview as well as the already approved order.
+func checkDirectDefinitionDrift(t *testing.T, ctx context.Context, s *changeService, src *source, stmt string, alter func()) {
+	t.Helper()
+	a, err := assessChange(ctx, src, stmt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := changeRequest{Source: src.Info.ID, Actor: "requester", Note: "fixture", SQL: stmt, Digest: a.digest}
+	order, err := s.submit(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := order.(changeOrder).ID
+	approveFixture(t, s, id)
+	alter()
+	if _, err := s.submit(ctx, in); !errors.Is(err, changedTarget) {
+		t.Fatalf("preview after default change: %v", err)
+	}
+	req := changeRequest{Source: src.Info.ID, Actor: "operator", Action: "execute", Confirm: src.Info.Name}
+	if _, err := s.execute(ctx, id, req); !errors.Is(err, changedTarget) {
+		t.Fatalf("approved order after default change: %v", err)
+	}
+	if n, err := directCount(ctx, src.db, src.Info.Kind, a.table); err != nil || n != a.Rows {
+		t.Fatal("unexpected write after default change")
+	}
+	audit, err := os.ReadFile(s.path)
+	if err != nil || strings.Contains(string(audit), "CREATE TABLE") || strings.Contains(string(audit), "DEFAULT") {
+		t.Fatal("missing audit or DDL leaked into audit")
+	}
+}
+
 func TestDirectClickHouseIntegration(t *testing.T) {
 	if os.Getenv("DATADECK_TEST_CLICKHOUSE") != "1" {
 		t.Skip("set DATADECK_TEST_CLICKHOUSE=1 with a reachable ClickHouse to run")
@@ -151,11 +233,16 @@ func TestDirectClickHouseIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	tbl := "dd_change_" + strings.ToLower(rand.Text())
-	createCHFixture(t, ctx, src, tbl, "CREATE TABLE "+tbl+" (id UInt64, name String, n Int64) ENGINE=MergeTree ORDER BY id")
+	createCHFixture(t, ctx, src, tbl, "CREATE TABLE "+tbl+" (id UInt64, name String, n Int64 DEFAULT 17) ENGINE=MergeTree ORDER BY id")
 	if _, err := src.db.ExecContext(ctx, "INSERT INTO "+tbl+" VALUES (1,'a',10),(2,'b',20)"); err != nil {
 		t.Fatalf("seed direct change fixture: %v", err)
 	}
 	setupChanges(t, h)
+	checkDirectDefinitionDrift(t, ctx, h.changes, src, "INSERT INTO "+tbl+" (id,name) VALUES (8,'fixture')", func() {
+		if _, err := src.db.ExecContext(ctx, "ALTER TABLE "+tbl+" MODIFY COLUMN n Int64 DEFAULT 19"); err != nil {
+			t.Fatal("failed to update fixture default")
+		}
+	})
 	for _, bad := range []string{
 		"UPDATE " + tbl + " SET name='x' WHERE id=999",
 		"UPDATE " + tbl + " SET id=9 WHERE id=1",
@@ -246,6 +333,15 @@ func TestDirectDorisIntegration(t *testing.T) {
 		seedDorisFixture(t, ctx, src, stmt)
 	}
 	setupChanges(t, h)
+	// Recreate only this empty test table in our random database, so we
+	// don't depend on asynchronous schema-change job timing.
+	const createProbe = "CREATE TABLE probe (id INT NOT NULL, n INT DEFAULT "
+	const probeTail = ") UNIQUE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES(\"replication_num\"=\"1\")"
+	seedDorisFixture(t, ctx, src, createProbe+"\"17\""+probeTail)
+	checkDirectDefinitionDrift(t, ctx, h.changes, src, "INSERT INTO probe (id) VALUES (8)", func() {
+		seedDorisFixture(t, ctx, src, "DROP TABLE probe")
+		seedDorisFixture(t, ctx, src, createProbe+"\"19\""+probeTail)
+	})
 	for _, bad := range []string{
 		"INSERT INTO u (id,name,n) VALUES (1,'dup',9)",
 		"INSERT INTO u (id,name,n) VALUES (NULL,'missing',9)",

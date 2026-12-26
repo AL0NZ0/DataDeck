@@ -40,6 +40,78 @@ func changeTable(ctx context.Context, src *source, target selection) (table, err
 	return found, nil
 }
 
+var errDirectDefinition = errors.New("无法核对目标表定义，请检查表结构和元数据读取权限")
+
+// The catalog used by the explorer omits defaults and generation expressions.
+// Keep only a hash of the definition. Neither DDL nor a driver's diagnostic
+// (which can include default values) may be exposed in a ticket or audit event.
+func directDefinition(ctx context.Context, src *source, t table) ([32]byte, error) {
+	var ddl string
+	switch src.Info.Kind {
+	case "clickhouse":
+		err := src.db.QueryRowContext(ctx, `SELECT create_table_query FROM system.tables
+			WHERE database=currentDatabase() AND name=?`, t.Name).Scan(&ddl)
+		if err != nil {
+			return [32]byte{}, errDirectDefinition
+		}
+	case "doris":
+		var name string
+		err := src.db.QueryRowContext(ctx, "SHOW CREATE TABLE "+qualified("doris", t)).Scan(&name, &ddl)
+		if err != nil || name != t.Name {
+			return [32]byte{}, errDirectDefinition
+		}
+	default:
+		return [32]byte{}, errDirectDefinition
+	}
+	return directDefinitionSum(src.Info.Kind, ddl)
+}
+
+func directDefinitionSum(kind, ddl string) ([32]byte, error) {
+	ddl = strings.TrimSpace(ddl)
+	start := strings.IndexByte(ddl, '(')
+	if !strings.HasPrefix(ddl, "CREATE TABLE ") || start <= len("CREATE TABLE ") {
+		return [32]byte{}, errDirectDefinition
+	}
+	// Doris SHOW CREATE includes automatically managed partitions and
+	// storage properties after the column list. Hash the column definitions
+	// verbatim, keeping parentheses inside expressions and quoted literals.
+	// Engine and key flags are also bound separately via the table catalog.
+	depth := 0
+	var quote byte
+	for i := start; i < len(ddl); i++ {
+		ch := ddl[i]
+		if quote != 0 {
+			switch {
+			case ch == '\\':
+				i++
+			case ch == quote && i+1 < len(ddl) && ddl[i+1] == quote:
+				i++
+			case ch == quote:
+				quote = 0
+			}
+			continue
+		}
+		switch ch {
+		case '\'', '"', '`':
+			quote = ch
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				if strings.TrimSpace(ddl[start+1:i]) == "" {
+					return [32]byte{}, errDirectDefinition
+				}
+				if kind == "doris" {
+					ddl = ddl[:i+1]
+				}
+				return sha256.Sum256([]byte(ddl)), nil
+			}
+		}
+	}
+	return [32]byte{}, errDirectDefinition
+}
+
 // Use a bounded, order-independent fingerprint of the rows in scope. A
 // concurrent replacement can keep both COUNT(*) and the number of matches
 // unchanged. No row values are kept in the ticket or written to the audit log.
@@ -262,9 +334,13 @@ func assessDirectChange(ctx context.Context, src *source, text string) (changeAs
 	if err != nil {
 		return a, err
 	}
+	definition, err := directDefinition(ctx, src, t)
+	if err != nil {
+		return a, err
+	}
 	a.table, a.plan = t, c
 	a.changeRisk = changeRisk{Verb: c.verb, Table: tableTitle(t.Namespace, t.Name), Shape: c.statement(kind, t), Risk: "high", Matched: matched, Rows: total, Keyed: keyed}
-	raw, err := json.Marshal([]any{src.Info.ID, text, t, a.changeRisk, a.sum, a.verify.want, "direct"})
+	raw, err := json.Marshal([]any{src.Info.ID, text, t, definition, a.changeRisk, a.sum, a.verify.want, "direct"})
 	if err != nil {
 		return a, invalidChange
 	}
