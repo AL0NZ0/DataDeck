@@ -25,28 +25,31 @@ func (r *inspectionReport) inspectRabbit(ctx context.Context, src *source) {
 	c := src.rabbit
 
 	nodes, nodesErr := c.listNodes(ctx)
-	if nodesErr != nil {
-		note := "无法读取 RabbitMQ 节点信息，请检查 monitor 权限、管理接口可用性和采集超时"
-		r.unavailable("节点运行状态", note)
-		r.unavailable("资源告警", note)
-	} else {
-		running := 0
-		for _, n := range nodes {
-			if n.Running {
-				running++
-			}
+	running := 0
+	known := nodesErr == nil && len(nodes) > 0
+	for _, n := range nodes {
+		if n.Running == nil {
+			known = false
+		} else if *n.Running {
+			running++
 		}
+	}
+	if !known {
+		r.unavailable("节点运行状态", "RabbitMQ 节点运行状态不完整，请检查监控权限和节点状态")
+	} else {
 		status := "ok"
 		switch {
-		case len(nodes) == 0 || running == 0:
+		case running == 0:
 			status = "critical"
 		case running < len(nodes):
 			status = "warning"
 		}
 		r.add("节点运行状态", status, fmt.Sprintf("%d/%d", running, len(nodes)),
-			"运行中的节点数 / 已注册节点总数；有节点未运行时请检查节点进程与集群网络。")
-
-		alarms := rabbitNodeAlarms(nodes)
+			"运行中的节点数 / 已注册节点总数。有节点未运行时请检查节点进程与集群网络。")
+	}
+	if alarms, complete := rabbitNodeAlarms(nodes); nodesErr != nil || !complete {
+		r.unavailable("资源告警", "RabbitMQ 节点告警信息不完整，请检查节点状态和监控权限")
+	} else {
 		alarmStatus := "ok"
 		alarmNote := "当前没有内存、磁盘剩余空间或网络分区告警。"
 		if len(alarms) > 0 {
@@ -58,39 +61,54 @@ func (r *inspectionReport) inspectRabbit(ctx context.Context, src *source) {
 
 	ov, ovErr := c.overview(ctx)
 	if ovErr != nil {
-		note := "无法读取 RabbitMQ 概览，请检查 monitor 权限、管理接口可用性和采集超时"
-		r.unavailable("队列数量", note)
-		r.unavailable("连接数", note)
+		ov = rabbitOverview{}
+	}
+	c.fillQueueTotals(ctx, &ov)
+	obj := ov.ObjectTotals
+	if !obj.Queues.valid {
+		r.unavailable("队列数量", "无法读取队列数量，请检查监控权限和统计配置")
 	} else {
 		queueStatus := "info"
-		queueNote := fmt.Sprintf("当前队列 %d 个、消费者 %d 个、交换机 %d 个（object_totals 计数）。",
-			ov.ObjectTotals.Queues, ov.ObjectTotals.Consumers, ov.ObjectTotals.Exchanges)
-		if ov.ObjectTotals.Queues > 0 && ov.ObjectTotals.Consumers == 0 {
-			queueStatus = "warning"
-			queueNote += "存在队列但没有消费者，消息可能持续积压。"
+		queueNote := fmt.Sprintf("当前队列 %d 个。", obj.Queues.n)
+		if obj.Consumers.valid {
+			queueNote += fmt.Sprintf("消费者 %d 个。", obj.Consumers.n)
+			if obj.Queues.n > 0 && obj.Consumers.n == 0 {
+				queueStatus = "warning"
+				queueNote += "存在队列但没有消费者，消息可能持续积压。"
+			}
 		}
-		r.add("队列数量", queueStatus, strconv.FormatInt(ov.ObjectTotals.Queues, 10), queueNote)
-		r.add("连接数", "info", strconv.FormatInt(ov.ObjectTotals.Connections, 10),
-			fmt.Sprintf("当前客户端连接 %d 个、通道 %d 个。", ov.ObjectTotals.Connections, ov.ObjectTotals.Channels))
+		if obj.Exchanges.valid {
+			queueNote += fmt.Sprintf("交换机 %d 个。", obj.Exchanges.n)
+		}
+		r.add("队列数量", queueStatus, obj.Queues.text(), queueNote)
+	}
+	if !obj.Connections.valid {
+		r.unavailable("连接数", "无法读取连接数，请检查监控权限和统计配置")
+	} else {
+		note := fmt.Sprintf("当前客户端连接 %d 个。", obj.Connections.n)
+		if obj.Channels.valid {
+			note += fmt.Sprintf("通道 %d 个。", obj.Channels.n)
+		}
+		r.add("连接数", "info", obj.Connections.text(), note)
 	}
 
-	// /api/overview may omit queue_totals on brokers with queue totals
-	// disabled; rabbitFetchTotals then sums /api/queues and may still work even
-	// when the overview request failed.
-	if ready, unack, total, err := rabbitFetchTotals(ctx, c, &ov); err != nil {
-		r.unavailable("消息积压", "无法读取队列消息统计，请检查 Management 插件版本、vhost 访问权限和采集超时")
+	msg := ov.QueueTotals
+	ready, unack := msg.MessagesReady, msg.MessagesUnacknowledged
+	if backlog := ready.plus(unack); !backlog.valid {
+		r.unavailable("消息积压", "无法读取完整队列消息统计，请检查 Management 插件版本、vhost 访问权限和采集超时")
 	} else {
-		backlog := ready + unack
 		status := "ok"
 		switch {
-		case backlog >= rabbitBacklogCritical:
+		case backlog.n >= rabbitBacklogCritical:
 			status = "critical"
-		case backlog >= rabbitBacklogWarning:
+		case backlog.n >= rabbitBacklogWarning:
 			status = "warning"
 		}
-		r.add("消息积压", status, strconv.FormatInt(backlog, 10),
-			fmt.Sprintf("待消费(ready) %d + 未确认(unacknowledged) %d；达到 %d 触发 warning，达到 %d 触发 critical。队列消息总数 %d（含其他状态）。",
-				ready, unack, rabbitBacklogWarning, rabbitBacklogCritical, total))
+		note := fmt.Sprintf("待消费(ready) %d + 未确认(unacknowledged) %d。达到 %d 触发 warning，达到 %d 触发 critical。", ready.n, unack.n, rabbitBacklogWarning, rabbitBacklogCritical)
+		if msg.Messages.valid {
+			note += fmt.Sprintf("队列消息总数 %d（含其他状态）。", msg.Messages.n)
+		}
+		r.add("消息积压", status, backlog.text(), note)
 	}
 
 	if vhosts, err := c.listVHosts(ctx); err != nil {

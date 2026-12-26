@@ -748,6 +748,8 @@ func TestRabbitMockErrors(t *testing.T) {
 		{"not found", 404, "denied detail", []string{"不存在"}, []string{"denied detail"}},
 		{"server error", 500, "stack trace internal", []string{"不可用", "HTTP 500"}, []string{"stack trace internal"}},
 		{"bad gateway", 502, "gateway body", []string{"不可用", "HTTP 502"}, []string{"gateway body"}},
+		{"empty", 200, "", []string{"空响应"}, nil},
+		{"null", 200, " null ", []string{"空响应"}, nil},
 		{"bad json", 200, "{not valid json", []string{"无法解析"}, []string{"not valid json"}},
 		{"unexpected status", 418, "teapot body", []string{"HTTP 418"}, []string{"teapot body"}},
 	}
@@ -1018,7 +1020,7 @@ func TestRabbitBackgroundSamplesSkipClientDetails(t *testing.T) {
 						"queue_totals":  map[string]any{"messages": 19, "messages_ready": 14, "messages_unacknowledged": 5},
 					})
 				case "/api/nodes":
-					rabbitWriteJSON(w, 200, []map[string]any{{"running": true, "mem_alarm": true}})
+					rabbitWriteJSON(w, 200, []map[string]any{{"name": "node", "running": true, "mem_alarm": true, "disk_free_alarm": false, "partitions": []string{}}})
 				default:
 					t.Errorf("后台采样意外请求了明细接口 %s", req.URL.Path)
 					http.NotFound(w, req)
@@ -1060,7 +1062,7 @@ func TestRabbitMockSample(t *testing.T) {
 			},
 			nodes: []map[string]any{
 				{"name": "rabbit@mock", "running": true, "uptime": 123456, "mem_alarm": false, "disk_free_alarm": false, "partitions": []string{}},
-				{"name": "rabbit@mock2", "running": false, "uptime": 0, "mem_alarm": true, "disk_free_alarm": true, "partitions": []string{"rabbit@mock3"}},
+				{"name": "rabbit@mock2", "running": true, "uptime": 0, "mem_alarm": true, "disk_free_alarm": true, "partitions": []string{"rabbit@mock3"}},
 			},
 		}
 		srv := rabbitMockDataServer(t, d)
@@ -1132,7 +1134,7 @@ func TestRabbitMockSample(t *testing.T) {
 			exchanges:   []map[string]any{{"name": "e1"}, {"name": "e2"}, {"name": "e3"}},
 			channels:    []map[string]any{{"name": "c1"}, {"name": "c2"}},
 			connections: []map[string]any{{"name": "conn-9", "vhost": "/", "user": "app", "state": "running", "host": "10.0.0.9", "port": 1234}},
-			nodes:       []map[string]any{{"name": "rabbit@mock", "running": true, "uptime": 5000}},
+			nodes:       []map[string]any{{"name": "rabbit@mock", "running": true, "uptime": 5000, "mem_alarm": false, "disk_free_alarm": false, "partitions": []string{}}},
 		}
 		srv := rabbitMockDataServer(t, d)
 		src := rabbitNewTestSource(t, srv.URL)
@@ -1180,14 +1182,14 @@ func TestRabbitMockSample(t *testing.T) {
 		defer cancel()
 		sampleRabbit(ctx, src, &r)
 
-		for key, w := range map[string]float64{"connections": 7, "channels": 8, "queues": 9, "consumers": 10, "exchanges": 11, "alarms": 0} {
+		for key, w := range map[string]float64{"connections": 7, "channels": 8, "queues": 9, "consumers": 10, "exchanges": 11} {
 			if got, ok := r.Values[key]; !ok || got != w {
 				t.Errorf("Values[%q] = %v (present=%v), want %v", key, got, ok, w)
 			}
 		}
-		for _, key := range []string{"messagesReady", "messagesUnacknowledged", "messages"} {
+		for _, key := range []string{"messagesReady", "messagesUnacknowledged", "messages", "alarms"} {
 			if v, ok := r.Values[key]; ok {
-				t.Errorf("Values[%q] should be absent when /api/queues fails, got %v", key, v)
+				t.Errorf("incomplete sample published Values[%q] = %v", key, v)
 			}
 		}
 		if len(r.Sessions) != 1 {
@@ -1213,6 +1215,155 @@ func TestRabbitMockSample(t *testing.T) {
 			t.Errorf("Sessions = %+v, want empty", r.Sessions)
 		}
 	})
+}
+
+func TestRabbitIncompleteCounters(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		overview map[string]any
+		queues   []map[string]any
+		fail     map[string]int
+		want     map[string]float64
+		missing  []string
+	}{
+		{
+			name: "partial overview with forbidden fallback",
+			overview: map[string]any{
+				"object_totals": map[string]any{"connections": nil, "channels": 0, "queues": -1, "consumers": "0"},
+				"queue_totals":  map[string]any{"messages_ready": 7, "messages_unacknowledged": -1},
+			},
+			fail:    map[string]int{"/api/queues": http.StatusForbidden},
+			want:    map[string]float64{"channels": 0, "messagesReady": 7},
+			missing: []string{"connections", "queues", "consumers", "messagesUnacknowledged", "messages"},
+		},
+		{
+			name:     "incomplete queue field and overflow invalidate only their sums",
+			overview: map[string]any{"object_totals": map[string]any{"queues": 2}},
+			queues: []map[string]any{
+				{"vhost": "a", "name": "q", "messages_ready": math.MaxInt64, "messages_unacknowledged": 0, "consumers": 1},
+				{"vhost": "b", "name": "q", "messages_ready": 1, "messages_unacknowledged": 2},
+			},
+			want:    map[string]float64{"queues": 2, "messagesUnacknowledged": 2},
+			missing: []string{"messagesReady", "messages", "consumers"},
+		},
+		{
+			name:     "partial queue list",
+			overview: map[string]any{"object_totals": map[string]any{"queues": 2}, "queue_totals": map[string]any{"messages_ready": 15}},
+			queues:   []map[string]any{{"vhost": "a", "name": "q", "messages_ready": 0, "messages_unacknowledged": 0}},
+			want:     map[string]float64{"queues": 2, "messagesReady": 15},
+			missing:  []string{"messagesUnacknowledged", "messages"},
+		},
+		{
+			name:     "explicit empty cluster",
+			overview: map[string]any{"object_totals": map[string]any{"queues": 0, "connections": 0}},
+			want:     map[string]float64{"connections": 0, "queues": 0, "messagesReady": 0, "messagesUnacknowledged": 0, "messages": 0},
+		},
+		{
+			name:     "unknown scope is not an empty cluster",
+			overview: map[string]any{},
+			missing:  []string{"connections", "queues", "messagesReady", "messagesUnacknowledged", "messages"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := rabbitMockDataServer(t, rabbitMockData{overview: tc.overview, queues: tc.queues, fail: tc.fail})
+			src := rabbitNewTestSource(t, srv.URL)
+			r := newLiveSnapshot()
+			r.mode = sampleSummary
+			sampleRabbit(t.Context(), src, &r)
+			for key, want := range tc.want {
+				if v, ok := r.Values[key]; !ok || v != want {
+					t.Errorf("missing or wrong %s in %v", key, r.Values)
+				}
+			}
+			for _, key := range tc.missing {
+				if _, ok := r.Values[key]; ok || r.Issues[key] == "" {
+					t.Errorf("%s should be missing with an issue, got values %v issues %v", key, r.Values, r.Issues)
+				}
+			}
+		})
+	}
+}
+
+func TestRabbitAlertsNeedObservedRecovery(t *testing.T) {
+	sample := func(step int, d rabbitMockData) liveSnapshot {
+		srv := rabbitMockDataServer(t, d)
+		src := rabbitNewTestSource(t, srv.URL)
+		r := src.collectLive(t.Context(), sampleSummary)
+		r.At = time.Unix(int64(step*10), 0)
+		return r
+	}
+	healthy := map[string]any{"name": "node-a", "running": true, "mem_alarm": false, "disk_free_alarm": false, "partitions": []string{}}
+	firing := sample(1, rabbitMockData{
+		overview: map[string]any{
+			"object_totals": map[string]any{"connections": 2, "queues": 2},
+			"queue_totals":  map[string]any{"messages_ready": 2, "messages_unacknowledged": 2, "messages": 4},
+		},
+		nodes: []map[string]any{{"name": "node-a", "running": true, "mem_alarm": true, "disk_free_alarm": false, "partitions": []string{}}},
+	})
+	partial := sample(2, rabbitMockData{
+		overview: map[string]any{},
+		nodes:    []map[string]any{healthy, {"name": "node-b", "running": true, "disk_free_alarm": false, "partitions": []string{}}},
+	})
+	denied := sample(3, rabbitMockData{
+		overview: map[string]any{},
+		fail:     map[string]int{"/api/queues": http.StatusForbidden, "/api/nodes": http.StatusForbidden},
+	})
+	recovered := sample(4, rabbitMockData{
+		overview: map[string]any{
+			"object_totals": map[string]any{"connections": 0, "queues": 0},
+			"queue_totals":  map[string]any{"messages_ready": 0, "messages_unacknowledged": 0, "messages": 0},
+		},
+		nodes: []map[string]any{healthy},
+	})
+	for _, key := range []string{"connections", "queues", "messagesReady", "messagesUnacknowledged", "alarms"} {
+		rule := alertRule{Kind: "rabbitmq", alertConfig: alertConfig{Metric: key, Op: ">=", Threshold: 1, Notify: true, Recovery: true}}
+		var run alertRuntime
+		if e := rule.evaluate(&run, firing); e == nil || e.Action != "firing" {
+			t.Fatalf("%s did not fire", key)
+		}
+		for _, s := range []liveSnapshot{partial, denied} {
+			if e := rule.evaluate(&run, s); e != nil || run.Fired == nil || run.Missing == "" {
+				t.Fatalf("%s recovered on incomplete response", key)
+			}
+		}
+		if e := rule.evaluate(&run, recovered); e == nil || e.Action != "recovered" || e.Delivery != "pending" {
+			t.Fatalf("%s failed to recover on valid zero", key)
+		}
+	}
+}
+
+func TestRabbitPartialInspectionAndConsole(t *testing.T) {
+	src := rabbitNewTestSource(t, rabbitMockDataServer(t, rabbitMockData{
+		overview: map[string]any{"object_totals": map[string]any{"queues": 1}},
+		nodes:    []map[string]any{{"name": "node-a", "running": true, "disk_free_alarm": false}},
+		queues:   []map[string]any{{"vhost": "/", "name": "q", "messages_ready": 2}},
+	}).URL)
+	var rep inspectionReport
+	rep.inspectRabbit(t.Context(), src)
+	for _, item := range rep.Items {
+		switch item.Name {
+		case "资源告警", "消息积压", "连接数":
+			if item.Status != "unavailable" {
+				t.Errorf("%s expected unavailable, got %s", item.Name, item.Status)
+			}
+		case "队列数量":
+			if item.Status != "info" || item.Value != "1" || strings.Contains(item.Note, "没有消费者") {
+				t.Errorf("unknown consumer count produced warning: %+v", item)
+			}
+		}
+	}
+	if _, err := rabbitRunCmd(t, src, "ALARMS", 0); err == nil {
+		t.Error("incomplete node status appeared healthy")
+	}
+	rows := rabbitMustRun(t, src, "LIST QUEUES", 0).Rows
+	if len(rows) != 1 || rows[0][5] != nil || rows[0][6] != int64(2) || rows[0][7] != nil {
+		t.Fatalf("missing queue counters not preserved: %v", rows)
+	}
+	for _, row := range rabbitMustRun(t, src, "OVERVIEW", 0).Rows {
+		if row[0] == "connections" && row[1] != "unavailable" {
+			t.Fatalf("missing connection count reported as %v", row[1])
+		}
+	}
 }
 
 // --- mock: inspection ------------------------------------------------------
@@ -1253,20 +1404,23 @@ func TestRabbitMockInspect(t *testing.T) {
 		rep := runInspect(t, rabbitMockData{
 			overview: map[string]any{
 				"rabbitmq_version": "3.13.7",
-				"object_totals":    map[string]any{"connections": 1, "channels": 2, "queues": 5, "consumers": 3, "exchanges": 4},
+				"object_totals":    map[string]any{"connections": 1, "channels": 2, "queues": 2, "consumers": 3, "exchanges": 4},
 				"queue_totals":     map[string]any{},
 			},
 			queues: []map[string]any{
 				{"name": "q1", "vhost": "/", "messages_ready": 80, "messages_unacknowledged": 20, "messages": 100},
 				{"name": "q2", "vhost": "prod", "messages_ready": 20, "messages_unacknowledged": 0, "messages": 30},
 			},
-			nodes:  []map[string]any{{"name": "rabbit@mock", "running": true, "uptime": 1000}, {"name": "rabbit@mock2", "running": true, "uptime": 2000}},
+			nodes: []map[string]any{
+				{"name": "rabbit@mock", "running": true, "uptime": 1000, "mem_alarm": false, "disk_free_alarm": false, "partitions": []string{}},
+				{"name": "rabbit@mock2", "running": true, "uptime": 2000, "mem_alarm": false, "disk_free_alarm": false, "partitions": []string{}},
+			},
 			vhosts: []map[string]any{{"name": "/"}, {"name": "prod"}},
 		})
 		checks := []struct{ name, status, value string }{
 			{"节点运行状态", "ok", "2/2"},
 			{"资源告警", "ok", "0"},
-			{"队列数量", "info", "5"},
+			{"队列数量", "info", "2"},
 			{"连接数", "info", "1"},
 			{"消息积压", "ok", "120"},
 			{"vhost 数量", "info", "2"},
@@ -1321,7 +1475,7 @@ func TestRabbitMockInspect(t *testing.T) {
 		rep := runInspect(t, rabbitMockData{
 			overview: map[string]any{"object_totals": map[string]any{"queues": 3, "consumers": 0, "connections": 0, "channels": 0, "exchanges": 1}, "queue_totals": map[string]any{}},
 			queues:   []map[string]any{},
-			nodes:    []map[string]any{{"name": "rabbit@mock", "running": true, "mem_alarm": true, "partitions": []string{"rabbit@other"}}},
+			nodes:    []map[string]any{{"name": "rabbit@mock", "running": true, "mem_alarm": true, "disk_free_alarm": false, "partitions": []string{"rabbit@other"}}},
 			vhosts:   []map[string]any{{"name": "/"}},
 		})
 		if it := itemByName(t, rep, "资源告警"); it.Status != "critical" || it.Value != "2" {
@@ -1333,8 +1487,8 @@ func TestRabbitMockInspect(t *testing.T) {
 		if it := itemByName(t, rep, "队列数量"); it.Status != "warning" {
 			t.Errorf("队列数量 status = %q, want warning when consumers == 0 and queues > 0", it.Status)
 		}
-		if it := itemByName(t, rep, "消息积压"); it.Status != "ok" || it.Value != "0" {
-			t.Errorf("消息积压 = %q/%q, want ok/0", it.Status, it.Value)
+		if it := itemByName(t, rep, "消息积压"); it.Status != "unavailable" {
+			t.Errorf("queue list missing all three queues must not report backlog as zero: %+v", it)
 		}
 	})
 

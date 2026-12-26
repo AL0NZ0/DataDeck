@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -160,8 +161,9 @@ func (r *rabbitConn) get(ctx context.Context, path string, out any) error {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return &rabbitStatusError{Code: resp.StatusCode}
 	}
-	if out == nil || len(bytes.TrimSpace(body)) == 0 {
-		return nil
+	body = bytes.TrimSpace(body)
+	if len(body) == 0 || bytes.Equal(body, []byte("null")) {
+		return errors.New("RabbitMQ 管理接口返回空响应，无法确认统计数据")
 	}
 	if err := json.Unmarshal(body, out); err != nil {
 		return errors.New("RabbitMQ 管理接口返回了无法解析的数据，请确认 Management 插件版本与访问权限")
@@ -170,23 +172,57 @@ func (r *rabbitConn) get(ctx context.Context, path string, out any) error {
 }
 
 func (r *rabbitConn) ping(ctx context.Context) error {
-	return rabbitExplainError(r.get(ctx, "/api/overview", nil), "")
+	return rabbitExplainError(r.get(ctx, "/api/overview", &struct{}{}), "")
 }
 
 // --- Management API object shapes (only fields we display; unknown ignored) ---
 
+// A missing or malformed counter must not act as a measured zero. Decoding
+// counters separately also preserves valid siblings when a field is invalid.
+type rabbitCount struct {
+	n     int64
+	valid bool
+}
+
+func (c *rabbitCount) UnmarshalJSON(raw []byte) error {
+	n, err := strconv.ParseInt(string(raw), 10, 64)
+	*c = rabbitCount{n: n, valid: err == nil && n >= 0}
+	return nil
+}
+
+func (c rabbitCount) plus(other rabbitCount) rabbitCount {
+	if !c.valid || !other.valid || c.n > math.MaxInt64-other.n {
+		return rabbitCount{}
+	}
+	return rabbitCount{n: c.n + other.n, valid: true}
+}
+
+func (c rabbitCount) cell() any {
+	if !c.valid {
+		return nil
+	}
+	return c.n
+}
+
+func (c rabbitCount) text() string {
+	if !c.valid {
+		return "unavailable"
+	}
+	return rabbitInt(c.n)
+}
+
 type rabbitObjectTotals struct {
-	Consumers   int64 `json:"consumers"`
-	Exchanges   int64 `json:"exchanges"`
-	Queues      int64 `json:"queues"`
-	Connections int64 `json:"connections"`
-	Channels    int64 `json:"channels"`
+	Consumers   rabbitCount `json:"consumers"`
+	Exchanges   rabbitCount `json:"exchanges"`
+	Queues      rabbitCount `json:"queues"`
+	Connections rabbitCount `json:"connections"`
+	Channels    rabbitCount `json:"channels"`
 }
 
 type rabbitQueueTotals struct {
-	Messages               *int64 `json:"messages"`
-	MessagesReady          *int64 `json:"messages_ready"`
-	MessagesUnacknowledged *int64 `json:"messages_unacknowledged"`
+	Messages               rabbitCount `json:"messages"`
+	MessagesReady          rabbitCount `json:"messages_ready"`
+	MessagesUnacknowledged rabbitCount `json:"messages_unacknowledged"`
 }
 
 type rabbitOverview struct {
@@ -208,11 +244,11 @@ type rabbitQueue struct {
 	Durable                bool            `json:"durable"`
 	AutoDelete             bool            `json:"auto_delete"`
 	Exclusive              bool            `json:"exclusive"`
-	Consumers              int64           `json:"consumers"`
-	MessagesReady          int64           `json:"messages_ready"`
-	MessagesUnacknowledged int64           `json:"messages_unacknowledged"`
-	Messages               int64           `json:"messages"`
-	Memory                 int64           `json:"memory"`
+	Consumers              rabbitCount     `json:"consumers"`
+	MessagesReady          rabbitCount     `json:"messages_ready"`
+	MessagesUnacknowledged rabbitCount     `json:"messages_unacknowledged"`
+	Messages               rabbitCount     `json:"messages"`
+	Memory                 rabbitCount     `json:"memory"`
 	Policy                 string          `json:"policy"`
 	Arguments              json.RawMessage `json:"arguments"`
 }
@@ -273,15 +309,15 @@ type rabbitVHost struct {
 type rabbitNode struct {
 	Name          string   `json:"name"`
 	Type          string   `json:"type"`
-	Running       bool     `json:"running"`
+	Running       *bool    `json:"running"`
 	Uptime        int64    `json:"uptime"`
 	MemUsed       int64    `json:"mem_used"`
 	DiskFree      int64    `json:"disk_free"`
 	Processors    int64    `json:"processors"`
 	ProcUsed      int64    `json:"proc_used"`
 	ProcTotal     int64    `json:"proc_total"`
-	MemAlarm      bool     `json:"mem_alarm"`
-	DiskFreeAlarm bool     `json:"disk_free_alarm"`
+	MemAlarm      *bool    `json:"mem_alarm"`
+	DiskFreeAlarm *bool    `json:"disk_free_alarm"`
 	Partitions    []string `json:"partitions"`
 }
 
@@ -743,42 +779,77 @@ func rabbitStatRate(stats map[string]json.RawMessage, key string) (float64, bool
 	return v, true
 }
 
-// rabbitQueueTotals reads queue_totals from the overview when present (some
-// brokers disable queue totals and return {}), otherwise sums /api/queues.
-func rabbitFetchTotals(ctx context.Context, c *rabbitConn, ov *rabbitOverview) (ready, unack, total int64, err error) {
-	if ov != nil && ov.QueueTotals.MessagesReady != nil && ov.QueueTotals.MessagesUnacknowledged != nil && ov.QueueTotals.Messages != nil {
-		return *ov.QueueTotals.MessagesReady, *ov.QueueTotals.MessagesUnacknowledged, *ov.QueueTotals.Messages, nil
+// Some brokers disable queue_totals. Complete missing fields from a
+// single queue list, provided the response covers all expected queues.
+// An unknown counter on any queue invalidates only that counter's sum.
+func (c *rabbitConn) fillQueueTotals(ctx context.Context, ov *rabbitOverview) {
+	totals := &ov.QueueTotals
+	if totals.MessagesReady.valid && totals.MessagesUnacknowledged.valid && totals.Messages.valid {
+		return
 	}
-	queues, listErr := c.listQueues(ctx, "")
-	if listErr != nil {
-		return 0, 0, 0, listErr
+	queues, err := c.listQueues(ctx, "")
+	count := ov.ObjectTotals.Queues
+	if err != nil || count.valid && count.n != int64(len(queues)) || !count.valid && len(queues) == 0 {
+		return
 	}
+	zero := rabbitCount{valid: true}
+	ready, unack, total, consumers := zero, zero, zero, zero
+	seen := make(map[[2]string]bool, len(queues))
 	for _, q := range queues {
-		ready += q.MessagesReady
-		unack += q.MessagesUnacknowledged
-		m := q.Messages
-		if m == 0 && (q.MessagesReady > 0 || q.MessagesUnacknowledged > 0) {
-			m = q.MessagesReady + q.MessagesUnacknowledged
+		id := [2]string{q.VHost, q.Name}
+		if q.Name == "" || q.VHost == "" || seen[id] {
+			return
 		}
-		total += m
+		seen[id] = true
+		ready = ready.plus(q.MessagesReady)
+		unack = unack.plus(q.MessagesUnacknowledged)
+		m := q.Messages
+		if !m.valid {
+			m = q.MessagesReady.plus(q.MessagesUnacknowledged)
+		}
+		total = total.plus(m)
+		consumers = consumers.plus(q.Consumers)
 	}
-	return ready, unack, total, nil
+	if !totals.MessagesReady.valid {
+		totals.MessagesReady = ready
+	}
+	if !totals.MessagesUnacknowledged.valid {
+		totals.MessagesUnacknowledged = unack
+	}
+	if !totals.Messages.valid {
+		totals.Messages = total
+	}
+	if !count.valid {
+		ov.ObjectTotals.Queues = rabbitCount{n: int64(len(queues)), valid: true}
+	}
+	if !ov.ObjectTotals.Consumers.valid {
+		ov.ObjectTotals.Consumers = consumers
+	}
 }
 
-func rabbitNodeAlarms(nodes []rabbitNode) []rabbitAlarm {
+// Never infer a healthy cluster from an empty node list or missing flags.
+func rabbitNodeAlarms(nodes []rabbitNode) ([]rabbitAlarm, bool) {
 	var out []rabbitAlarm
+	seen := make(map[string]bool, len(nodes))
 	for _, node := range nodes {
-		if node.MemAlarm {
+		if node.Name == "" || seen[node.Name] || node.Running == nil || !*node.Running {
+			return nil, false
+		}
+		seen[node.Name] = true
+		if node.MemAlarm == nil || node.DiskFreeAlarm == nil || node.Partitions == nil {
+			return nil, false
+		}
+		if *node.MemAlarm {
 			out = append(out, rabbitAlarm{Node: node.Name, Kind: "memory", Detail: "内存资源告警"})
 		}
-		if node.DiskFreeAlarm {
+		if *node.DiskFreeAlarm {
 			out = append(out, rabbitAlarm{Node: node.Name, Kind: "disk", Detail: "磁盘剩余空间告警"})
 		}
 		for _, peer := range node.Partitions {
 			out = append(out, rabbitAlarm{Node: node.Name, Kind: "partition", Detail: "与节点 " + peer + " 存在网络分区"})
 		}
 	}
-	return out
+	return out, len(nodes) != 0
 }
 
 // --- Command execution ---
@@ -820,7 +891,7 @@ func rabbitQueueColumns() []field {
 }
 
 func rabbitQueueRow(q rabbitQueue) []any {
-	return []any{q.Name, q.VHost, q.State, q.Durable, q.AutoDelete, q.Consumers, q.MessagesReady, q.MessagesUnacknowledged, q.Messages, q.Memory}
+	return []any{q.Name, q.VHost, q.State, q.Durable, q.AutoDelete, q.Consumers.cell(), q.MessagesReady.cell(), q.MessagesUnacknowledged.cell(), q.Messages.cell(), q.Memory.cell()}
 }
 
 func rabbitQueueDetailColumns() []field {
@@ -836,8 +907,7 @@ func rabbitQueueDetailColumns() []field {
 }
 
 func rabbitQueueDetailRow(q rabbitQueue) []any {
-	return []any{q.Name, q.VHost, q.State, q.Durable, q.AutoDelete, q.Consumers, q.MessagesReady, q.MessagesUnacknowledged, q.Messages, q.Memory,
-		q.Type, q.Exclusive, q.Policy, q.Node, rabbitJSONText(q.Arguments)}
+	return append(rabbitQueueRow(q), q.Type, q.Exclusive, q.Policy, q.Node, rabbitJSONText(q.Arguments))
 }
 
 func (s *source) rabbitExec(ctx context.Context, cmd rabbitCommand, limit int) (result, error) {
@@ -889,7 +959,11 @@ func (s *source) rabbitExec(ctx context.Context, cmd rabbitCommand, limit int) (
 			return out, rabbitExplainError(err, "")
 		}
 		out.Columns = []field{{Name: "node", Type: "String"}, {Name: "alarm", Type: "String"}, {Name: "detail", Type: "String"}}
-		for _, a := range rabbitNodeAlarms(nodes) {
+		alarms, complete := rabbitNodeAlarms(nodes)
+		if !complete {
+			return out, errors.New("RabbitMQ 节点告警信息不完整，请检查节点状态和监控权限")
+		}
+		for _, a := range alarms {
 			if !out.add([]any{a.Node, a.Kind, a.Detail}, limit) {
 				break
 			}
@@ -1017,7 +1091,11 @@ func (s *source) rabbitList(ctx context.Context, c *rabbitConn, cmd rabbitComman
 			{Name: "processors", Type: "Int64"}, {Name: "proc_used", Type: "Int64"}, {Name: "proc_total", Type: "Int64"},
 		}
 		for _, n := range items {
-			row := []any{n.Name, n.Type, n.Running, n.Uptime, n.MemUsed, n.DiskFree, n.Processors, n.ProcUsed, n.ProcTotal}
+			var running any
+			if n.Running != nil {
+				running = *n.Running
+			}
+			row := []any{n.Name, n.Type, running, n.Uptime, n.MemUsed, n.DiskFree, n.Processors, n.ProcUsed, n.ProcTotal}
 			if !out.add(row, limit) {
 				break
 			}
@@ -1089,21 +1167,15 @@ func (s *source) rabbitOverview(ctx context.Context, c *rabbitConn, limit int, o
 	add("rabbitmq_version", ov.RabbitMQVersion)
 	add("cluster_name", ov.ClusterName)
 	add("node", ov.Node)
-	add("connections", rabbitInt(ov.ObjectTotals.Connections))
-	add("channels", rabbitInt(ov.ObjectTotals.Channels))
-	add("queues", rabbitInt(ov.ObjectTotals.Queues))
-	add("consumers", rabbitInt(ov.ObjectTotals.Consumers))
-	add("exchanges", rabbitInt(ov.ObjectTotals.Exchanges))
-	ready, unack, total, totalsErr := rabbitFetchTotals(ctx, c, &ov)
-	if totalsErr != nil {
-		add("messages_ready", "unavailable")
-		add("messages_unacknowledged", "unavailable")
-		add("messages", "unavailable")
-	} else {
-		add("messages_ready", rabbitInt(ready))
-		add("messages_unacknowledged", rabbitInt(unack))
-		add("messages", rabbitInt(total))
-	}
+	c.fillQueueTotals(ctx, &ov)
+	add("connections", ov.ObjectTotals.Connections.text())
+	add("channels", ov.ObjectTotals.Channels.text())
+	add("queues", ov.ObjectTotals.Queues.text())
+	add("consumers", ov.ObjectTotals.Consumers.text())
+	add("exchanges", ov.ObjectTotals.Exchanges.text())
+	add("messages_ready", ov.QueueTotals.MessagesReady.text())
+	add("messages_unacknowledged", ov.QueueTotals.MessagesUnacknowledged.text())
+	add("messages", ov.QueueTotals.Messages.text())
 	for _, key := range []string{"publish", "deliver", "ack"} {
 		if n, ok := rabbitStatTotal(ov.MessageStats, key); ok {
 			add(key, rabbitInt(n))
