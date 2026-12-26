@@ -459,13 +459,12 @@ func validatePlan(ctx context.Context, dst *source, p *copyPlan, mode string) er
 	for _, f := range p.To.Fields {
 		fields[f.Name] = f
 	}
-	var pk, unsignedNumeric []string
+	var pk []string
 	cursorType := ""
 	for _, f := range p.From.Fields {
 		d, ok := fields[f.Name]
-		if p.sourceKind == "clickhouse" && dst.Info.Kind == "postgres" && d.Type == "numeric" && clickHouseTypeBase(f.Type) == "uint64" {
-			unsignedNumeric = append(unsignedNumeric, f.Name)
-		} else if !ok || !compatibleColumn(f.Type, d.Type) {
+		pgUint := p.sourceKind == "clickhouse" && dst.Info.Kind == "postgres" && d.Type == "numeric" && clickHouseTypeBase(f.Type) == "uint64"
+		if !ok || !pgUint && !compatibleColumn(f.Type, d.Type) {
 			return fmt.Errorf("字段 %s 缺失或类型不兼容", f.Name)
 		}
 		if d.Generated {
@@ -481,20 +480,9 @@ func validatePlan(ctx context.Context, dst *source, p *copyPlan, mode string) er
 			cursorType = typeFamily(f.Type)
 		}
 	}
-	if len(unsignedNumeric) > 0 {
-		// PostgreSQL's data_type omits NUMERIC precision and scale. Check every
-		// UInt64 mapping in one trip, including existing and re-planned tables.
-		var safe int
-		err := dst.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.columns
-			WHERE table_schema=$1 AND table_name=$2 AND column_name=ANY($3::text[]) AND data_type='numeric'
-			AND ((numeric_precision IS NULL AND numeric_scale IS NULL)
-				OR (numeric_scale >= 0 AND numeric_precision - numeric_scale >= 20))`,
-			p.To.Namespace, p.To.Name, unsignedNumeric).Scan(&safe)
-		if err != nil {
-			return syncFailure("无法核查 PostgreSQL NUMERIC 目标列精度", err)
-		}
-		if safe != len(unsignedNumeric) {
-			return errors.New("UInt64 需要至少 20 位整数、非负小数位的 NUMERIC 目标列，或不限定精度的 NUMERIC")
+	if p.sourceKind == "clickhouse" && dst.Info.Kind != "sqlite" {
+		if err := checkClickHousePrecision(ctx, dst, p); err != nil {
+			return err
 		}
 	}
 	if mode == "incremental" {

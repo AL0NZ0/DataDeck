@@ -35,6 +35,81 @@ func TestClickHouseCopyValues(t *testing.T) {
 	}
 }
 
+func TestClickHousePrecisionFits(t *testing.T) {
+	for _, tc := range []struct {
+		engine, source, target string
+		safe                   bool
+	}{
+		{"postgres", "UInt64", "numeric", true},
+		{"postgres", "UInt64", "numeric(24,4)", true},
+		{"postgres", "UInt64", "numeric(20,1)", false},
+		{"postgres", "UInt64", "bigint", false},
+		{"postgres", "Nullable(UInt32)", "integer", false},
+		{"postgres", "Int16", "integer", true},
+		{"mysql", "UInt16", "mediumint", true},
+		{"mysql", "Int32", "bigint unsigned", false},
+		{"mysql", "UInt32", "int(10) unsigned", true},
+		{"mysql", "Int64", "int", false},
+		{"postgres", "Decimal64(4)", "numeric(18,2)", false},
+		{"postgres", "Decimal(18,4)", "numeric(18,6)", false},
+		{"postgres", "Decimal(18,4)", "numeric(20,6)", true},
+		{"postgres", "Decimal(18,4)", "numeric(25,-1)", false},
+		{"mysql", "Decimal(18,4)", "decimal(20,6) unsigned", false},
+		{"mysql", "Float64", "float", false},
+		{"mysql", "Float32", "double(18,3)", false},
+		{"postgres", "Float32", "double precision", true},
+		{"postgres", "DateTime64(6)", "timestamp without time zone", true},
+		{"postgres", "DateTime64(6)", "timestamp(3) with time zone", false},
+		{"postgres", "DateTime", "date", false},
+		{"mysql", "Date32", "date", true},
+		{"mysql", "DateTime64(6)", "datetime", false},
+		{"mysql", "DateTime64(3)", "datetime(6)", true},
+		{"mysql", "DateTime64(3)", "timestamp(6)", false},
+	} {
+		d := ddlDialect{from: "clickhouse", to: tc.engine}
+		mapped, err := d.typeSQL(ddlColumn{Type: tc.source})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := clickHousePrecisionFits(mapped, tc.target, tc.engine); got != tc.safe {
+			t.Errorf("%s %s mapped to %s, actual %s: safe=%t", tc.engine, tc.source, mapped, tc.target, got)
+		}
+	}
+}
+
+func TestClickHouseCopyCheckDriverValues(t *testing.T) {
+	fields := []field{{Type: "UInt64"}, {Type: "Nullable(String)"}, {Type: "Decimal(24,6)"}, {Type: "Float32"}, {Type: "Bool"}, {Type: "DateTime64(6)"}}
+	tm := time.Date(2026, 1, 2, 0, 4, 5, 678123000, time.UTC)
+	src := []any{"18446744073709551615", nil, "123456789012345678.1234", float32(0.1), true, tm}
+	dst := []any{[]byte("18446744073709551615.0000"), nil, []byte("123456789012345678.123400"), float64(float32(0.1)), int64(1), tm.In(time.FixedZone("UTC-8", -8*3600))}
+	empty := []any{"0", "", "-1.3", 0.0, false, tm}
+	digest := func(rows ...[]any) [32]byte {
+		t.Helper()
+		check := newClickHouseCopyCheck(fields)
+		for _, row := range rows {
+			if err := check.add(row); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return check.sum
+	}
+	want := digest(src, empty, src)
+	if want != digest(empty, dst, dst) {
+		t.Fatal("row ordering or driver representations changed equivalent values")
+	}
+	if want == digest(empty, dst, empty) {
+		t.Fatal("duplicate multiplicity ignored")
+	}
+	dst[1] = ""
+	if want == digest(empty, dst, dst) {
+		t.Fatal("empty string confused with NULL")
+	}
+	dst[1], dst[2] = nil, []byte("123456789012345678.123401")
+	if want == digest(empty, dst, dst) {
+		t.Fatal("low decimal digit lost")
+	}
+}
+
 func TestClickHouseEmptyCountDriftRollsBack(t *testing.T) {
 	// The ClickHouse reader uses plain SELECTs on a pool, so two independent
 	// SQLite databases can reproduce a source insert between COUNT and SELECT.

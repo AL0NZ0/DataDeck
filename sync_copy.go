@@ -130,9 +130,13 @@ func copyMonitored(ctx context.Context, src, dst *source, plans []copyPlan, prev
 		name := tableTitle(p.From.Namespace, p.From.Name)
 		emit("copying", i, 0)
 		n, position := int64(0), previous[p.Key]
+		var check *clickHouseCopyCheck
+		if clickHouseSyncSource(src) {
+			check = newClickHouseCopyCheck(p.From.Fields)
+		}
 		// A ClickHouse table may have gained rows even if COUNT returned zero.
-		if counts[i] > 0 || clickHouseSyncSource(src) {
-			n, position, err = copyRows(ctx, read, write, src.Info.Kind, kind, p, position, counts[i], func(count int64) { emit("copying", i, count) })
+		if counts[i] > 0 || check != nil {
+			n, position, err = copyRows(ctx, read, write, src.Info.Kind, kind, p, position, counts[i], check, func(count int64) { emit("copying", i, count) })
 			if err != nil {
 				return nil, nil, fmt.Errorf("%s：%w", name, err)
 			}
@@ -141,7 +145,11 @@ func copyMonitored(ctx context.Context, src, dst *source, plans []copyPlan, prev
 		if n != counts[i] {
 			return nil, nil, fmt.Errorf("%s 处理行数与源表统计不符", name)
 		}
-		if p.Cursor == "" {
+		if check != nil {
+			if err = check.verify(ctx, write, kind, p.To, n); err != nil {
+				return nil, nil, fmt.Errorf("%s：%w", name, err)
+			}
+		} else if p.Cursor == "" {
 			var count int64
 			if err = write.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+qualified(kind, p.To)).Scan(&count); err != nil || count != n {
 				return nil, nil, syncFailure(name+" 目标行数校验失败", err)
@@ -214,6 +222,8 @@ func rowQuery(kind string, p copyPlan, last string) (string, []any) {
 
 func clickHouseCopyValue(typ string, value any) any {
 	switch v := value.(type) {
+	case float32:
+		return float64(v)
 	case uint64:
 		// Keep the full unsigned range, even for drivers with signed parameters.
 		return strconv.FormatUint(v, 10)
@@ -233,7 +243,7 @@ func clickHouseCopyValue(typ string, value any) any {
 	return value
 }
 
-func copyRows(ctx context.Context, read syncReader, write *sql.Tx, sourceKind, targetKind string, p copyPlan, last string, expected int64, progress func(int64)) (int64, string, error) {
+func copyRows(ctx context.Context, read syncReader, write *sql.Tx, sourceKind, targetKind string, p copyPlan, last string, expected int64, check *clickHouseCopyCheck, progress func(int64)) (int64, string, error) {
 	stmt, args := rowQuery(sourceKind, p, last)
 	rows, err := read.QueryContext(ctx, stmt, args...)
 	if err != nil {
@@ -301,10 +311,19 @@ func copyRows(ctx context.Context, read syncReader, write *sql.Tx, sourceKind, t
 				size += len(data)
 			case time.Time:
 				if targetKind == "mysql" {
-					v = data.Format("2006-01-02 15:04:05.999999")
+					if check != nil && check.fields[i].Type == "date" {
+						v = data.Format(time.DateOnly)
+					} else {
+						v = data.Format("2006-01-02 15:04:05.999999")
+					}
 				}
 			}
 			batch = append(batch, v)
+		}
+		if check != nil {
+			if err := check.add(batch[len(batch)-n:]); err != nil {
+				return 0, "", err
+			}
 		}
 		if len(batch) >= limit*n || size >= 2<<20 {
 			if err = flush(); err != nil {

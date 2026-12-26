@@ -109,7 +109,7 @@ DATADECK_ADMIN_PASSWORD='<至少 12 个字符的随机密码>' ./datadeck
 
 ## 告警中心
 
-采集不完整时，缺失的指标不能证明故障恢复。MongoDB 缺主从时间或数据节点状态异常、RocketMQ 部分主 Broker 未返回有效积压、Kafka 缺少可用分区元数据或偏移、Elasticsearch 节点统计失败时，相关指标会缺样。RabbitMQ 后台采样不读取连接和通道明细，打开实时监控时才读取会话。
+采集不完整时，缺失的指标不能证明故障恢复。MongoDB 缺主从时间或数据节点状态异常、RocketMQ 部分主 Broker 未返回有效积压、Kafka 缺少可用分区元数据或偏移、Elasticsearch 节点统计失败时，相关指标会缺样。RabbitMQ 队列统计不完整或节点状态缺失时保留告警，有效零值可触发恢复。后台采样不读取连接和通道明细，打开实时监控时才读取会话。
 
 打开[告警中心](http://127.0.0.1:7788/#alerts)，选择「新建规则」。建议先为关键连接设置「连接探测失败 ≥ 1，持续 30 秒，严重」，再按负载增加「连接占用 ≥ 80%，持续 60 秒，警告」。保存并启用后，服务后台每 10 秒检查一次，关闭浏览器后继续工作。没有启用规则时不采样。
 
@@ -164,7 +164,7 @@ ClickHouse 源表映射到 MySQL 或 PostgreSQL 时，整数、浮点、Bool、S
 ### 接入与行为
 
 - 支持 MySQL、PostgreSQL 同引擎及跨引擎同步，以及 ClickHouse 作为只读源库向可写的 MySQL 或 PostgreSQL 目标同步。外部源库建议使用只读账号，目标库需在新建连接时显式关闭只读模式。Redis、Kafka、SelectDB / Doris、Elasticsearch、MongoDB、RabbitMQ 和 RocketMQ 不参与表同步。示例库与外部连接隔离。
-- **ClickHouse 源库**　只支持作为同步源，目标须为可写的 MySQL 或 PostgreSQL。外部连接不能写入 `sync_demo`。只支持全量同步，不支持增量（排序键不保证唯一）。ClickHouse 不提供事务快照。即便预统计为空，也会实际读取。统计与读取行数不一致时回滚目标事务。行数相同的并发修改仍可能无法发现。Date / Date32 保留日历日期，DateTime / DateTime64 转 UTC，UInt64 写入 PostgreSQL NUMERIC 时要求可容纳至少 20 位整数且小数位非负，或精度不受限。只接受标量类型：整数（Int8–64、UInt8–64）、Float32/64、Bool、String、Date/Date32、DateTime/DateTime64（最多 6 位小数）、Decimal/Decimal32–128、Enum8/16、IPv4/IPv6、UUID，以及 Nullable 与 LowCardinality 包装。Array/Map/Tuple/Nested 等复合类型、FixedString、Int128/UInt128/UInt256、Time/Time64、JSON 等无法安全映射的类型会被拦截；含 MATERIALIZED/ALIAS/EPHEMERAL 生成列的表拒绝同步或自动建表，请手工处理。ClickHouse 表没有 schema 命名空间，按表名匹配目标同名表。
+- **ClickHouse 源库**　只支持作为同步源，目标须为可写的 MySQL 或 PostgreSQL。外部连接不能写入 `sync_demo`。只支持全量同步，不支持增量（排序键不保证唯一）。ClickHouse 不提供事务快照。即便预统计为空，也会实际读取。统计与读取行数不一致时回滚目标事务。保存任务和执行前检查目标整数范围、浮点、Decimal 和时间精度。MySQL 时间戳目标使用 `DATETIME(p)`，不匹配 `TIMESTAMP`。提交前会在同一事务中按源列顺序回读目标，对比行数和包含重复行的内容摘要。不一致即回滚，代价是额外扫描一次目标表。摘要来自实际传输的值，无法检测未被源查询读取的并发修改。Date / Date32 保留日历日期，DateTime / DateTime64 转 UTC，UInt64 写入 PostgreSQL NUMERIC 时要求可容纳至少 20 位整数且小数位非负，或精度不受限。只接受标量类型：整数（Int8–64、UInt8–64）、Float32/64、Bool、String、Date/Date32、DateTime/DateTime64（最多 6 位小数）、Decimal/Decimal32–128、Enum8/16、IPv4/IPv6、UUID，以及 Nullable 与 LowCardinality 包装。Array/Map/Tuple/Nested 等复合类型、FixedString、Int128/UInt128/UInt256、Time/Time64、JSON 等无法安全映射的类型会被拦截；含 MATERIALIZED/ALIAS/EPHEMERAL 生成列的表拒绝同步或自动建表，请手工处理。ClickHouse 表没有 schema 命名空间，按表名匹配目标同名表。
 - 创建任务时目标需有同名表。缺失时可先预览并确认建表，已有表不会自动改结构。PostgreSQL 到 PostgreSQL 保留 schema，MySQL 到 PostgreSQL 目标为 public，目标 schema 须已存在。写入 MySQL 时去掉源 schema。每个任务最多 100 张表，不复制视图。目标生成列、同库复制、非 InnoDB 的 MySQL 目标表会被拦截。两端字段名和基本类型需匹配。长度、精度、时区、约束及触发器等仍需在接入前核对。执行前会复核表结构及可见的触发器和级联删除风险。
 - **全量同步会删除所选目标表原有数据**，包含仅存在于目标的行。按父表到子表顺序勾选，系统逆序 DELETE、正序写入并校验行数。整批目标表使用一个事务，任何一张表失败均不提交。MySQL 和 PostgreSQL 源库使用只读快照，ClickHouse 源按批直接查询；每批最多 200 行，单次最长 30 分钟。请留意大事务、锁等待及日志空间。源端查询账号应能读取完整数据。
 - 增量同步要求两边有一致的主键（ClickHouse 源不支持增量）。每张表单独选非空、有序的整数或时间字段。首次合并全部现有行，后续以主键匹配更新或插入。单列整数主键按 `>` 读取，只追新增。其他游标以 `>=` 重读边界，处理行数包括重复合并的记录。推荐使用每次写入都更新、有索引的 `updated_at`。如源表允许回填旧值、事务乱序提交或游标回退，应安排额外对账。此功能不解析 binlog / WAL，不捕获物理删除。增量任务之间不共享游标。
