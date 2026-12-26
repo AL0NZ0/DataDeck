@@ -120,6 +120,17 @@ func (s *alertService) update(id, action string, in alertInput, minutes int) (st
 		}
 		rule.alertConfig = in.alertConfig
 		rule.SourceName, rule.Kind, rule.Identity = src.Info.Name, src.Info.Kind, inspectionKey(src)
+		if !rule.Scope.empty() {
+			targets := map[alertScope]bool{}
+			for _, item := range b.Rules {
+				if item.Identity == rule.Identity && !item.Scope.empty() {
+					targets[item.Scope] = true
+				}
+			}
+			if len(targets) > maxAlertTargets {
+				return "", errors.New("每个连接最多配置 12 个不同监控对象，可对同一对象设置多个阈值")
+			}
+		}
 		if old.Identity != rule.Identity {
 			rule.MutedUntil = nil
 		}

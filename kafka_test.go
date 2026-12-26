@@ -148,7 +148,7 @@ func TestKafkaAlertMetrics(t *testing.T) {
 	for _, m := range alertMetrics("kafka") {
 		names = append(names, m.Key)
 	}
-	want := []string{"unavailable", "latency", "brokers", "underReplicated", "offlinePartitions", "messages"}
+	want := []string{"unavailable", "latency", "brokers", "underReplicated", "offlinePartitions", "messages", "groupLag", "groupStalled"}
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Fatalf("metrics=%v want %v", names, want)
 	}

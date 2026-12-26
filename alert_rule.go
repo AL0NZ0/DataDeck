@@ -69,6 +69,8 @@ func alertMetrics(kind string) []alertMetric {
 			{"underReplicated", "副本不足分区", "", ">=", 1},
 			{"offlinePartitions", "离线分区", "", ">=", 1},
 			{"messages", "消息写入速率", "/s", ">=", 1000},
+			{"groupLag", "消费组积压", "条", ">=", 10000},
+			{"groupStalled", "有积压且消费位点停滞", "", ">=", 1},
 		}
 	case "mongodb":
 		return []alertMetric{
@@ -88,6 +90,10 @@ func alertMetrics(kind string) []alertMetric {
 			{"messagesReady", "就绪消息", "", ">=", 10000},
 			{"messagesUnacknowledged", "未确认消息", "", ">=", 10000},
 			{"alarms", "资源告警数量", "", ">=", 1},
+			{"queueReady", "单队列 · 就绪积压", "条", ">=", 1000},
+			{"queueUnacked", "单队列 · 未确认", "条", ">=", 1000},
+			{"queueConsumers", "单队列 · 消费者数量", "", "<", 1},
+			{"queueDeadLetters", "死信队列 · 消息总数", "条", ">=", 1},
 		}
 	case "rocketmq":
 		return []alertMetric{
@@ -97,21 +103,24 @@ func alertMetrics(kind string) []alertMetric {
 			{"topics", "Topic 数量", "", ">=", 1000},
 			{"consumerGroups", "消费组数量", "", ">=", 1000},
 			{"backlog", "消息积压", "", ">=", 10000},
+			{"groupLag", "消费组积压", "条", ">=", 10000},
+			{"deadLetters", "消费组死信消息", "条", ">=", 1},
 		}
 	}
 	return nil
 }
 
 type alertConfig struct {
-	Name          string  `json:"name"`
-	Metric        string  `json:"metric"`
-	Op            string  `json:"op"`
-	Threshold     float64 `json:"threshold"`
-	ForSeconds    int     `json:"forSeconds"`
-	RepeatMinutes int     `json:"repeatMinutes"`
-	Severity      string  `json:"severity"`
-	Notify        bool    `json:"notify"`
-	Recovery      bool    `json:"recovery"`
+	Scope         alertScope `json:"scope,omitzero"`
+	Name          string     `json:"name"`
+	Metric        string     `json:"metric"`
+	Op            string     `json:"op"`
+	Threshold     float64    `json:"threshold"`
+	ForSeconds    int        `json:"forSeconds"`
+	RepeatMinutes int        `json:"repeatMinutes"`
+	Severity      string     `json:"severity"`
+	Notify        bool       `json:"notify"`
+	Recovery      bool       `json:"recovery"`
 }
 
 func (c alertConfig) validate(kind string) error {
@@ -130,6 +139,12 @@ func (c alertConfig) validate(kind string) error {
 	for _, m := range alertMetrics(kind) {
 		if m.Key != c.Metric {
 			continue
+		}
+		if err := c.Scope.validate(kind, c.Metric); err != nil {
+			return err
+		}
+		if c.Metric == "groupStalled" && (c.Op != ">=" || c.Threshold != 1) {
+			return errors.New("消费停滞的条件固定为 ≥ 1")
 		}
 		if c.Metric == "unavailable" && (c.Op != ">=" || c.Threshold != 1) {
 			return errors.New("探测失败条件固定为 ≥ 1")
@@ -167,32 +182,35 @@ type alertRule struct {
 }
 
 type alertRuntime struct {
-	Source     string     `json:"source"`
-	Last       *time.Time `json:"last,omitempty"`
-	Value      *float64   `json:"value,omitempty"`
-	Since      *time.Time `json:"since,omitempty"`
-	Fired      *time.Time `json:"fired,omitempty"`
-	Missing    string     `json:"missing,omitempty"`
-	lastNotice time.Time
-	delivered  time.Time
+	Trend            []scopePoint `json:"trend,omitempty"`
+	layout, position string
+	Source           string     `json:"source"`
+	Last             *time.Time `json:"last,omitempty"`
+	Value            *float64   `json:"value,omitempty"`
+	Since            *time.Time `json:"since,omitempty"`
+	Fired            *time.Time `json:"fired,omitempty"`
+	Missing          string     `json:"missing,omitempty"`
+	lastNotice       time.Time
+	delivered        time.Time
 }
 
 type alertEvent struct {
-	ID         string    `json:"id"`
-	RuleID     string    `json:"ruleId"`
-	Name       string    `json:"name"`
-	SourceName string    `json:"sourceName"`
-	Kind       string    `json:"kind"`
-	Severity   string    `json:"severity"`
-	Metric     string    `json:"metric"`
-	Op         string    `json:"op"`
-	Threshold  float64   `json:"threshold"`
-	Value      *float64  `json:"value,omitempty"`
-	At         time.Time `json:"at"`
-	Since      time.Time `json:"since"`
-	Action     string    `json:"action"`
-	Delivery   string    `json:"delivery"`
-	Error      string    `json:"error,omitempty"`
+	Scope      alertScope `json:"scope,omitzero"`
+	ID         string     `json:"id"`
+	RuleID     string     `json:"ruleId"`
+	Name       string     `json:"name"`
+	SourceName string     `json:"sourceName"`
+	Kind       string     `json:"kind"`
+	Severity   string     `json:"severity"`
+	Metric     string     `json:"metric"`
+	Op         string     `json:"op"`
+	Threshold  float64    `json:"threshold"`
+	Value      *float64   `json:"value,omitempty"`
+	At         time.Time  `json:"at"`
+	Since      time.Time  `json:"since"`
+	Action     string     `json:"action"`
+	Delivery   string     `json:"delivery"`
+	Error      string     `json:"error,omitempty"`
 }
 
 func (r alertRule) muted(now time.Time) bool { return r.MutedUntil != nil && now.Before(*r.MutedUntil) }
@@ -210,7 +228,7 @@ func (r alertRule) event(run *alertRuntime, at time.Time, action string) *alertE
 		}
 	}
 	return &alertEvent{
-		ID: rand.Text(), RuleID: r.ID, Name: r.Name, SourceName: r.SourceName,
+		ID: rand.Text(), Scope: r.Scope, RuleID: r.ID, Name: r.Name, SourceName: r.SourceName,
 		Kind: r.Kind, Severity: r.Severity, Metric: r.Metric, Op: r.Op,
 		Threshold: r.Threshold, Value: run.Value, At: at, Since: *run.Since,
 		Action: action, Delivery: delivery,
@@ -241,7 +259,7 @@ func (r alertRule) evaluate(run *alertRuntime, s liveSnapshot) *alertEvent {
 		if r.Metric == "qps" || r.Metric == "tps" || r.Metric == "slowRate" {
 			run.Missing = "速率需要连续两次有效采样"
 		}
-		for _, key := range []string{"connection", "timeout", "metrics"} {
+		for _, key := range []string{"connection", "timeout", r.Metric, "metrics", alertIssueKey(r.Kind, r.Metric)} {
 			if s.Issues[key] != "" {
 				run.Missing = s.Issues[key]
 				break

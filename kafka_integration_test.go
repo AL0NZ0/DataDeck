@@ -244,6 +244,29 @@ func TestKafkaIntegration(t *testing.T) {
 		t.Fatalf("produce: %v", err)
 	}
 
+	// An isolated, explicitly seeded group has eight records left. The
+	// monitoring client reads progress without joining or committing offsets.
+	group := "dd-lag-" + suffix
+	var offsets kadm.Offsets
+	offsets.AddOffset(topic, 0, 1, -1)
+	offsets.AddOffset(topic, 1, 1, -1)
+	if err := adm.CommitAllOffsets(ctx, group, offsets); err != nil {
+		t.Fatal("seed consumer offsets", err)
+	}
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if resp, err := adm.DeleteGroup(cleanup, group); err != nil || resp.Err != nil {
+			t.Error("could not clean up temporary group")
+		}
+	})
+	scopes := []alertScope{{Group: group}, {Group: group, Topic: topic}}
+	samples := kafkaScopeSamples(ctx, ro, scopes)
+	for _, target := range scopes {
+		if got := samples[target].Values["groupLag"]; got != 8 {
+			t.Fatalf("group lag = %v, expected 8", got)
+		}
+	}
 	// earliest returns the oldest records in chronological order across partitions.
 	early := run(ro, fmt.Sprintf("MESSAGES %s FROM earliest LIMIT 3", topic))
 	if len(early.Rows) != 3 {

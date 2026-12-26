@@ -1,3 +1,4 @@
+import { Scope, ScopeFields, Trend, readScope } from './AlertScope'
 import { useState } from 'react'
 import { Kind, Source } from './model'
 import { Modal } from './ui'
@@ -5,6 +6,7 @@ import { Picker } from './SyncForm'
 
 export type Metric = { key: string; label: string; unit: string; op: string; threshold: number }
 type Config = {
+  scope?: Scope
   name: string
   metric: string
   op: string
@@ -21,11 +23,19 @@ type RecordBase = Pick<Config, 'name' | 'metric' | 'op' | 'threshold' | 'severit
   id: string
   kind: Kind
   sourceName: string
+  scope?: Scope
   value?: number
   since?: string
 }
 export type Rule = RecordBase &
-  Config & { resumeProfile?: string; last?: string; fired?: string; missing?: string; mutedUntil?: string }
+  Config & {
+    trend?: Trend
+    resumeProfile?: string
+    last?: string
+    fired?: string
+    missing?: string
+    mutedUntil?: string
+  }
 export type Incident = RecordBase & {
   ruleId: string
   at: string
@@ -63,8 +73,8 @@ export function AlertForm({
   const src = sources.find((s) => s.id === source)
   const metrics = src ? data.metrics[src.kind] : []
   const metric = metrics.find((m) => m.key === key)
-  const fixed = key === 'unavailable'
-  const original = rule?.metric === key ? rule : undefined
+  const fixed = key === 'unavailable' || key === 'groupStalled'
+  const original = rule?.metric === key && rule.source === source ? rule : undefined
   const bot = data.dingTalk.configured
   return (
     <Modal title={rule ? '编辑告警规则' : '新建告警规则'} wide close={() => !saving && close()}>
@@ -79,6 +89,7 @@ export function AlertForm({
               name: String(f.get('name')).trim(),
               source,
               metric: key,
+              scope: readScope(key, f),
               op: fixed ? metric.op : String(f.get('op')),
               threshold: fixed ? metric.threshold : Number(f.get('threshold')),
               forSeconds: Number(f.get('forSeconds')),
@@ -135,6 +146,7 @@ export function AlertForm({
               </select>
             </label>
           </div>
+          <ScopeFields key={source + key} metric={key} scope={original?.scope} />
           <div className="alert-pair" key={key}>
             <label className="sync-field">
               比较方式

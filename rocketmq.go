@@ -197,7 +197,7 @@ var rocketHelpRows = [][]any{
 	{"CONSUMERS <group>", "GROUP 的别名，查看消费组配置与消费进度"},
 	{"BROKERS", "列出 Broker、版本、吞吐与运行时信息（别名 CLUSTER）"},
 	{"CLUSTER", "BROKERS 的别名"},
-	{"LAG [group]", "查看消费积压；省略 group 时汇总各 Broker 上报的全部消费组位点"},
+	{"LAG [group]", "按消费组、Topic 和 Broker 查看积压及位点，省略 group 时展示全部已提交位点"},
 }
 
 func (s *source) rocketExec(ctx context.Context, cmd rocketCommand, limit int) (result, error) {
@@ -323,9 +323,9 @@ func rocketTopicNotFound(err error) bool {
 }
 
 type rocketQueueOffset struct {
-	LastUpdateTimestamp int64 `json:"lastUpdateTimestamp"`
-	MaxOffset           int64 `json:"maxOffset"`
-	MinOffset           int64 `json:"minOffset"`
+	LastUpdateTimestamp int64  `json:"lastUpdateTimestamp"`
+	MaxOffset           *int64 `json:"maxOffset"`
+	MinOffset           *int64 `json:"minOffset"`
 }
 
 type rocketTopicStats struct {
@@ -342,6 +342,31 @@ func (c *rocketConn) topicStats(ctx context.Context, addr, topic string) (rocket
 		return stats, fmt.Errorf("RocketMQ Topic 统计解析失败：%w", err)
 	}
 	return stats, nil
+}
+
+// Offset zero is valid. Missing fields, expired segments, duplicate or
+// missing queues must never silently turn into a lower message count.
+func (stats rocketTopicStats) retained(topic string, q rocketRouteQueue) (int64, int64, bool) {
+	if q.ReadQueueNums <= 0 || len(stats.OffsetTable) != q.ReadQueueNums {
+		return 0, 0, false
+	}
+	seen := map[int64]bool{}
+	var n, last int64
+	for k, off := range stats.OffsetTable {
+		key, ok := rocketParseQueueKey(k)
+		if !ok || key.Topic != topic || key.BrokerName != q.BrokerName || key.QueueID >= int64(q.ReadQueueNums) || seen[key.QueueID] ||
+			off.MinOffset == nil || off.MaxOffset == nil || *off.MinOffset < 0 || *off.MaxOffset < *off.MinOffset {
+			return 0, 0, false
+		}
+		seen[key.QueueID] = true
+		diff := *off.MaxOffset - *off.MinOffset
+		if diff > math.MaxInt64-n {
+			return 0, 0, false
+		}
+		n += diff
+		last = max(last, off.LastUpdateTimestamp)
+	}
+	return n, last, true
 }
 
 func rocketPermName(perm int) string {
@@ -367,10 +392,15 @@ type rocketQueueKey struct {
 }
 
 func rocketParseQueueKey(s string) (rocketQueueKey, bool) {
-	var key rocketQueueKey
-	if err := json.Unmarshal([]byte(s), &key); err == nil && key.Topic != "" {
-		return key, true
+	key := rocketQueueKey{QueueID: -1}
+	valid := func() bool { return key.BrokerName != "" && key.Topic != "" && key.QueueID >= 0 }
+	if err := json.Unmarshal([]byte(s), &key); err == nil {
+		return key, valid()
 	}
+	if !strings.HasPrefix(s, "MessageQueue [") {
+		return rocketQueueKey{}, false
+	}
+	key = rocketQueueKey{QueueID: -1}
 	// Fallback for Java MessageQueue.toString() style keys.
 	fields := strings.FieldsFunc(s, func(r rune) bool {
 		return r == ' ' || r == ',' || r == '[' || r == ']'
@@ -391,7 +421,7 @@ func rocketParseQueueKey(s string) (rocketQueueKey, bool) {
 			}
 		}
 	}
-	return key, key.Topic != ""
+	return key, valid()
 }
 
 type rocketGroupConfig struct {
@@ -511,10 +541,10 @@ func rocketNoConsumer(err error) bool {
 }
 
 type rocketOffsetWrapper struct {
-	BrokerOffset   int64 `json:"brokerOffset"`
-	ConsumerOffset int64 `json:"consumerOffset"`
-	LastTimestamp  int64 `json:"lastTimestamp"`
-	PullOffset     int64 `json:"pullOffset"`
+	BrokerOffset   *int64 `json:"brokerOffset"`
+	ConsumerOffset *int64 `json:"consumerOffset"`
+	LastTimestamp  int64  `json:"lastTimestamp"`
+	PullOffset     int64  `json:"pullOffset"`
 }
 
 type rocketConsumeStats struct {
@@ -533,12 +563,12 @@ type rocketBrokerConsumeStats struct {
 // its queue-level offset table into per-topic lag. When topics is non-empty
 // it is sent as a ';'-joined topicList, bypassing the broker's default of
 // only returning topics that already have committed offsets.
-func (c *rocketConn) rocketBrokerGroupStats(ctx context.Context, addr, group string, topics []string) (map[string]*rocketTopicLag, error) {
+func (c *rocketConn) rocketBrokerGroupStats(ctx context.Context, broker rocketBrokerEntry, group string, topics []string) (map[string]*rocketTopicLag, error) {
 	ext := map[string]string{"consumerGroup": group}
 	if len(topics) > 0 {
 		ext["topicList"] = strings.Join(topics, ";")
 	}
-	obj, err := c.call(ctx, addr, rocketCodeConsumeStats, ext, nil)
+	obj, err := c.call(ctx, broker.Addr, rocketCodeConsumeStats, ext, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -546,25 +576,35 @@ func (c *rocketConn) rocketBrokerGroupStats(ctx context.Context, addr, group str
 	if err := rocketDecode(obj, &stats); err != nil {
 		return nil, fmt.Errorf("RocketMQ 消费进度解析失败：%w", err)
 	}
+	return stats.byTopic(broker.Name)
+}
+
+func (stats rocketConsumeStats) byTopic(broker string) (map[string]*rocketTopicLag, error) {
+	invalid := errors.New("Broker 返回的消费位点缺失或无效")
+	if stats.OffsetTable == nil {
+		return nil, invalid
+	}
 	out := make(map[string]*rocketTopicLag)
+	seen := map[rocketQueueKey]bool{}
 	for key, w := range stats.OffsetTable {
 		qk, ok := rocketParseQueueKey(key)
-		if !ok {
-			continue
+		if !ok || qk.BrokerName != broker || seen[qk] || w.BrokerOffset == nil || w.ConsumerOffset == nil ||
+			*w.ConsumerOffset < 0 || *w.BrokerOffset < *w.ConsumerOffset {
+			return nil, invalid
 		}
+		seen[qk] = true
 		t := out[qk.Topic]
 		if t == nil {
 			t = &rocketTopicLag{Topic: qk.Topic}
 			out[qk.Topic] = t
 		}
-		diff := w.BrokerOffset - w.ConsumerOffset
-		if diff < 0 {
-			diff = 0
+		if *w.BrokerOffset > math.MaxInt64-t.BrokerOffset || *w.ConsumerOffset > math.MaxInt64-t.ConsumerOffset {
+			return nil, invalid
 		}
 		t.Queues++
-		t.Lag += diff
-		t.BrokerOffset += w.BrokerOffset
-		t.ConsumerOffset += w.ConsumerOffset
+		t.BrokerOffset += *w.BrokerOffset
+		t.ConsumerOffset += *w.ConsumerOffset
+		t.Lag = t.BrokerOffset - t.ConsumerOffset
 	}
 	return out, nil
 }
@@ -620,7 +660,7 @@ func (c *rocketConn) rocketGroupLagByBroker(ctx context.Context, info rocketClus
 			lastErr = err
 			break
 		}
-		stats, err := c.rocketBrokerGroupStats(ctx, b.Addr, group, nil)
+		stats, err := c.rocketBrokerGroupStats(ctx, b, group, nil)
 		if err != nil {
 			lastErr = err
 			continue
@@ -650,7 +690,7 @@ func (c *rocketConn) rocketGroupLagByBroker(ctx context.Context, info rocketClus
 				lastErr = err
 				break
 			}
-			stats, err := c.rocketBrokerGroupStats(ctx, b.Addr, group, candidates)
+			stats, err := c.rocketBrokerGroupStats(ctx, b, group, candidates)
 			if err != nil {
 				lastErr = err
 				continue
@@ -782,21 +822,9 @@ func (c *rocketConn) rocketTopic(ctx context.Context, topic string, limit int) (
 		if err != nil {
 			continue
 		}
-		var tt topicTotals
-		for key, off := range stats.OffsetTable {
-			qk, ok := rocketParseQueueKey(key)
-			if !ok {
-				continue
-			}
-			if qk.BrokerName != "" && qk.BrokerName != name {
-				continue
-			}
-			tt.messages += off.MaxOffset
-			if off.LastUpdateTimestamp > tt.last {
-				tt.last = off.LastUpdateTimestamp
-			}
+		if n, last, ok := stats.retained(topic, q); ok {
+			totals[name] = topicTotals{messages: n, last: last}
 		}
-		totals[name] = tt
 	}
 
 	columns := []string{"topic", "cluster", "brokerName", "brokerAddr", "readQueueNums", "writeQueueNums", "perm", "permName", "messageCount", "lastUpdateTimestamp", "note"}
@@ -937,6 +965,9 @@ func (c *rocketConn) rocketGroup(ctx context.Context, group string, limit int) (
 	if len(online) == 0 {
 		noteParts = append(noteParts, "当前无在线消费者，订阅关系不可用")
 	}
+	if lagErr != nil || groupErr != nil || consumerErr != nil {
+		noteParts = append(noteParts, "部分 Broker 返回不完整，请核对位点、配置和在线消费者")
+	}
 	if usedFallback {
 		noteParts = append(noteParts, "未找到已提交位点，已按显式 Topic 列表估算（未做订阅过滤）")
 	}
@@ -979,7 +1010,7 @@ func (c *rocketConn) rocketGroup(ctx context.Context, group string, limit int) (
 		note = "读取消费进度失败：" + rocketShortError(lagErr)
 	}
 	row := []any{
-		group, "", "", "", int64(0), int64(0), int64(0), int64(0),
+		group, "", "", "", nil, nil, nil, nil,
 		len(online), cfg.ConsumeEnable, cfg.ConsumeBroadcastEnable, cfg.ConsumeMessageOrderly,
 		cfg.ConsumeTimeoutMinute, cfg.RetryQueueNums, cfg.RetryMaxTimes, cfg.retryPolicyName(),
 		cfg.WhichBrokerWhenConsumeSlowly, note,
@@ -1062,133 +1093,98 @@ func (c *rocketConn) rocketLag(ctx context.Context, group string, limit int) (re
 		return result{}, err
 	}
 	masters := rocketMasterBrokers(info)
-	columns := []string{"group", "topic", "queues", "lag", "brokerOffset", "consumerOffset"}
-	types := []string{"String", "String", "Int32", "Int64", "Int64", "Int64"}
-
+	if len(masters) == 0 {
+		return result{}, errors.New("没有可查询的 Broker")
+	}
+	type lagKey struct{ group, topic, broker string }
+	rows := make(map[lagKey]*rocketTopicLag)
+	incomplete := len(rocketScopeMasters(info)) == 0
+	var fallback bool
 	if group != "" {
 		groups, okCount, groupErr := c.allGroups(ctx, masters)
 		_, exists := groups[group]
-		if !exists && len(masters) > 0 && okCount == len(masters) {
+		if !exists && okCount == len(masters) && !incomplete {
 			return result{}, fmt.Errorf("消费组不存在：%s", group)
 		}
 		lagByBroker, usedFallback, lagErr := c.rocketGroupLagByBroker(ctx, info, masters, group, exists)
-		merged := make(map[string]*rocketTopicLag)
-		for _, stats := range lagByBroker {
+		fallback = usedFallback
+		incomplete = incomplete || groupErr != nil || lagErr != nil
+		for broker, stats := range lagByBroker {
 			for topic, st := range stats {
-				t := merged[topic]
-				if t == nil {
-					t = &rocketTopicLag{Topic: topic}
-					merged[topic] = t
-				}
-				t.Queues += st.Queues
-				t.Lag += st.Lag
-				t.BrokerOffset += st.BrokerOffset
-				t.ConsumerOffset += st.ConsumerOffset
+				rows[lagKey{group, topic, broker}] = st
 			}
 		}
-		if len(merged) == 0 {
-			if !exists {
-				if groupErr != nil {
-					return result{}, groupErr
-				}
-				if lagErr != nil && !usedFallback {
-					return result{}, lagErr
-				}
-				return result{}, fmt.Errorf("消费组不存在：%s", group)
-			}
-			return result{}, fmt.Errorf("暂无消费积压数据：消费组 %s 没有已提交消费位点或可统计的消息", group)
-		}
-		topics := make([]string, 0, len(merged))
-		for topic := range merged {
-			topics = append(topics, topic)
-		}
-		sort.Strings(topics)
-		out := rocketNewResult(columns, types)
-		for _, topic := range topics {
-			st := merged[topic]
-			row := []any{group, topic, st.Queues, st.Lag, st.BrokerOffset, st.ConsumerOffset}
-			if !out.add(row, limit) {
+	} else {
+		// Keep broker identity: an aggregate across a subset of masters can
+		// disguise a queue that stopped advancing.
+		for _, b := range masters {
+			if ctx.Err() != nil {
+				incomplete = true
 				break
 			}
-		}
-		return out, nil
-	}
-
-	// No group: GET_BROKER_CONSUME_STATS reports committed groups per broker.
-	type lagKey struct{ group, topic string }
-	merged := make(map[lagKey]*rocketTopicLag)
-	okCount := 0
-	var lastErr error
-	for _, b := range masters {
-		if err := ctx.Err(); err != nil {
-			lastErr = err
-			break
-		}
-		obj, err := c.call(ctx, b.Addr, rocketCodeBrokerConsumeStats, nil, nil)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		var stats rocketBrokerConsumeStats
-		if err := rocketDecode(obj, &stats); err != nil {
-			lastErr = fmt.Errorf("RocketMQ 消费积压统计解析失败：%w", err)
-			continue
-		}
-		okCount++
-		for _, byGroup := range stats.ConsumeStatsList {
-			for gname, csList := range byGroup {
-				if gname == "" {
-					gname = group
-				}
-				for _, cs := range csList {
-					for key, w := range cs.OffsetTable {
-						qk, ok := rocketParseQueueKey(key)
-						if !ok {
+			obj, err := c.call(ctx, b.Addr, rocketCodeBrokerConsumeStats, nil, nil)
+			var stats rocketBrokerConsumeStats
+			if err != nil || rocketDecode(obj, &stats) != nil || stats.ConsumeStatsList == nil {
+				incomplete = true
+				continue
+			}
+			for _, byGroup := range stats.ConsumeStatsList {
+				for name, csList := range byGroup {
+					if name == "" || csList == nil {
+						incomplete = true
+						continue
+					}
+					for _, cs := range csList {
+						topics, err := cs.byTopic(b.Name)
+						if err != nil {
+							incomplete = true
 							continue
 						}
-						k := lagKey{group: gname, topic: qk.Topic}
-						t := merged[k]
-						if t == nil {
-							t = &rocketTopicLag{Topic: qk.Topic}
-							merged[k] = t
+						for topic, st := range topics {
+							k := lagKey{name, topic, b.Name}
+							if rows[k] != nil {
+								incomplete = true
+								continue
+							}
+							rows[k] = st
 						}
-						diff := w.BrokerOffset - w.ConsumerOffset
-						if diff < 0 {
-							diff = 0
-						}
-						t.Queues++
-						t.Lag += diff
-						t.BrokerOffset += w.BrokerOffset
-						t.ConsumerOffset += w.ConsumerOffset
 					}
 				}
 			}
 		}
 	}
-	if okCount == 0 && len(masters) > 0 {
-		if lastErr != nil {
-			return result{}, fmt.Errorf("无法获取消费积压统计：%v", lastErr)
+	if len(rows) == 0 {
+		if incomplete {
+			return result{}, errors.New("消费位点采集不完整，请检查 Broker 状态和权限")
 		}
-		return result{}, errors.New("无法获取消费积压统计：没有可查询的 Broker")
+		return result{}, errors.New("暂无消费积压数据，可能尚无消费组提交消费位点")
 	}
-	if len(merged) == 0 {
-		return result{}, errors.New("暂无消费积压数据：Broker 未返回任何消费组位点，可能尚无消费组提交消费位点")
-	}
-	keys := make([]lagKey, 0, len(merged))
-	for k := range merged {
+	keys := make([]lagKey, 0, len(rows))
+	for k := range rows {
 		keys = append(keys, k)
 	}
 	sort.Slice(keys, func(i, j int) bool {
 		if keys[i].group != keys[j].group {
 			return keys[i].group < keys[j].group
 		}
-		return keys[i].topic < keys[j].topic
+		if keys[i].topic != keys[j].topic {
+			return keys[i].topic < keys[j].topic
+		}
+		return keys[i].broker < keys[j].broker
 	})
-	out := rocketNewResult(columns, types)
+	var notes []string
+	if incomplete {
+		notes = append(notes, "部分 Broker 数据不完整，不可作为完整积压统计")
+	}
+	if fallback {
+		notes = append(notes, "无已提交位点，按显式 Topic 列表估算，未做订阅过滤")
+	}
+	note := strings.Join(notes, "；")
+	out := rocketNewResult([]string{"group", "topic", "queues", "lag", "brokerOffset", "consumerOffset", "brokerName", "note"},
+		[]string{"String", "String", "Int32", "Int64", "Int64", "Int64", "String", "String"})
 	for _, k := range keys {
-		st := merged[k]
-		row := []any{k.group, k.topic, st.Queues, st.Lag, st.BrokerOffset, st.ConsumerOffset}
-		if !out.add(row, limit) {
+		st := rows[k]
+		if !out.add([]any{k.group, k.topic, st.Queues, st.Lag, st.BrokerOffset, st.ConsumerOffset, k.broker, note}, limit) {
 			break
 		}
 	}

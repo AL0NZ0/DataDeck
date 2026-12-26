@@ -159,20 +159,33 @@ func (s *alertService) schedule(now time.Time) {
 			continue
 		}
 		mode := sampleProbe
+		var scopes []alertScope
 		for _, r := range s.book.Rules {
-			if runs[r.ID] != nil && r.Metric != "unavailable" && r.Metric != "latency" {
+			if runs[r.ID] == nil {
+				continue
+			}
+			if !r.Scope.empty() {
+				if !slices.Contains(scopes, r.Scope) {
+					scopes = append(scopes, r.Scope)
+				}
+			} else if r.Metric != "unavailable" && r.Metric != "latency" {
 				mode = sampleSummary
-				break
 			}
 		}
 		s.busy[id] = true
 		s.next[id] = now.Add(alertPeriod)
 		s.wg.Go(func() {
-			sample := src.collectLive(s.ctx, mode)
+			ctx, cancel := context.WithTimeout(s.ctx, 8*time.Second)
+			defer cancel()
+			sample := src.collectLive(ctx, mode)
+			var readings map[alertScope]scopeReading
+			if sample.Issues["connection"] == "" {
+				readings = collectAlertScopes(ctx, src, scopes)
+			}
 			// A few milliseconds of goroutine jitter should not turn a
 			// 30-second hold into a 40-second hold.
 			sample.At = sample.At.Truncate(time.Second)
-			s.apply(src, runs, sample)
+			s.applyReadings(src, runs, sample, readings)
 		})
 	}
 }
@@ -199,6 +212,9 @@ func alertValues(kind string, prev liveSnapshot, s *liveSnapshot) liveSnapshot {
 }
 
 func (s *alertService) apply(src *source, runs map[string]*alertRuntime, sample liveSnapshot) {
+	s.applyReadings(src, runs, sample, nil)
+}
+func (s *alertService) applyReadings(src *source, runs map[string]*alertRuntime, sample liveSnapshot, readings map[alertScope]scopeReading) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	id := src.Info.ID
@@ -225,7 +241,14 @@ func (s *alertService) apply(src *source, runs map[string]*alertRuntime, sample 
 		if run == nil || s.runs[r.ID] != run {
 			continue
 		}
-		if e := r.evaluate(run, sample); e != nil {
+		measurement := sample
+		if !r.Scope.empty() {
+			if run.Last != nil && !sample.At.After(*run.Last) {
+				continue
+			}
+			measurement = r.scopedSample(run, sample, readings[r.Scope])
+		}
+		if e := r.evaluate(run, measurement); e != nil {
 			s.book.add(*e)
 			changed = true
 			if e.Delivery == "pending" {

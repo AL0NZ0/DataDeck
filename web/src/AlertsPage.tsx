@@ -1,3 +1,4 @@
+import { scopeLabel, ScopeTrend } from './AlertScope'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Bell,
@@ -119,7 +120,7 @@ export function AlertsPage({
     { label: '缺少数据', icon: RadioTower, match: (r: Rule) => !!r.missing },
   ]
   const matches = (r: Rule | Incident) =>
-    [r.name, r.sourceName, 'ruleId' in r ? r.ruleId : r.id].some((v) =>
+    [r.name, r.sourceName, scopeLabel(r.scope), 'ruleId' in r ? r.ruleId : r.id].some((v) =>
       v.toLowerCase().includes(query.trim().toLowerCase()),
     )
   const visible = rules
@@ -195,7 +196,7 @@ export function AlertsPage({
                 {data.dingTalk.configured ? '钉钉已配置' : '钉钉未配置'} ·{' '}
                 {rules.filter((r) => r.enabled).length} 条已启用
               </span>
-              <SearchBox label="规则名、连接或规则 ID" value={query} change={search} />
+              <SearchBox label="规则、连接、对象或 ID" value={query} change={search} />
               <button className="icon" title="刷新告警" onClick={refresh}>
                 <RefreshCw size={16} />
               </button>
@@ -250,6 +251,18 @@ export function AlertsPage({
                         <strong>{r.repeatMinutes ? '每 ' + r.repeatMinutes + ' 分钟' : '仅首次'}</strong>
                       </div>
                     </div>
+                    {r.scope && (
+                      <div className="alert-scope">
+                        <span>{scopeLabel(r.scope)}</span>
+                        {r.trend && (
+                          <ScopeTrend
+                            points={r.trend}
+                            threshold={r.threshold}
+                            unit={data.metrics[r.kind]?.find((m) => m.key === r.metric)?.unit ?? ''}
+                          />
+                        )}
+                      </div>
+                    )}
                     {r.missing && (
                       <p className="alert-error">
                         {r.missing}
@@ -336,6 +349,7 @@ export function AlertsPage({
                     </div>
                     <div className="alert-line alert-event">
                       <span>
+                        {e.scope && scopeLabel(e.scope) + ' · '}
                         {test} · 实测 {reading}
                       </span>
                       <span>异常始于 {formatTime(e.since!)}</span>

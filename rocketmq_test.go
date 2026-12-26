@@ -350,7 +350,7 @@ func TestRocketLenientJSONAndQueueKeys(t *testing.T) {
 		if key.BrokerName != "broker-a" || key.QueueID != 7 || key.Topic != "dd_agent_topic" {
 			t.Fatalf("queue key = %+v", key)
 		}
-		if v.BrokerOffset != 12 || v.ConsumerOffset != 5 || v.LastTimestamp != 1700000000000 || v.PullOffset != 9 {
+		if v.BrokerOffset == nil || v.ConsumerOffset == nil || *v.BrokerOffset != 12 || *v.ConsumerOffset != 5 || v.LastTimestamp != 1700000000000 || v.PullOffset != 9 {
 			t.Fatalf("offset wrapper = %+v", v)
 		}
 	}
@@ -412,7 +412,7 @@ func TestRocketBrokerConsumeStatsDecode(t *testing.T) {
 		if !ok || key.Topic != "dd_agent_topic" || key.QueueID != 0 {
 			t.Fatalf("queue key = %+v, ok=%v", key, ok)
 		}
-		if w.BrokerOffset != 2 || w.ConsumerOffset != 1 {
+		if w.BrokerOffset == nil || w.ConsumerOffset == nil || *w.BrokerOffset != 2 || *w.ConsumerOffset != 1 {
 			t.Fatalf("offset wrapper = %+v", w)
 		}
 	}
@@ -988,6 +988,23 @@ func TestRocketIntegration(t *testing.T) {
 			if len(one.Rows) == 0 {
 				t.Fatal("LAG dd_agent_group returned no rows")
 			}
+		}
+	})
+
+	t.Run("scoped alerts", func(t *testing.T) {
+		if !containsString(groups, "dd_agent_group") || !containsString(names, "dd_agent_topic") {
+			t.Skip("scoped alert fixture is not present")
+		}
+		topic := alertScope{Group: "dd_agent_group", Topic: "dd_agent_topic"}
+		dlq := alertScope{Group: topic.Group, DeadLetters: true}
+		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+		defer cancel()
+		readings := rocketScopeSamples(ctx, src, []alertScope{topic, dlq})
+		if v, ok := readings[topic].Values["groupLag"]; !ok || v < 1 {
+			t.Errorf("missing fixture lag: %+v", readings[topic])
+		}
+		if _, ok := readings[dlq].Values["deadLetters"]; !ok {
+			t.Errorf("missing DLQ scope: %+v", readings[dlq])
 		}
 	})
 
