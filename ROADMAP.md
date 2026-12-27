@@ -12,13 +12,13 @@
 
 ## 第二阶段 · 深度监控
 
-- [ ] M1　Kafka 按消费组和 Topic 监控 Lag，展示积压趋势，检测持续积压与消费停滞，提供 Topic 管理入口。
-- [ ] M2　RocketMQ 按消费组监控积压，识别死信队列，分析各 Topic 和 Broker 的消费进度。
-- [ ] M3　RabbitMQ 按 vhost 和队列监控堆积趋势、无消费者及死信，支持单队列告警。
-- [ ] M4　Elasticsearch 增加节点磁盘和 JVM 告警、异常分片诊断及索引容量排行。
-- [ ] M5　MongoDB 增加副本集健康诊断、慢查询分析和索引使用统计。
-- [ ] M6　ClickHouse 增加慢查询排行、Merge 积压、Mutation 失败及表容量分析。
-- [ ] M7　Doris 增加 FE、BE 存活和健康检查、Tablet 异常与导入任务监控。
+- [x] M1　Kafka 按消费组和 Topic 监控 Lag，展示积压趋势，检测持续积压与消费停滞，提供 Topic 管理入口。
+- [x] M2　RocketMQ 按消费组监控积压，识别死信队列，分析各 Topic 和 Broker 的消费进度。
+- [x] M3　RabbitMQ 按 vhost 和队列监控堆积趋势、无消费者及死信，支持单队列告警。
+- [x] M4　Elasticsearch 增加节点磁盘和 JVM 告警、异常分片诊断及索引容量排行。
+- [x] M5　MongoDB 增加副本集健康诊断、慢查询分析和索引使用统计。
+- [x] M6　ClickHouse 增加慢查询排行、Merge 积压、Mutation 失败及表容量分析。
+- [x] M7　Doris 增加 FE、BE 存活和健康检查、Tablet 异常与导入任务监控。
 
 逐引擎验证正常、无权限、部分响应和超时，控制采集负载。新增告警复用持续时间、静默、恢复和模拟通知测试。
 
@@ -46,3 +46,5 @@
 - R3　`fdc390e`。单测覆盖缺字段、缺权限、部分队列和节点响应、保持与恢复。临时 RabbitMQ 3.13 实例通过。
 
 - R1　`e9d2242`。临时 ClickHouse 25.3 到 MySQL 8.4、PostgreSQL 16 通过。已覆盖目标列精度缩窄、时区、空值、同等行数改值回滚。每批任务会多扫描一次目标表，源端仍无跨表快照。
+
+- M1–M7　`7b5c95a`、`d6fef64`。本地临时 Kafka、RocketMQ、RabbitMQ、Elasticsearch、MongoDB、ClickHouse、Doris 验证通过。浏览器用合成数据覆盖 7 种引擎、14 个诊断视图、告警对象与趋势。多节点故障用模拟响应覆盖，未在业务集群操作。
