@@ -137,3 +137,24 @@
     flex-wrap: wrap;
   }
 }
+
+.topic-preview {
+  padding: 14px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: #f1f5f9;
+  border-radius: 8px;
+  max-height: 24vh;
+  overflow: auto;
+}
+.engine-notice {
+  color: #087452;
+  background: #effcf6;
+  border: 1px solid #bde8d5;
+  border-radius: 9px;
+  padding: 11px 14px;
+  overflow-wrap: anywhere;
+}
+.engine-actions input {
+  max-width: 100%;
+}

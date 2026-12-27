@@ -29,7 +29,7 @@ integration:
 	go test -tags=integration -race -count=1 -timeout=210s -v .
 
 adapters-integration:
-	go test -tags=integration,adapters -race -count=1 -timeout=8m -run '^Test(DisposableAdapters|ClickHouseSQLSync|DiagnosticClickHouse|DiagnosticESIntegration|DiagnosticMongoIntegration)$$' -v .
+	go test -tags=integration,adapters -race -count=1 -timeout=8m -run '^Test(DisposableAdapters|ClickHouseSQLSync|DiagnosticClickHouse|DiagnosticESIntegration|DiagnosticMongoIntegration|ESLogsIntegration)$$' -v .
 
 minio-integration:
 	go test -tags=minio -race -count=1 -timeout=100s -run '^TestBackupMinIO$$' -v .
@@ -77,4 +77,4 @@ profiles-smoke: build
 	cd web && node tests/profiles.mjs
 
 engines-smoke: build
-	cd web && node tests/engines.mjs
+	cd web && node tests/engines.mjs && node tests/mongo-browser.mjs

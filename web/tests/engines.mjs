@@ -70,11 +70,39 @@ try {
         return done(result([['logs-test', 22]], ['index', 'store_bytes']))
       return done(result(Array.from({ length: 27 }, (_, i) => [kind + '-' + view + '-' + i, i])))
     }
+    if (path === 'sources/test-elasticsearch/es-logs') {
+      const q = r.postDataJSON()
+      assert.equal(r.method(), 'POST')
+      assert.equal(q.index, 'logs-test')
+      assert.equal(q.keyword, 'fixture')
+      assert.equal(q.timeField, '@timestamp')
+      assert.equal(q.field, 'message')
+      assert.equal(Date.parse(q.end) - Date.parse(q.start), 15 * 60000)
+      return done(result([['log-fixture']], ['message']))
+    }
     if (path === 'query' && r.postDataJSON().source.startsWith('test-')) {
       const q = r.postDataJSON()
       queries.push(q)
       if (q.text === 'TOPICS') return done(result([['sample-topic', 2]], ['Topic', 'Partitions']))
       if (q.text === 'LIST QUEUES') return done(result([['queue/a', 'v host']], ['name', 'vhost']))
+      if (q.text.startsWith('ALTER TOPIC ')) {
+        assert.equal(q.text, 'ALTER TOPIC sample-topic PARTITIONS 3')
+        if (!q.token) return done({ token: 'test-ticket' })
+        assert.equal(q.token, 'test-ticket')
+        assert.equal(q.confirm, 'Test kafka')
+        return done(result([['已回读']], ['结果']))
+      }
+      if (q.text === 'LIST EXCHANGES') return done(result([['orders', 'v host']], ['name', 'vhost']))
+      if (q.text === 'LIST BINDINGS "v host"')
+        return done(
+          result(
+            [
+              ['orders', 'v host', 'target-q'],
+              ['other', 'v host', 'unrelated'],
+            ],
+            ['source', 'vhost', 'destination'],
+          ),
+        )
       if (q.text === 'GROUPS') return done(result([['consumer-a', 1]]))
       return done(result([[q.text, 2]]))
     }
@@ -136,6 +164,13 @@ try {
       assert.equal(routeLog.at(-1), 'diagnostics/test-' + kind + '/' + id)
     }
   }
+  await button('Mapping').click()
+  await text('MAPPING logs-test').waitFor()
+  await button('索引容量').click()
+  await button('日志').click()
+  await page.getByLabel('关键词').fill('fixture')
+  await button('查询日志').click()
+  await text('log-fixture').waitFor()
   await button('节点用量').click()
   await button('下一页').click()
   await text('test-elasticsearch-nodes-26').waitFor()
@@ -146,6 +181,21 @@ try {
   await button('消费进度').click()
   await text('LAG consumer-a').waitFor()
   await choose('kafka')
+  await button('管理').click()
+  await button('预览命令').click()
+  await page.locator('pre.topic-preview').waitFor()
+  assert.equal(await page.locator('.topic-preview').textContent(), 'ALTER TOPIC sample-topic PARTITIONS 3')
+  await page.getByLabel('输入完整连接名确认').fill('Wrong')
+  assert(await button('确认执行').isDisabled())
+  await page.getByLabel('输入完整连接名确认').fill('Test kafka')
+  await button('确认执行').click()
+  await page.getByText('已回读', { exact: true }).waitFor()
+  await text('sample-topic').waitFor()
+  assert.deepEqual(
+    queries.filter((q) => q.text.startsWith('ALTER TOPIC ')).map((q) => q.token),
+    [undefined, 'test-ticket'],
+  )
+  assert.equal(queries.at(-1).text, 'TOPICS')
   await button('分区').click()
   await text('DESCRIBE sample-topic').waitFor()
   await button('返回Topic 管理').click()
@@ -157,6 +207,10 @@ try {
   await choose('rabbitmq')
   await button('队列详情').click()
   await text('SHOW QUEUE "v host" "queue/a"').waitFor()
+  await button('交换机').click()
+  await button('查看绑定').click()
+  await text('target-q').waitFor()
+  assert.equal(await text('unrelated').count(), 0)
   await page.setViewportSize({ width: 390, height: 844 })
   await fits()
   await button('告警中心').click()
@@ -181,7 +235,7 @@ try {
   await fits()
   assert.deepEqual(errors, [])
   console.log(
-    'OK: 7 engines, 14 detail views, scoped alert targets, trend gaps, pagination, mobile and connection switches',
+    'OK: 7 engines, 14 detail views, ES logs, Kafka confirmation, RabbitMQ bindings, scoped alert targets, trend gaps, pagination, mobile and connection switches',
   )
 } finally {
   await browser?.close()

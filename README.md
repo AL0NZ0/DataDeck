@@ -99,9 +99,10 @@ DATADECK_ADMIN_PASSWORD='<至少 12 个字符的随机密码>' ./datadeck
 
 管理员在「实时监控 → 引擎诊断」选择视图。只在打开、切换视图或手动刷新时读取。页面支持对已返回的行筛选、排序和分页，达到上限会提示。切换连接时清空上次结果。诊断失败时请按视图检查权限，不要为监控账号授予业务写入权限。
 
-- **Kafka、RocketMQ、RabbitMQ**　按 Topic、消费组或队列下钻。Kafka 可以查看分区、配置、消息样本及组位点。RocketMQ 展示各组在 Topic 和 Broker 上的消费进度，部分响应请核对 note 列。RabbitMQ 的队列详情按 vhost 和名称精确匹配。
-- **Elasticsearch**　节点用量来自节点统计，异常分片和索引容量按连接索引范围过滤。容量以字节计，最多返回 200 行。异常分片只提供诊断，不执行分片调整。
-- **MongoDB**　副本状态需要副本集权限。慢操作只聚合当前库正在运行至少 5 秒的操作，不开启 profiling。索引使用读取前 20 个普通集合的 `$indexStats`，最多 200 行。
+- **Kafka、RocketMQ、RabbitMQ**　按 Topic、消费组或队列下钻。Kafka 可以查看分区、配置、消息样本及组位点。RocketMQ 展示各组在 Topic 和 Broker 上的消费进度，部分响应请核对 note 列。RabbitMQ 可按 vhost 查看队列积压、交换机和绑定关系。从交换机查看绑定时只在该 vhost 本次返回的最多 500 条中筛选，遇到截断请在管理端复核。
+- **Kafka 变更**　非生产可写连接可新建 Topic、增加分区、调整保留时间、容量和最小同步副本数或删除 Topic。核对命令后，在 60 秒内输入完整连接名确认一次。收到应答后最多回读 5 秒，只重试读取。结果未确认时先刷新元数据，避免重复操作。扩分区不能缩回，删除和过期清理可能永久丢失消息。
+- **Elasticsearch**　节点用量来自节点统计，异常分片和索引容量按连接索引范围过滤。容量以字节计，最多返回 200 行。在「索引容量」中查看 Mapping，或选择单个可见索引查询日志。默认按 `@timestamp` 取最近 15 分钟，可指定时间字段、匹配字段和关键词。单次最长 24 小时，最多 100 条。
+- **MongoDB**　副本状态需要副本集权限。慢操作只聚合当前库正在运行至少 5 秒的操作，不开启 profiling。索引使用读取前 20 个普通集合的 `$indexStats`，最多 200 行。「集合与文档」支持只读 JSON 过滤，按 `_id` 升序每页 25 条，也能查看索引定义。翻页时集合若有增删，结果可能变化。
 - **ClickHouse**　当前节点当前库近一小时已刷入 `system.query_log` 的慢查询按指纹和类型聚合。另可查询合并与复制队列、未完成或有失败记录的 Mutation、活跃 Parts 容量。每个视图最多 100 行。
 - **Doris**　展示当前 FE 看到的 FE 和 BE 健康状况、各库 Tablet 统计、当前库导入任务。每个视图最多 100 行。会话明细与这些管理视图的权限独立。
 
@@ -307,7 +308,7 @@ Elasticsearch 工作台仅接受受控的只读命令，查看完整范围和解
 - [sources.go](sources.go) 管理连接及元数据（含 ClickHouse Native/HTTP、Kafka SASL/TLS、SelectDB / Doris、Elasticsearch Basic/TLS 与索引模式、MongoDB、RabbitMQ Management API、RocketMQ NameServer 协议），[execute.go](execute.go) 处理 SQL 与写确认，[elasticsearch.go](elasticsearch.go) 实现受控的 Elasticsearch 只读命令和 HTTP 客户端，[mongodb.go](mongodb.go) 与 [mongodb_parse.go](mongodb_parse.go) 实现 MongoDB 只读命令与解析，[rabbitmq.go](rabbitmq.go) 实现 RabbitMQ Management API 只读命令，[rocketmq.go](rocketmq.go) 与 [rocketmq_protocol.go](rocketmq_protocol.go) 实现 RocketMQ 只读管理命令和协议客户端，[export.go](export.go) 处理 SQL 引擎整表导出。[常用命令](web/src/commands.json) 由 Go 测试直接读取，在对应引擎上验证。
 - `make changes-smoke` 使用隔离演练库验证高危拦截、工单审批、错口令、执行确认、备份、回滚、工作台跳转、驳回及手机布局。`make integration` 在临时 MySQL、PostgreSQL 上验证执行后按备份恢复。
 - `make profiles-smoke` 用临时 PostgreSQL 验证资产录入、批量检测、生产只读保护、重启恢复、导入、移动端和跨页操作。`make integration` 在三个引擎上验证重启重连与暂停规则保持停用。
-- `make engines-smoke` 验证 7 种引擎的诊断入口、连接切换、分页、告警对象与趋势断点。
+- `make engines-smoke` 验证 7 种引擎的诊断入口、连接切换、分页、告警对象与趋势断点，以及模拟 Kafka 确认、ES 日志、RabbitMQ 绑定和 MongoDB 文档浏览。
 - `make alerts-smoke` 使用隔离的示例库，关闭页面后验证后台触发和恢复，再检查静默、编辑、启停、跳转、删除、历史和移动端布局。钉钉仅在 Go 测试里模拟回执。
 - `make live-smoke` 在独立端口验证真实示例请求和速率、暂停恢复、切换、导出、图表和移动端布局，用浏览器内的固定数据复核三级锁链、耗时排序及权限提示。`make integration` 使用临时实例制造 InnoDB、PostgreSQL 锁等待和 Redis 客户端阻塞，检查脱敏与权限降级。
 - `make performance-smoke` 使用独立示例服务验证关页后采样、区间统计、工作台与监控页的计划解析、写语句拦截及移动端布局。长期曲线和容量预算使用合成数据。Go 测试覆盖窗口边界、计数重置、保留期限和重启恢复。`make integration` 在临时 MySQL 和 PostgreSQL 中触发真实死锁并验证计数。

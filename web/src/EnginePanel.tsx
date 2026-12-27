@@ -1,16 +1,20 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { ArrowLeft, ArrowUpDown, ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react'
+import { KafkaTopic, type TopicDraft } from './KafkaTopic'
+import { MongoBrowser } from './MongoBrowser'
+import { ESLogs } from './ESLogs'
+import { EngineTable } from './EngineTable'
+import { useEffect, useState, type ReactNode } from 'react'
+import { ArrowLeft, RefreshCw } from 'lucide-react'
 import { api, type Source, type Kind, type Value, type Result } from './model'
 import './engine.css'
 
-type View = { id: string; label: string; hint: string; command?: string }
+type View = { id: string; label: string; hint: string; command?: string; exchange?: string }
 const views: Partial<Record<Kind, View[]>> = {
   kafka: [
     {
       id: 'topics',
       label: 'Topic 管理',
       command: 'TOPICS',
-      hint: '按主题查看分区、副本和配置，管理命令须在工作台二次确认。',
+      hint: '按主题查看分区、副本和配置，管理操作需要预览并输入连接名确认。',
     },
     {
       id: 'groups',
@@ -25,6 +29,18 @@ const views: Partial<Record<Kind, View[]>> = {
       label: '队列积压',
       command: 'LIST QUEUES',
       hint: '列出当前账号可见队列，重点看就绪消息、未确认消息与消费者数。',
+    },
+    {
+      id: 'exchanges',
+      label: '交换机',
+      command: 'LIST EXCHANGES',
+      hint: '浏览账号可见的交换机和类型，可按 vhost 精确筛选。',
+    },
+    {
+      id: 'bindings',
+      label: '绑定关系',
+      command: 'LIST BINDINGS',
+      hint: '查看交换机、路由键和目标对象，空来源表示默认交换机。',
     },
   ],
   rocketmq: [
@@ -78,6 +94,7 @@ const views: Partial<Record<Kind, View[]>> = {
       label: '索引使用',
       hint: '当前库前 20 个普通集合的 $indexStats，最多 200 行。计数从各索引统计起始时间算起。',
     },
+    { id: 'documents', label: '集合与文档', hint: '选择集合后查看文档和索引。所有查询均为只读。' },
   ],
 }
 export const hasEnginePanel = (kind: Kind) => !!views[kind]
@@ -87,13 +104,55 @@ export function EnginePanel({ src, openCommand }: Props) {
   const [tab, setTab] = useState(tabs[0])
   const [detail, show] = useState<View>()
   const [reload, refresh] = useState(0)
+  const [draft, manage] = useState<TopicDraft>()
+  const [message, notify] = useState('')
+  const [vhost, scope] = useState('')
+  const writable = src.kind === 'kafka' && src.writable && src.environment !== 'prod'
   if (!tab) return null
-  const view = detail ?? tab
+  const view =
+    detail ??
+    (src.kind === 'rabbitmq' && vhost ? { ...tab, command: tab.command + ' ' + JSON.stringify(vhost) } : tab)
+  const objectTable =
+    ['topics', 'groups', 'queues', 'exchanges'].includes(view.id) ||
+    (src.kind === 'elasticsearch' && view.id === 'capacity')
+  const tableKey = JSON.stringify([src.id, view.id, view.command, view.label, reload])
+
   function drill(id: string, label: string, command: string, hint: string) {
     show({ id, label, command, hint })
   }
   function actions(row: Value[]) {
     const name = String(row[0])
+    if (src.kind === 'elasticsearch' && view.id === 'capacity')
+      return (
+        <>
+          <button onClick={() => drill('mapping', name, 'MAPPING ' + name, '查看字段类型及嵌套映射。')}>
+            Mapping
+          </button>
+          <button
+            onClick={() =>
+              show({ id: 'logs', label: name, hint: '选择时间窗口和查询条件，以浏览器本地时间输入。' })
+            }
+          >
+            日志
+          </button>
+        </>
+      )
+    if (view.id === 'exchanges')
+      return (
+        <button
+          onClick={() =>
+            show({
+              id: 'bindings',
+              exchange: name,
+              label: name || '默认交换机',
+              command: 'LIST BINDINGS ' + JSON.stringify(row[1]),
+              hint: '只显示该 vhost 下从此交换机发出的绑定。',
+            })
+          }
+        >
+          查看绑定
+        </button>
+      )
     if (src.kind === 'kafka' && view.id === 'topics')
       return (
         <>
@@ -121,6 +180,16 @@ export function EnginePanel({ src, openCommand }: Props) {
           >
             消息
           </button>
+          {writable && !name.startsWith('__') && row[3] !== true && row[3] !== '是' && (
+            <button
+              onClick={() => {
+                notify('')
+                manage({ name, partitions: Number(row[1]) })
+              }}
+            >
+              管理
+            </button>
+          )}
         </>
       )
     if (view.id === 'groups')
@@ -173,6 +242,7 @@ export function EnginePanel({ src, openCommand }: Props) {
               aria-pressed={tab.id === item.id}
               onClick={() => {
                 setTab(item)
+                notify('')
                 show(undefined)
               }}
             >
@@ -181,6 +251,17 @@ export function EnginePanel({ src, openCommand }: Props) {
           ))}
         </div>
         <div className="engine-actions">
+          {view.id === 'topics' && writable && (
+            <button
+              className="primary"
+              onClick={() => {
+                notify('')
+                manage({ name: '', partitions: 0 })
+              }}
+            >
+              新建 Topic
+            </button>
+          )}
           {view.command && (
             <button className="outline" onClick={() => openCommand(src, view.command!)}>
               转到命令行
@@ -192,6 +273,50 @@ export function EnginePanel({ src, openCommand }: Props) {
           </button>
         </div>
       </div>
+      {message && (
+        <p className="engine-notice" role="status">
+          {message}
+        </p>
+      )}
+      {draft && (
+        <KafkaTopic
+          src={src}
+          topic={draft}
+          close={() => manage(undefined)}
+          done={(msg) => {
+            manage(undefined)
+            notify(msg)
+            refresh((v) => v + 1)
+          }}
+        />
+      )}
+      {src.kind === 'rabbitmq' && !detail && (
+        <form
+          className="engine-actions"
+          key={vhost}
+          onSubmit={(e) => {
+            e.preventDefault()
+            scope(String(new FormData(e.currentTarget).get('vhost')))
+            refresh((v) => v + 1)
+          }}
+        >
+          <input
+            aria-label="限定 vhost"
+            name="vhost"
+            defaultValue={vhost}
+            maxLength={255}
+            placeholder="全部可见 vhost"
+          />
+          <button className="outline" type="submit">
+            按 vhost 查询
+          </button>
+          {vhost && (
+            <button className="outline" type="button" onClick={() => scope('')}>
+              清除范围
+            </button>
+          )}
+        </form>
+      )}
       {detail && (
         <div className="engine-selection">
           <button className="outline" onClick={() => show(undefined)}>
@@ -202,12 +327,19 @@ export function EnginePanel({ src, openCommand }: Props) {
         </div>
       )}
       <p className="engine-hint">{view.hint}</p>
-      <EngineResult
-        key={JSON.stringify([src.id, view.id, view.command, reload])}
-        src={src}
-        view={view}
-        actions={['topics', 'groups', 'queues'].includes(view.id) ? actions : undefined}
-      />
+      {view.id === 'documents' ? (
+        <MongoBrowser key={tableKey} src={src} />
+      ) : view.id === 'logs' ? (
+        <ESLogs key={tableKey} src={src} index={view.label} />
+      ) : (
+        <EngineResult
+          key={tableKey}
+          src={src}
+          view={view}
+          actions={objectTable ? actions : undefined}
+          exchange={detail?.exchange}
+        />
+      )}
     </section>
   )
 }
@@ -216,7 +348,9 @@ export function EngineResult({
   src,
   view,
   actions,
+  exchange,
 }: {
+  exchange?: string
   src: Source
   view: View
   actions?: (row: Value[]) => ReactNode
@@ -249,110 +383,7 @@ export function EngineResult({
         正在读取{view.label}…
       </div>
     )
-  return <EngineTable data={data} actions={actions} />
-}
-
-export function EngineTable({ data, actions }: { data: Result; actions?: (row: Value[]) => ReactNode }) {
-  const [filter, search] = useState('')
-  const [sort, order] = useState<{ column: number; direction: number }>()
-  const [page, go] = useState(0)
-  const rows = useMemo(() => {
-    const q = filter.trim().toLowerCase()
-    const result = (data.rows ?? []).filter(
-      (row) => !q || row.some((v) => String(v).toLowerCase().includes(q)),
-    )
-    if (sort)
-      result.sort((a, b) => {
-        const x = a[sort.column],
-          y = b[sort.column]
-        return (
-          sort.direction *
-          (typeof x === 'number' && typeof y === 'number'
-            ? x - y
-            : String(x).localeCompare(String(y), 'zh-CN', { numeric: true }))
-        )
-      })
-    return result
-  }, [data, filter, sort])
-  const limit = 25
-  const pages = Math.max(1, Math.ceil(rows.length / limit))
-  const offset = Math.min(page, pages - 1) * limit
-  return (
-    <>
-      <div className="engine-toolbar">
-        <input
-          type="search"
-          placeholder="筛选当前结果"
-          aria-label="筛选当前结果"
-          value={filter}
-          onChange={(e) => {
-            search(e.target.value)
-            go(0)
-          }}
-        />
-        <span>
-          {rows.length} 条{data.truncated ? ' · 已达返回上限，请缩小范围' : ''}
-        </span>
-      </div>
-      {rows.length ? (
-        <div className="engine-scroll">
-          <table>
-            <thead>
-              <tr>
-                {actions && <th>操作</th>}
-                {data.columns.map(({ name }, i) => (
-                  <th
-                    key={i}
-                    aria-sort={
-                      sort?.column !== i ? 'none' : sort.direction === 1 ? 'ascending' : 'descending'
-                    }
-                  >
-                    <button
-                      onClick={() => {
-                        go(0)
-                        order({ column: i, direction: sort?.column === i ? -sort.direction : 1 })
-                      }}
-                    >
-                      {name}
-                      <ArrowUpDown size={12} />
-                    </button>
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.slice(offset, offset + limit).map((row, i) => (
-                <tr key={i}>
-                  {actions && <td className="engine-row-actions">{actions(row)}</td>}
-                  {row.map((v, j) => (
-                    <td key={j}>{v == null ? '—' : String(v)}</td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : (
-        <div className="engine-empty" role="status">
-          {filter ? '没有匹配的记录' : '当前没有记录'}
-        </div>
-      )}
-      {pages > 1 && (
-        <div className="engine-pager">
-          <button className="outline" disabled={!page} onClick={() => go(page - 1)} aria-label="上一页">
-            <ChevronLeft size={14} />
-          </button>
-          {page + 1} / {pages}
-          <button
-            className="outline"
-            disabled={page + 1 >= pages}
-            onClick={() => go(page + 1)}
-            aria-label="下一页"
-          >
-            <ChevronRight size={14} />
-          </button>
-        </div>
-      )}
-    </>
-  )
+  const table =
+    exchange === undefined ? data : { ...data, rows: (data.rows ?? []).filter((row) => row[0] === exchange) }
+  return <EngineTable data={table} actions={actions} />
 }

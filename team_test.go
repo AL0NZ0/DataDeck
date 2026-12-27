@@ -92,7 +92,7 @@ func TestTeamPolicy(t *testing.T) {
 	for _, path := range []string{"/api/team", "/api/team/audit", "/api/changes", "/api/backups", "/api/sync", "/api/profiles/runtime", "/api/alerts", "/api/automation", "/api/profiles", "/api/performance/shop_demo", "/api/inspection/shop_demo", "/api/diagnostics/shop_demo/slow", "/api/%74eam"} {
 		m.request(t, app, "GET", path, nil, 403)
 	}
-	for _, path := range []string{"/api/team/users", "/api/changes", "/api/sources", "/api/test", "/api/export", "/api/automation", "/api/sync/compare", "/api/profiles/import", "/api/changes/preview"} {
+	for _, path := range []string{"/api/team/users", "/api/changes", "/api/sources", "/api/sources/shop_demo/es-logs", "/api/test", "/api/export", "/api/automation", "/api/sync/compare", "/api/profiles/import", "/api/changes/preview"} {
 		m.request(t, app, "POST", path, nil, 403)
 	}
 	reader.Role = "observer"

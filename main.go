@@ -258,6 +258,7 @@ func handler(h *hub) http.Handler {
 		}
 		respond(w, 200, schema)
 	})
+	mux.HandleFunc("POST /api/sources/{id}/es-logs", esLogsHandler(h))
 	mux.HandleFunc("POST /api/export", exportHandler(h))
 	mux.HandleFunc("POST /api/query", func(w http.ResponseWriter, r *http.Request) {
 		var q query
