@@ -24,25 +24,45 @@ type query struct {
 }
 
 type result struct {
-	ChangeRequired bool    `json:"changeRequired,omitempty"`
-	Columns        []field `json:"columns"`
-	Rows           [][]any `json:"rows"`
-	Elapsed        float64 `json:"elapsed"`
-	Truncated      bool    `json:"truncated"`
-	Affected       *int64  `json:"affected,omitempty"`
-	Token          string  `json:"token,omitempty"`
+	ChangeRequired bool         `json:"changeRequired,omitempty"`
+	Columns        []field      `json:"columns"`
+	Rows           [][]any      `json:"rows"`
+	Elapsed        float64      `json:"elapsed"`
+	Truncated      bool         `json:"truncated"`
+	Affected       *int64       `json:"affected,omitempty"`
+	Token          string       `json:"token,omitempty"`
+	KafkaTopic     *kafkaTarget `json:"kafkaTopic,omitempty"`
 	bytes          int
 }
 
 type challenge struct {
 	text    string
 	expires time.Time
+	kafka   kafkaTarget
+}
+
+func (s *source) checkCommandWrite() error {
+	if s.Info.Environment == "prod" || !s.Info.Writable || s.Info.Demo {
+		return errors.New("当前连接为只读，禁止执行写操作")
+	}
+	if s.closed.Load() {
+		return errConnectionUnavailable
+	}
+	return nil
 }
 
 func (s *source) authorize(q query) (string, error) {
-	if s.Info.Environment == "prod" || !s.Info.Writable || s.Info.Demo {
-		return "", errors.New("当前连接为只读，禁止执行写操作")
+	if err := s.checkCommandWrite(); err != nil {
+		return "", err
 	}
+	if q.Token == "" {
+		return s.issueChallenge(challenge{text: q.Text})
+	}
+	_, err := s.consumeChallenge(q)
+	return "", err
+}
+
+func (s *source) issueChallenge(ticket challenge) (string, error) {
 	s.confirmMu.Lock()
 	defer s.confirmMu.Unlock()
 	if s.pending == nil {
@@ -54,20 +74,26 @@ func (s *source) authorize(q query) (string, error) {
 			delete(s.pending, key)
 		}
 	}
-	if q.Token == "" {
-		if len(s.pending) >= 20 {
-			return "", errors.New("待确认操作过多，请稍后重试")
-		}
-		key := rand.Text()
-		s.pending[key] = challenge{q.Text, now.Add(time.Minute)}
-		return key, nil
+	if len(s.pending) >= 20 {
+		return "", errors.New("待确认操作过多，请稍后重试")
 	}
+	key := rand.Text()
+	ticket.expires = now.Add(time.Minute)
+	s.pending[key] = ticket
+	return key, nil
+}
+
+// Consume before the final broker reads. A failed check must never leave a
+// confirmation reusable, even if the original topic later reappears.
+func (s *source) consumeChallenge(q query) (challenge, error) {
+	s.confirmMu.Lock()
+	defer s.confirmMu.Unlock()
 	c, ok := s.pending[q.Token]
 	delete(s.pending, q.Token)
-	if !ok || q.Confirm != s.Info.Name || c.text != q.Text {
-		return "", errors.New("确认信息不匹配或已过期，请重新执行")
+	if !ok || q.Confirm != s.Info.Name || c.text != q.Text || !time.Now().Before(c.expires) {
+		return challenge{}, errors.New("确认信息不匹配或已过期，请重新执行")
 	}
-	return "", nil
+	return c, nil
 }
 
 var leadingComment = regexp.MustCompile(`(?s)^(/\*.*?\*/|--[^\n]*(\n|$))`)
@@ -129,10 +155,7 @@ func (s *source) run(ctx context.Context, q query) (result, error) {
 			return out, err
 		}
 		if cmd.write {
-			out.Token, err = s.authorize(q)
-			if err != nil || out.Token != "" {
-				return out, err
-			}
+			return s.kafkaWrite(ctx, q, cmd)
 		}
 		return s.kafkaExec(ctx, cmd)
 	}

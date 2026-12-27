@@ -12,30 +12,60 @@ import (
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/kmsg"
+	"github.com/twmb/franz-go/pkg/kversion"
 )
 
-type kafkaTopicAdmin interface {
+type kafkaTopicReader interface {
 	ListTopics(context.Context, ...string) (kadm.TopicDetails, error)
 	DescribeTopicConfigs(context.Context, ...string) (kadm.ResourceConfigs, error)
+}
+
+type kafkaTopicAdmin interface {
+	kafkaTopicReader
 	CreateTopic(context.Context, int32, int16, map[string]*string, string) (kadm.CreateTopicResponse, error)
-	DeleteTopic(context.Context, string) (kadm.DeleteTopicResponse, error)
+	deleteTopicID(context.Context, string, kadm.TopicID) error
 	UpdatePartitions(context.Context, int, ...string) (kadm.CreatePartitionsResponses, error)
 	AlterTopicConfigs(context.Context, []kadm.AlterConfig, ...string) (kadm.AlterConfigsResponses, error)
 }
 
-func (s *source) kafkaWrite(ctx context.Context, cmd kafkaCommand) (result, error) {
-	// One confirmation authorizes one mutation. The shared client's default
-	// retries are useful for reads but can replay an ambiguous admin request.
-	if len(s.dial) == 0 || !cmd.write || !s.Info.Writable {
+func (s *source) kafkaWrite(ctx context.Context, q query, cmd kafkaCommand) (result, error) {
+	if err := s.checkCommandWrite(); err != nil {
+		return result{}, err
+	}
+	if len(s.dial) == 0 || s.kafka == nil || !cmd.write {
 		return result{}, errors.New("缺少 Kafka 可写连接")
 	}
+	if q.Token == "" {
+		target, err := kafkaPreviewTopic(ctx, s.kafka, cmd)
+		if err != nil {
+			return result{}, err
+		}
+		token, err := s.issueChallenge(challenge{text: q.Text, kafka: target})
+		if err != nil {
+			return result{}, err
+		}
+		return result{Token: token, KafkaTopic: &target, Columns: []field{}, Rows: [][]any{}}, nil
+	}
+	ticket, err := s.consumeChallenge(q)
+	if err != nil {
+		return result{}, err
+	}
+
+	// One confirmation authorizes one mutation. The shared client's default
+	// retries are useful for reads but can replay an ambiguous admin request.
 	opts := append(slices.Clone(s.dial), kgo.ClientID("datadeck"), kgo.RequestRetries(0))
+	if cmd.verb == "DELETE" {
+		minimum := new(kversion.Versions)
+		minimum.SetMaxKeyVersion(kmsg.NewPtrDeleteTopicsRequest().Key(), 6)
+		opts = append(opts, kgo.MinVersions(minimum))
+	}
 	cl, err := kgo.NewClient(opts...)
 	if err != nil {
 		return result{}, errors.New("Kafka 连接参数有误，未执行变更")
 	}
 	defer cl.Close()
-	msg, err := kafkaChangeTopic(ctx, kadm.NewClient(cl), cmd)
+	msg, err := kafkaChangeTopic(ctx, kafkaIDAdmin{kadm.NewClient(cl), cl}, cmd, ticket)
 	if err != nil {
 		return result{}, err
 	}
@@ -44,31 +74,27 @@ func (s *source) kafkaWrite(ctx context.Context, cmd kafkaCommand) (result, erro
 
 // kadm normally caches metadata for five seconds. WithAuthorizedOps forces a
 // direct, named metadata request with automatic topic creation disabled.
-func kafkaReadTopic(ctx context.Context, admin kafkaTopicAdmin, name string) (kadm.TopicDetail, bool) {
+func kafkaReadTopic(ctx context.Context, admin kafkaTopicReader, name string) (kadm.TopicDetail, bool) {
 	topics, err := admin.ListTopics(kadm.WithAuthorizedOps(ctx), name)
 	d, ok := topics[name]
-	return d, err == nil && ok && d.Topic == name && !d.IsInternal
+	return d, err == nil && len(topics) == 1 && ok && d.Topic == name && !d.IsInternal
 }
 
 var errKafkaUnconfirmed = errors.New("Kafka 变更结果未确认，请先核对主题、分区和配置，不要重复提交")
 
-func kafkaChangeTopic(ctx context.Context, admin kafkaTopicAdmin, cmd kafkaCommand) (string, error) {
-	var id kadm.TopicID
-	if cmd.verb != "CREATE" {
-		before, ok := kafkaReadTopic(ctx, admin, cmd.topic)
-		if !ok || before.Err != nil || len(before.Partitions) == 0 {
-			return "", errors.New("无法确认 Kafka 主题存在或无权访问，未执行变更")
-		}
-		if cmd.verb == "ALTER_PARTITIONS" && cmd.partitions <= len(before.Partitions) {
-			return "", errors.New("分区总数必须大于现有分区数，未执行变更")
-		}
-		id = before.ID
+func kafkaChangeTopic(ctx context.Context, admin kafkaTopicAdmin, cmd kafkaCommand, ticket challenge) (string, error) {
+	target, err := kafkaPreviewTopic(ctx, admin, cmd)
+	if err != nil {
+		return "", err
 	}
+	if target != ticket.kafka || !time.Now().Before(ticket.expires) {
+		return "", errors.New("Kafka 主题身份、分区或配置已变更，或确认已过期。未执行变更，请重新预览")
+	}
+	id := target.ID
 	if ctx.Err() != nil {
 		return "", errors.New("请求已取消或超时，未执行变更")
 	}
 	var msg string
-	var err error
 	switch cmd.verb {
 	case "CREATE":
 		r, e := admin.CreateTopic(ctx, int32(cmd.partitions), int16(cmd.replication), cmd.configs, cmd.topic)
@@ -81,12 +107,8 @@ func kafkaChangeTopic(ctx context.Context, admin kafkaTopicAdmin, cmd kafkaComma
 		id = r.ID
 		msg = fmt.Sprintf("已创建主题 %s（分区 %d，副本 %d）", cmd.topic, cmd.partitions, cmd.replication)
 	case "DELETE":
-		r, e := admin.DeleteTopic(ctx, cmd.topic)
-		if e != nil || r.Err != nil {
-			return "", kafkaWriteError(errors.Join(e, r.Err))
-		}
-		if r.Topic != cmd.topic || r.ID != (kadm.TopicID{}) && id != (kadm.TopicID{}) && r.ID != id {
-			return "", errKafkaUnconfirmed
+		if err := admin.deleteTopicID(ctx, cmd.topic, id); err != nil {
+			return "", err
 		}
 		msg = fmt.Sprintf("已删除主题 %s", cmd.topic)
 	case "ALTER_PARTITIONS":
@@ -140,7 +162,7 @@ func kafkaChangeTopic(ctx context.Context, admin kafkaTopicAdmin, cmd kafkaComma
 	return "", errKafkaUnconfirmed
 }
 
-func kafkaTopicMatches(ctx context.Context, admin kafkaTopicAdmin, cmd kafkaCommand, id kadm.TopicID) bool {
+func kafkaTopicMatches(ctx context.Context, admin kafkaTopicReader, cmd kafkaCommand, id kadm.TopicID) bool {
 	d, ok := kafkaReadTopic(ctx, admin, cmd.topic)
 	if !ok {
 		return false
@@ -168,23 +190,16 @@ func kafkaTopicMatches(ctx context.Context, admin kafkaTopicAdmin, cmd kafkaComm
 	if len(cmd.configs) == 0 {
 		return true
 	}
-	resources, err := admin.DescribeTopicConfigs(ctx, cmd.topic)
-	if err != nil || len(resources) != 1 || resources[0].Name != cmd.topic || resources[0].Err != nil {
+	current, ok := kafkaTopicConfig(ctx, admin, cmd)
+	if !ok {
 		return false
 	}
-	seen := make(map[string]bool, len(cmd.configs))
-	for _, c := range resources[0].Configs {
-		want, ok := cmd.configs[c.Key]
-		if !ok {
-			continue
-		}
-		if seen[c.Key] || want == nil || c.Value == nil || kafkaSecretConfig(c) ||
-			c.Source.String() != "DYNAMIC_TOPIC_CONFIG" || *c.Value != *want {
+	for k, want := range cmd.configs {
+		if want == nil || current[k].Source != kmsg.ConfigSourceDynamicTopicConfig || current[k].Value != *want {
 			return false
 		}
-		seen[c.Key] = true
 	}
-	return len(seen) == len(cmd.configs)
+	return true
 }
 
 var kafkaConfigSeparators = strings.NewReplacer(".", "_", "-", "_")
@@ -203,6 +218,8 @@ func kafkaWriteError(err error) error {
 		return errors.New("Kafka 拒绝变更，请检查分区数和副本数")
 	case errors.Is(err, kerr.InvalidConfig), errors.Is(err, kerr.PolicyViolation), errors.Is(err, kerr.InvalidRequest):
 		return errors.New("Kafka 拒绝变更，请检查参数和集群策略")
+	case errors.Is(err, kerr.UnsupportedVersion):
+		return errors.New("Kafka 服务端不支持本次请求的协议版本，未执行变更")
 	case errors.Is(err, kerr.TopicDeletionDisabled):
 		return errors.New("Kafka 未启用主题删除")
 	case errors.Is(err, kerr.TopicAuthorizationFailed), errors.Is(err, kerr.ClusterAuthorizationFailed):

@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -95,8 +96,11 @@ func TestKafkaIntegration(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%q request: %v", text, err)
 		}
-		if first.Token == "" || len(first.Rows) != 0 {
-			t.Fatalf("%q did not ask for confirmation: %+v", text, first)
+		if first.Token == "" || len(first.Rows) != 0 || first.KafkaTopic == nil {
+			t.Fatal("mutation preview missing target or token")
+		}
+		if !strings.HasPrefix(text, "CREATE ") && (first.KafkaTopic.ID == (kadm.TopicID{}) || first.KafkaTopic.Partitions < 1) {
+			t.Fatal("mutation preview did not include the existing topic ID and partition count")
 		}
 		res, err := rw.run(ctx, query{Text: text, Source: rw.Info.ID, Token: first.Token, Confirm: rw.Info.Name, Limit: 500, Timeout: 15})
 		if err != nil {
@@ -262,13 +266,16 @@ func TestKafkaIntegration(t *testing.T) {
 	if err := adm.CommitAllOffsets(ctx, group, offsets); err != nil {
 		t.Fatal("seed consumer offsets", err)
 	}
-	t.Cleanup(func() {
+	// Topic deletion can discard the group's last offset, which makes a
+	// delayed cleanup race Kafka's own empty-group removal.
+	cleanupGroup := sync.OnceFunc(func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if resp, err := adm.DeleteGroup(cleanup, group); err != nil || resp.Err != nil {
 			t.Error("could not clean up temporary group")
 		}
 	})
+	t.Cleanup(cleanupGroup)
 	scopes := []alertScope{{Group: group}, {Group: group, Topic: topic}}
 	samples := kafkaScopeSamples(ctx, ro, scopes)
 	for _, target := range scopes {
@@ -276,6 +283,7 @@ func TestKafkaIntegration(t *testing.T) {
 			t.Fatalf("group lag = %v, expected 8", got)
 		}
 	}
+	cleanupGroup()
 	// earliest returns the oldest records in chronological order across partitions.
 	early := run(ro, fmt.Sprintf("MESSAGES %s FROM earliest LIMIT 3", topic))
 	if len(early.Rows) != 3 {
@@ -342,14 +350,37 @@ func TestKafkaIntegration(t *testing.T) {
 		t.Errorf("large value len=%d suffix=%q", len(bigVal), bigVal[len(bigVal)-40:])
 	}
 
+	// A second operator changes the same topic between the two requests.
+	preview := func(text string) query {
+		t.Helper()
+		res := run(rw, text)
+		if res.Token == "" || res.KafkaTopic == nil || res.KafkaTopic.ID == (kadm.TopicID{}) {
+			t.Fatal("missing Kafka identity")
+		}
+		return query{Text: text, Source: rw.Info.ID, Token: res.Token, Confirm: rw.Info.Name}
+	}
+	rejectStale := func(q query) {
+		t.Helper()
+		if _, err := rw.run(ctx, q); err == nil || !strings.Contains(err.Error(), "未执行变更") {
+			t.Fatalf("stale Kafka mutation was not rejected before write: %v", err)
+		}
+		if _, err := rw.run(ctx, q); err == nil || !strings.Contains(err.Error(), "确认信息") {
+			t.Fatal("stale ticket was reusable")
+		}
+	}
+
 	// ALTER partitions / configs require confirmation too.
 	run(rw, "DESCRIBE "+topic)
+	staleExpand := preview("ALTER TOPIC " + topic + " PARTITIONS 5")
 	write("ALTER TOPIC " + topic + " PARTITIONS 4")
+	rejectStale(staleExpand)
 	desc = run(rw, "DESCRIBE "+topic)
 	if len(desc.Rows) != 4 {
 		t.Errorf("after alter partitions rows=%d", len(desc.Rows))
 	}
+	staleConfig := preview("ALTER TOPIC " + topic + " CONFIG retention.ms=5400000")
 	write("ALTER TOPIC " + topic + " CONFIG retention.ms=7200000")
+	rejectStale(staleConfig)
 	cfgs = run(rw, "CONFIGS TOPIC "+topic)
 	foundRetention := false
 	for i := range cfgs.Rows {
@@ -369,7 +400,14 @@ func TestKafkaIntegration(t *testing.T) {
 	if _, err := rw.run(ctx, query{Text: "ALTER TOPIC " + topic + " CONFIG bad=thing", Source: rw.Info.ID, Token: "x", Confirm: rw.Info.Name}); err == nil {
 		t.Error("alter with bogus token accepted")
 	}
-	for _, text := range []string{create, "ALTER TOPIC " + topic + " PARTITIONS 3", "ALTER TOPIC " + topic + " CONFIG retention.ms=bad-test-value"} {
+	// Already-existing topics and partition reductions are caught at preview.
+	for _, text := range []string{create, "ALTER TOPIC " + topic + " PARTITIONS 3"} {
+		if res, err := rw.run(ctx, query{Text: text}); err == nil || res.Token != "" {
+			t.Fatal("invalid mutation received a preview ticket")
+		}
+	}
+	{
+		text := "ALTER TOPIC " + topic + " CONFIG retention.ms=bad-test-value"
 		first := run(rw, text)
 		if first.Token == "" {
 			t.Fatal("mutation challenge missing")
@@ -424,7 +462,9 @@ func TestKafkaIntegration(t *testing.T) {
 		t.Error("analyst allowed Kafka admin/invalid command")
 	}
 
-	// DELETE removes the topic.
+	// A same-name replacement with identical partition assignments must
+	// survive confirmation of a delete prepared against the original.
+	staleDelete := preview("DELETE TOPIC " + topic)
 	run(rw, "DESCRIBE "+topic)
 	write("DELETE TOPIC " + topic)
 	deadline = time.Now().Add(10 * time.Second)
@@ -437,5 +477,10 @@ func TestKafkaIntegration(t *testing.T) {
 	}
 	if err == nil {
 		t.Fatal("topic still exists after delete")
+	}
+	write("CREATE TOPIC " + topic + " PARTITIONS 4")
+	rejectStale(staleDelete)
+	if len(run(rw, "DESCRIBE "+topic).Rows) != 4 {
+		t.Fatal("replacement topic was modified")
 	}
 }

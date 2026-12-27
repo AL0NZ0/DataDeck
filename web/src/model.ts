@@ -58,6 +58,7 @@ export interface Result {
   truncated: boolean
   affected?: number
   token?: string
+  kafkaTopic?: { id?: string; partitions: number }
 }
 export interface Tab {
   id: string

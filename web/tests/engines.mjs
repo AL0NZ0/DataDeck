@@ -87,7 +87,8 @@ try {
       if (q.text === 'LIST QUEUES') return done(result([['queue/a', 'v host']], ['name', 'vhost']))
       if (q.text.startsWith('ALTER TOPIC ')) {
         assert.equal(q.text, 'ALTER TOPIC sample-topic PARTITIONS 3')
-        if (!q.token) return done({ token: 'test-ticket' })
+        if (!q.token)
+          return done({ token: 'test-ticket', kafkaTopic: { id: 'fixture-topic-id', partitions: 2 } })
         assert.equal(q.token, 'test-ticket')
         assert.equal(q.confirm, 'Test kafka')
         return done(result([['已回读']], ['结果']))
@@ -184,6 +185,7 @@ try {
   await button('管理').click()
   await button('预览命令').click()
   await page.locator('pre.topic-preview').waitFor()
+  await page.getByText('fixture-topic-id', { exact: true }).waitFor()
   assert.equal(await page.locator('.topic-preview').textContent(), 'ALTER TOPIC sample-topic PARTITIONS 3')
   await page.getByLabel('输入完整连接名确认').fill('Wrong')
   assert(await button('确认执行').isDisabled())

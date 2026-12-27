@@ -46,14 +46,24 @@ func kafkaTestTopic(n int) kadm.TopicDetails {
 	return kadm.TopicDetails{d.Topic: d}
 }
 
+func kafkaTestTicket(t *testing.T, a kafkaTopicReader, cmd kafkaCommand) challenge {
+	t.Helper()
+	snapshot, err := kafkaPreviewTopic(t.Context(), a, cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return challenge{kafka: snapshot, expires: time.Now().Add(time.Minute)}
+}
+
 func TestKafkaVerifyOnlyRetriesReads(t *testing.T) {
 	cmd, _ := parseKafka("ALTER TOPIC orders PARTITIONS 2")
 	newAdmin := func() *kafkaTestAdmin {
 		return &kafkaTestAdmin{before: kafkaTestTopic(1), after: kafkaTestTopic(2),
 			update: kadm.CreatePartitionsResponses{"orders": {Topic: "orders"}}}
 	}
+	ticket := kafkaTestTicket(t, newAdmin(), cmd)
 	a := newAdmin()
-	if _, err := kafkaChangeTopic(t.Context(), a, cmd); err != nil || a.writes != 1 || a.reads != 3 {
+	if _, err := kafkaChangeTopic(t.Context(), a, cmd, ticket); err != nil || a.writes != 1 || a.reads != 3 {
 		t.Fatalf("stale result: %d writes, %d reads: %v", a.writes, a.reads, err)
 	}
 	for _, tc := range []struct {
@@ -73,14 +83,14 @@ func TestKafkaVerifyOnlyRetriesReads(t *testing.T) {
 			tc.prepare(a)
 			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 			defer cancel()
-			if msg, err := kafkaChangeTopic(ctx, a, cmd); msg != "" || !errors.Is(err, errKafkaUnconfirmed) || a.writes != 1 || strings.Contains(err.Error(), "sensitive") {
+			if msg, err := kafkaChangeTopic(ctx, a, cmd, ticket); msg != "" || !errors.Is(err, errKafkaUnconfirmed) || a.writes != 1 || strings.Contains(err.Error(), "sensitive") {
 				t.Fatalf("unconfirmed response: %d writes: %v", a.writes, err)
 			}
 		})
 	}
 	a = newAdmin()
 	a.before = nil
-	if _, err := kafkaChangeTopic(t.Context(), a, cmd); err == nil || a.writes != 0 {
+	if _, err := kafkaChangeTopic(t.Context(), a, cmd, ticket); err == nil || a.writes != 0 {
 		t.Fatal("unchanged partition count caused a write")
 	}
 }

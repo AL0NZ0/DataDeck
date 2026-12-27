@@ -664,8 +664,6 @@ func (s *source) kafkaExec(ctx context.Context, cmd kafkaCommand) (result, error
 		return kafkaResult([]string{"Resource", "Key", "Value", "Source"}, []string{"String", "String", "String", "String"}, rows), nil
 	case "MESSAGES":
 		return s.kafkaMessages(ctx, cmd)
-	case "CREATE", "DELETE", "ALTER_PARTITIONS", "ALTER_CONFIG":
-		return s.kafkaWrite(ctx, cmd)
 	}
 	return out, errors.New("不支持的 Kafka 命令")
 }

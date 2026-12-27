@@ -90,7 +90,7 @@ func TestChallenge(t *testing.T) {
 		t.Fatal("accepted changed statement")
 	}
 	q.Token, _ = s.authorize(query{Text: q.Text})
-	s.pending[q.Token] = challenge{q.Text, time.Now().Add(-time.Second)}
+	s.pending[q.Token] = challenge{text: q.Text, expires: time.Now().Add(-time.Second)}
 	if _, err := s.authorize(q); err == nil {
 		t.Fatal("expired token")
 	}
