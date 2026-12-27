@@ -130,12 +130,14 @@ func copyMonitored(ctx context.Context, src, dst *source, plans []copyPlan, prev
 		name := tableTitle(p.From.Namespace, p.From.Name)
 		emit("copying", i, 0)
 		n, position := int64(0), previous[p.Key]
-		var check *clickHouseCopyCheck
+		var check *copyCheck
 		if clickHouseSyncSource(src) {
 			check = newClickHouseCopyCheck(p.From.Fields)
+		} else if relationalSync(src.Info.Kind) && relationalSync(kind) {
+			check = &copyCheck{fields: p.From.Fields}
 		}
 		// A ClickHouse table may have gained rows even if COUNT returned zero.
-		if counts[i] > 0 || check != nil {
+		if counts[i] > 0 || clickHouseSyncSource(src) {
 			n, position, err = copyRows(ctx, read, write, src.Info.Kind, kind, p, position, counts[i], check, func(count int64) { emit("copying", i, count) })
 			if err != nil {
 				return nil, nil, fmt.Errorf("%s：%w", name, err)
@@ -145,8 +147,8 @@ func copyMonitored(ctx context.Context, src, dst *source, plans []copyPlan, prev
 		if n != counts[i] {
 			return nil, nil, fmt.Errorf("%s 处理行数与源表统计不符", name)
 		}
-		if check != nil {
-			if err = check.verify(ctx, write, kind, p.To, n); err != nil {
+		if check != nil && p.Cursor == "" {
+			if err = check.verify(ctx, write, kind, p.To, n, nil); err != nil {
 				return nil, nil, fmt.Errorf("%s：%w", name, err)
 			}
 		} else if p.Cursor == "" {
@@ -243,7 +245,7 @@ func clickHouseCopyValue(typ string, value any) any {
 	return value
 }
 
-func copyRows(ctx context.Context, read syncReader, write *sql.Tx, sourceKind, targetKind string, p copyPlan, last string, expected int64, check *clickHouseCopyCheck, progress func(int64)) (int64, string, error) {
+func copyRows(ctx context.Context, read syncReader, write *sql.Tx, sourceKind, targetKind string, p copyPlan, last string, expected int64, check *copyCheck, progress func(int64)) (int64, string, error) {
 	stmt, args := rowQuery(sourceKind, p, last)
 	rows, err := read.QueryContext(ctx, stmt, args...)
 	if err != nil {
@@ -270,6 +272,12 @@ func copyRows(ctx context.Context, read syncReader, write *sql.Tx, sourceKind, t
 		}
 		if err := writeBatch(ctx, write, targetKind, p, batch); err != nil {
 			return syncFailure("写入失败，请检查字段类型、唯一约束、外键和目标权限", err)
+		}
+		if check != nil && p.Cursor != "" {
+			if err := check.verify(ctx, write, targetKind, p.To, int64(len(batch)/n), batch); err != nil {
+				return err
+			}
+			check.sum = [32]byte{}
 		}
 		count += int64(len(batch) / n)
 		progress(count)
@@ -321,7 +329,11 @@ func copyRows(ctx context.Context, read syncReader, write *sql.Tx, sourceKind, t
 			batch = append(batch, v)
 		}
 		if check != nil {
-			if err := check.add(batch[len(batch)-n:]); err != nil {
+			expectedRow := values[:n]
+			if sourceKind == "clickhouse" {
+				expectedRow = batch[len(batch)-n:]
+			}
+			if err := check.add(expectedRow); err != nil {
 				return 0, "", err
 			}
 		}

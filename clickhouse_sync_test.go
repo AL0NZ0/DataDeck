@@ -71,7 +71,7 @@ func TestClickHousePrecisionFits(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := clickHousePrecisionFits(mapped, tc.target, tc.engine); got != tc.safe {
+		if got := storageTypeFits(mapped, tc.target, tc.engine); got != tc.safe {
 			t.Errorf("%s %s mapped to %s, actual %s: safe=%t", tc.engine, tc.source, mapped, tc.target, got)
 		}
 	}

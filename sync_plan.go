@@ -420,6 +420,11 @@ func planSync(ctx context.Context, src, dst *source, spec syncSpec) ([]copyPlan,
 		if err = validatePlan(ctx, dst, &p, spec.Mode); err != nil {
 			return nil, "", fmt.Errorf("%s：%w", tableTitle(t.Namespace, t.Name), err)
 		}
+		if relationalSync(src.Info.Kind) && relationalSync(dst.Info.Kind) {
+			if err := checkSyncPrecision(ctx, src, dst, p); err != nil {
+				return nil, "", fmt.Errorf("%s：%w", tableTitle(t.Namespace, t.Name), err)
+			}
+		}
 		plans = append(plans, p)
 	}
 	raw, _ := json.Marshal(plans)
@@ -445,7 +450,8 @@ func validatePlan(ctx context.Context, dst *source, p *copyPlan, mode string) er
 	for _, f := range p.From.Fields {
 		d, ok := fields[f.Name]
 		pgUint := p.sourceKind == "clickhouse" && dst.Info.Kind == "postgres" && d.Type == "numeric" && clickHouseTypeBase(f.Type) == "uint64"
-		if !ok || !pgUint && !compatibleColumn(f.Type, d.Type) {
+		clock := relationalSync(p.sourceKind) && relationalSync(dst.Info.Kind) && isSyncTime(f.Type) && isSyncTime(d.Type)
+		if !ok || !pgUint && !clock && !compatibleColumn(f.Type, d.Type) {
 			return fmt.Errorf("字段 %s 缺失或类型不兼容", f.Name)
 		}
 		if d.Generated {

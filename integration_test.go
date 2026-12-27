@@ -243,6 +243,7 @@ func TestSyncAdapters(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			t.Run("precision", func(t *testing.T) { testSyncPrecision(t, ctx, a, b) })
 			t.Run("create-missing", func(t *testing.T) { testDDLCopy(t, ctx, a, b) })
 			t.Run("compare-repair", func(t *testing.T) { testComparison(t, ctx, a, b) })
 			if a.Info.Kind == b.Info.Kind {
