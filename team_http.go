@@ -244,7 +244,7 @@ func (s *teamService) serve(mux *http.ServeMux, w http.ResponseWriter, r *http.R
 	}
 	r = r.WithContext(context.WithValue(r.Context(), teamContextKey{}, t))
 	// Avoid filling the audit log with the normal background refresh loop.
-	if code == 0 && (r.Method == "GET" || r.Method == "HEAD") && !strings.Contains(route, "download") && route != "GET /api/sources/{id}/schema" && route != "GET /api/diagnostics/{source}/{view}" {
+	if code == 0 && (r.Method == "GET" || r.Method == "HEAD") && !strings.Contains(route, "download") && route != "GET /api/sources/{id}/schema" && route != "GET /api/diagnostics/{source}/{view}" && route != "GET /api/sync/{id}/reconcile" {
 		mux.ServeHTTP(w, r)
 		return
 	}

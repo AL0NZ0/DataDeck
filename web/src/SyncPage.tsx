@@ -22,6 +22,7 @@ import {
 import { api, Source, Table } from './model'
 import type { CompareSelection } from './ComparePage'
 import { SyncForm } from './SyncForm'
+import { SyncReconciliation } from './AutomationPage'
 import {
   ApprovalPolicy,
   AttemptFailures,
@@ -183,11 +184,15 @@ function Details({
   inspect,
   compare,
   comparable,
+  sources,
+  openAutomation,
 }: {
   j: Job
   inspect: (t: Selection) => void
   compare: (s: CompareSelection) => void
   comparable: boolean
+  sources: Source[]
+  openAutomation: (id: string) => void
 }) {
   return (
     <div className="sync-details">
@@ -223,6 +228,14 @@ function Details({
         ))}
       </div>
       {j.mode === 'incremental' && <p>时间或非主键游标会重读边界值，处理行数包含重复合并的记录。</p>}
+      {j.mode === 'incremental' && j.connected && comparable && (
+        <SyncReconciliation
+          key={JSON.stringify([j.id, j.source, j.target])}
+          job={j}
+          sources={sources}
+          open={openAutomation}
+        />
+      )}
       <div className="sync-detail-title">
         <History size={15} />
         执行记录 · 最近 30 次
@@ -261,6 +274,7 @@ export function SyncPage({
   connect,
   preview,
   compare,
+  openAutomation,
   toast,
 }: {
   refreshSchema: (id: string) => void
@@ -268,6 +282,7 @@ export function SyncPage({
   connect: () => void
   preview: (s: Source, t: Table) => void
   compare: (s: CompareSelection) => void
+  openAutomation: (id: string) => void
   toast: (text: string) => void
 }) {
   const [state, setState] = useState<Snapshot>()
@@ -532,6 +547,8 @@ export function SyncPage({
                         j={j}
                         inspect={(t) => inspect(j, t)}
                         compare={compare}
+                        sources={sources}
+                        openAutomation={openAutomation}
                         comparable={sources.some((s) => s.id === j.source && canCompareFrom(s))}
                       />
                     )}

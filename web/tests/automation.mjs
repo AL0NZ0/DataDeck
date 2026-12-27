@@ -95,6 +95,65 @@ try {
   await check.getByTitle('删除任务').click()
   await button('确认删除').click()
   await check.waitFor({ state: 'detached' })
+  // Only create a sync definition. The equal-sized fixture contains exactly
+  // one changed, missing and extra row. The comparison must not repair it.
+  const sync = await page.request.post(origin + '/api/sync', {
+    headers,
+    data: {
+      name: '商品增量',
+      mode: 'incremental',
+      source: 'shop_demo',
+      target: 'sync_demo',
+      tables: [{ namespace: '', name: 'products', cursor: 'id' }],
+      schedule: { type: 'manual' },
+    },
+  })
+  assert.equal(sync.status(), 200)
+  await button('数据同步').click()
+  await button('任务详情').click()
+  await button('新建周期对账').click()
+  const dialog = page.getByRole('dialog', { name: '新建周期对账' })
+  await dialog.waitFor()
+  assert(await dialog.getByLabel('源库').isDisabled())
+  assert(await dialog.getByLabel('目标库').isDisabled())
+  assert.equal(await dialog.getByRole('textbox', { name: '任务名称' }).inputValue(), '商品增量 · 对账')
+  assert.equal(await dialog.locator('.auto-tables input').count(), 1)
+  assert(await dialog.getByLabel('products').isChecked())
+  await dialog.getByLabel('products').uncheck()
+  assert(await button('保存任务').isDisabled())
+  await dialog.getByLabel('products').check()
+  await label('执行时间').fill('02:30')
+  await shot('reconcile-mobile')
+  await button('保存任务').click()
+  const reconcile = job('商品增量 · 对账')
+  await reconcile.getByText('已暂停').waitFor()
+  await reconcile.getByText('每天 02:30').waitFor()
+  await reconcile.getByText('暂无执行记录').waitFor()
+  await reconcile.getByText('立即执行').click()
+  await reconcile.locator('tbody').waitFor()
+  assert.deepEqual(await reconcile.locator('tbody td').allTextContents(), [
+    'products',
+    '异常',
+    '12',
+    '12',
+    '1',
+    '1',
+    '1',
+  ])
+  await reconcile.getByText('启用计划').click()
+  await reconcile.getByText('暂停计划').waitFor()
+  await button('数据同步').click()
+  await button('任务详情').click()
+  await page.getByText('已启用 · 每天 02:30').waitFor()
+  await button('查看对账记录').click()
+  await reconcile.locator('tbody').waitFor()
+  await reconcile.getByText('暂停计划').click()
+  await reconcile.getByTitle('删除任务').click()
+  await button('确认删除').click()
+  await reconcile.waitFor({ state: 'detached' })
+  const syncBook = await (await page.request.get(origin + '/api/sync', { headers })).json()
+  assert.deepEqual(syncBook.jobs[0].runs, [])
+  assert.deepEqual(syncBook.jobs[0].cursors, [''])
   assert.deepEqual(errors, [])
   const [cookie] = await page.context().cookies(origin + '/api/')
   headers.Cookie = cookie.name + '=' + cookie.value
@@ -112,7 +171,9 @@ try {
   } while (!run && Date.now() < deadline)
   assert.equal(run?.trigger, 'scheduled')
   assert.equal(run.status, 'ok')
-  console.log('OK: SQL, interval after closing page, daily comparison, history, delete, mobile')
+  console.log(
+    'OK: SQL, interval after closing page, daily comparison, incremental reconciliation, history, delete, mobile',
+  )
 } finally {
   await browser?.close()
   if (service.exitCode === null && service.signalCode === null) {

@@ -16,6 +16,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { api, duration, Source, Table, engines } from './model'
+import type { Job as SyncJob } from './sync'
 import { Modal, SearchBox } from './ui'
 import { Schedule, Selection, scheduleLabel, key, label } from './sync'
 import './automation.css'
@@ -90,19 +91,23 @@ type Job = Spec & {
   runs: Run[]
 }
 type Book = { jobs: Job[]; configured: boolean; warning?: string; serverTime: string }
-type Props = { sources: Source[]; navigate: (to: 'inspection' | 'changes') => void }
+type Props = { sources: Source[]; navigate: (to: 'inspection' | 'changes') => void; initialJob?: string }
+type Candidate = Selection & { reason?: string }
+type Reconciliation = { source: string; target: string; tables: Candidate[] }
 const defaults: Schedule = { type: 'interval', minutes: 15 }
 
 function Editor({
   sources,
   initial,
   configured,
+  scope,
   close,
   saved,
 }: {
   sources: Source[]
   initial: Partial<Job> & { kind: Kind }
   configured: boolean
+  scope?: Candidate[]
   close: () => void
   saved: (id: string) => void
 }) {
@@ -118,7 +123,7 @@ function Editor({
   const [op, operator] = useState(initial.op || '>')
   const [limit, threshold] = useState(String(initial.limit ?? 0))
   const [tables, update] = useState<Selection[]>(initial.tables || [])
-  const [schema, setSchema] = useState<Table[]>()
+  const [schema, setSchema] = useState<Candidate[]>()
   const [query, search] = useState('')
   const [role, setRole] = useState(initial.role || (src?.kind === 'mysql' ? 'replica' : 'primary'))
   const [minimum, minimumOf] = useState(String(initial.minimum ?? 1))
@@ -129,7 +134,7 @@ function Editor({
   const [error, fail] = useState('')
   const [busy, block] = useState(false)
   useEffect(() => {
-    if (kind !== 'compare' || !source) return
+    if (scope || kind !== 'compare' || !source) return
     const ctrl = new AbortController()
     setSchema(undefined)
     api<Table[]>('sources/' + source + '/schema', undefined, ctrl.signal)
@@ -143,7 +148,8 @@ function Editor({
         }
       })
     return () => ctrl.abort()
-  }, [kind, source])
+  }, [kind, source, scope])
+  const options = scope ?? schema
   const available =
     !!src && (kind !== 'compare' || (!!targets.find((t) => t.id === target) && !!tables.length))
   async function submit() {
@@ -181,7 +187,11 @@ function Editor({
     </label>
   )
   return (
-    <Modal wide title={(initial.id ? '编辑' : '新建') + kinds[kind]} close={() => !busy && close()}>
+    <Modal
+      wide
+      title={scope ? '新建周期对账' : (initial.id ? '编辑' : '新建') + kinds[kind]}
+      close={() => !busy && close()}
+    >
       <form
         onSubmit={(e) => {
           e.preventDefault()
@@ -204,6 +214,7 @@ function Editor({
               {kind === 'compare' ? '源库' : '任务连接'}
               <select
                 required
+                disabled={!!scope}
                 value={source}
                 onChange={(e) => {
                   const next = choices.find((s) => s.id === e.target.value)
@@ -226,7 +237,7 @@ function Editor({
             {kind === 'compare' && (
               <label>
                 目标库
-                <select required value={target} onChange={(e) => dest(e.target.value)}>
+                <select required disabled={!!scope} value={target} onChange={(e) => dest(e.target.value)}>
                   <option value="">请选择目标</option>
                   {targets.map((t) => (
                     <option key={t.id} value={t.id}>
@@ -294,13 +305,20 @@ function Editor({
           )}
           {kind === 'compare' && (
             <>
+              {scope && (
+                <small>
+                  仅列出本次增量同步中的表。每轮按主键核对全部数据，不受同步游标限制，不修改目标表。
+                  {scope.length > 20 && '每个计划最多 20 张表，请分组选择并分别保存。'}
+                  保存为独立的自动化任务，暂停或删除同步任务后仍需单独管理对账计划。
+                </small>
+              )}
               <div className="auto-line">
                 <b>同名表 · 已选 {tables.length}/20</b>
                 <span className="grow" />
                 <SearchBox label="搜索表名" value={query} change={search} />
               </div>
               <div className="auto-tables">
-                {schema
+                {options
                   ?.filter((t) => label(t).toLowerCase().includes(query.toLowerCase()))
                   .map((t) => {
                     const active = tables.some((x) => key(t) === key(x))
@@ -309,7 +327,7 @@ function Editor({
                         <input
                           type="checkbox"
                           checked={active}
-                          disabled={!active && tables.length >= 20}
+                          disabled={!!t.reason || (!active && tables.length >= 20)}
                           onChange={() =>
                             update(
                               active
@@ -319,14 +337,16 @@ function Editor({
                           }
                         />
                         {label(t)}
+                        {t.reason && ' · 不可选，' + t.reason}
                       </label>
                     )
                   })}
-                {!schema ? '读取中…' : !schema.length ? '未发现普通表' : ''}
+                {!options ? '读取中…' : !options.length ? '未发现普通表' : ''}
               </div>
               <small>
-                逐表读取两端快照，按主键校验。无主键或字段不匹配时标为未完整核验。只记录差异计数，不修复数据。建议在低峰期运行。
-                支持 MySQL、PostgreSQL 和 SQLite 示例库。
+                {scope
+                  ? '无主键或结构不匹配的表无法完整对账。同步进行中可能出现临时差异，请错开执行时间。'
+                  : '逐表读取两端快照，按主键校验。无主键或字段不匹配时标为未完整核验。只记录差异计数，不修复数据。建议在低峰期运行。支持 MySQL、PostgreSQL 和 SQLite 示例库。'}
               </small>
             </>
           )}
@@ -422,6 +442,129 @@ function Editor({
   )
 }
 
+// A comparison is independently scheduled. Resolve related checks by live
+// connection IDs and table keys, never by a mutable display name.
+export function SyncReconciliation({
+  job,
+  sources,
+  open,
+}: {
+  job: SyncJob
+  sources: Source[]
+  open: (id: string) => void
+}) {
+  const [book, setBook] = useState<Book>()
+  const [scope, choose] = useState<Candidate[]>()
+  const [error, fail] = useState('')
+  const [busy, block] = useState(false)
+  const request = useRef<AbortController>()
+  const load = useCallback(
+    async (preview: boolean) => {
+      request.current?.abort()
+      const ctrl = (request.current = new AbortController())
+      block(true)
+      fail('')
+      try {
+        if (preview) {
+          const data = await api<Reconciliation>(
+            'sync/' + encodeURIComponent(job.id) + '/reconcile',
+            undefined,
+            ctrl.signal,
+          )
+          if (ctrl.signal.aborted) return
+          if (data.source !== job.source || data.target !== job.target)
+            throw new Error('同步连接已变更，请刷新后重试')
+          choose(data.tables)
+        } else {
+          const data = await api<Book>('automation', undefined, ctrl.signal)
+          if (!ctrl.signal.aborted) setBook(data)
+        }
+      } catch (e) {
+        if (!ctrl.signal.aborted) fail((e as Error).message)
+      } finally {
+        if (!ctrl.signal.aborted) block(false)
+      }
+    },
+    [job.id, job.source, job.target],
+  )
+  useEffect(() => {
+    void load(false)
+    return () => request.current?.abort()
+  }, [load])
+  const keys = new Set(job.tables.map(key))
+  const related = book?.jobs.filter(
+    (j) =>
+      j.kind === 'compare' &&
+      j.source === job.source &&
+      j.target === job.target &&
+      j.tables?.some((t) => keys.has(key(t))),
+  )
+  const valid = scope?.filter((t) => !t.reason) ?? []
+  return (
+    <>
+      <div className="sync-detail-title auto-line">
+        <Scale size={15} />
+        周期对账
+        <button className="icon" title="刷新对账计划" disabled={busy} onClick={() => load(false)}>
+          <RefreshCw size={14} />
+        </button>
+        <span className="grow" />
+        <button className="outline" disabled={busy || !book} onClick={() => load(true)}>
+          <Plus size={14} />
+          新建周期对账
+        </button>
+      </div>
+      {error && (
+        <div role="alert" className="query-error">
+          {error}
+        </div>
+      )}
+      {busy && <p role="status">正在读取对账信息…</p>}
+      {!busy && !error && !related?.length && (
+        <p>可按周期检查历史改值、目标缺行和多出行。只读检查，保存后需在自动化中启用。</p>
+      )}
+      {related?.map((check) => {
+        const run = check.runs[0]
+        return (
+          <div key={check.id} className="auto-line auto-latest">
+            <b>{check.name}</b>
+            <span>
+              {check.running ? '执行中' : check.enabled ? '已启用' : '已暂停'} ·{' '}
+              {scheduleLabel(check.schedule)}
+            </span>
+            <span>涉及本次同步的 {check.tables?.filter((t) => keys.has(key(t))).length} 张表</span>
+            {run && (
+              <span className={'auto-tag ' + run.status}>
+                上次检查{status[run.status]} · {clock(run.started)}
+              </span>
+            )}
+            <button className="plain" onClick={() => open(check.id)}>
+              查看对账记录
+            </button>
+          </div>
+        )
+      })}
+      {scope && (
+        <Editor
+          sources={sources}
+          scope={scope}
+          initial={{
+            kind: 'compare',
+            source: job.source,
+            target: job.target,
+            name: Array.from(job.name).slice(0, 55).join('') + ' · 对账',
+            schedule: { type: 'daily', at: '02:00' },
+            tables: scope.length > 20 ? [] : valid.map(({ namespace, name }) => ({ namespace, name })),
+          }}
+          configured={!!book?.configured}
+          close={() => choose(undefined)}
+          saved={open}
+        />
+      )}
+    </>
+  )
+}
+
 function History({ job }: { job: Job }) {
   const [stamp, choose] = useState('')
   const r = job.runs.find((item) => item.started === stamp) ?? job.runs[0]
@@ -481,15 +624,15 @@ function History({ job }: { job: Job }) {
     </div>
   )
 }
-export function AutomationPage({ sources, navigate }: Props) {
+export function AutomationPage({ sources, navigate, initialJob = '' }: Props) {
   const [book, set] = useState<Book>({ configured: false, jobs: [], serverTime: '' })
   const [draft, compose] = useState<Partial<Job> & { kind: Kind }>()
-  const [query, search] = useState('')
+  const [query, search] = useState(initialJob)
   const [filter, select] = useState('')
   const [busy, block] = useState(false)
   const [error, fail] = useState('')
   const [remove, ask] = useState<Job>()
-  const [selected, open] = useState('')
+  const [selected, open] = useState(initialJob)
   const request = useRef<AbortController>()
   const refresh = useCallback(async () => {
     request.current?.abort()

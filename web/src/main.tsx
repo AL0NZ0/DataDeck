@@ -121,6 +121,7 @@ function App({ identity }: { identity: Identity }) {
   const [draft, setDraft] = useState<Draft>()
   const [target, setTarget] = useState('')
   const [liveSource, setLiveSource] = useState('')
+  const [automationJob, setAutomationJob] = useState('')
   const [comparison, setComparison] = useState<CompareSelection>()
   useEffect(() => {
     const change = () => {
@@ -132,6 +133,7 @@ function App({ identity }: { identity: Identity }) {
   }, [])
   useEffect(() => {
     if (page !== 'changes') setDraft(undefined)
+    if (page !== 'automation') setAutomationJob('')
     if (page !== 'compare') setComparison(undefined)
     const showActive = () =>
       document.querySelector('.top nav .active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
@@ -789,9 +791,15 @@ function App({ identity }: { identity: Identity }) {
       </main>
       {page === 'team' && <TeamPage user={identity} />}
       {page === 'changes' && <Changes sources={sources} initial={draft} clear={() => setDraft(undefined)} />}
-      {page === 'automation' && <AutomationPage sources={sources} navigate={setPage} />}
+      {page === 'automation' && (
+        <AutomationPage sources={sources} navigate={setPage} initialJob={automationJob} />
+      )}
       {page === 'sync' && (
         <SyncPage
+          openAutomation={(id) => {
+            setAutomationJob(id)
+            setPage('automation')
+          }}
           refreshSchema={(id) => refresh(id, true)}
           sources={sources}
           connect={() => setDialog('connect')}

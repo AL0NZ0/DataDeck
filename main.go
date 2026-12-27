@@ -191,6 +191,7 @@ func handler(h *hub) http.Handler {
 	remove := h.remove
 	if h.jobs != nil {
 		h.jobs.routes(mux)
+		mux.HandleFunc("GET /api/sync/{id}/reconcile", h.jobs.reconcileHTTP)
 		remove = h.jobs.disconnect
 	}
 	mux.HandleFunc("GET /api/sources", func(w http.ResponseWriter, r *http.Request) {
