@@ -14,6 +14,7 @@ ARG GOPROXY=https://mirrors.aliyun.com/goproxy/,https://goproxy.cn
 COPY go.mod go.sum ./
 RUN go mod download && go mod verify
 COPY *.go ./
+COPY web/src/engineCapabilities.json ./web/src/engineCapabilities.json
 COPY --from=web /src/web/static/ ./web/static/
 RUN CGO_ENABLED=1 go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/datadeck .
 

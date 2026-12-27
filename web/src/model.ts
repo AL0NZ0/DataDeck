@@ -1,29 +1,9 @@
-export type Kind =
-  | 'mysql'
-  | 'postgres'
-  | 'redis'
-  | 'sqlite'
-  | 'clickhouse'
-  | 'kafka'
-  | 'doris'
-  | 'elasticsearch'
-  | 'mongodb'
-  | 'rabbitmq'
-  | 'rocketmq'
+import engineCapabilities from './engineCapabilities.json'
+export type Kind = keyof typeof engineCapabilities
 export type Sasl = 'none' | 'plain' | 'scram-sha-256' | 'scram-sha-512'
-export const engines: Record<Kind, string> = {
-  mysql: 'MySQL',
-  postgres: 'PostgreSQL',
-  redis: 'Redis',
-  sqlite: 'SQLite',
-  clickhouse: 'ClickHouse',
-  kafka: 'Kafka',
-  doris: 'SelectDB / Doris',
-  elasticsearch: 'Elasticsearch',
-  mongodb: 'MongoDB',
-  rabbitmq: 'RabbitMQ',
-  rocketmq: 'RocketMQ',
-}
+export const engines = Object.fromEntries(
+  Object.entries(engineCapabilities).map(([kind, spec]) => [kind, spec.name]),
+) as Record<Kind, string>
 export interface Source {
   profileId?: string
   environment?: string

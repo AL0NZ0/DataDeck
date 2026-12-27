@@ -2,24 +2,16 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
-	"crypto/tls"
 	"database/sql"
 	"errors"
 	"fmt"
 	"net"
-	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"time"
+	"sync/atomic"
 
-	"github.com/ClickHouse/clickhouse-go/v2"
-	"github.com/go-sql-driver/mysql"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/redis/go-redis/v9"
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -55,6 +47,7 @@ type config struct {
 }
 
 type source struct {
+	closed        atomic.Bool
 	memberMetrics liveSampler
 	Info          info
 	live          liveSampler
@@ -73,33 +66,6 @@ type source struct {
 	dial          []kgo.Opt
 	confirmMu     sync.Mutex
 	pending       map[string]challenge
-}
-
-func (s *source) close() {
-	if s.db != nil {
-		_ = s.db.Close()
-	}
-	if s.writer != nil {
-		_ = s.writer.Close()
-	}
-	if s.cache != nil {
-		_ = s.cache.Close()
-	}
-	if s.kafkaRaw != nil {
-		s.kafkaRaw.Close()
-	}
-	if s.es != nil {
-		s.es.close()
-	}
-	if s.mongo != nil {
-		s.mongo.close()
-	}
-	if s.rabbit != nil {
-		s.rabbit.close()
-	}
-	if s.rocket != nil {
-		s.rocket.close()
-	}
 }
 
 type hub struct {
@@ -232,7 +198,7 @@ func (c *config) normalizeConfig(deferPassword bool) error {
 	if c.Host == "" || len(c.Host) > 253 || strings.ContainsAny(c.Host, "/\\@?#, \t\n\r%") || (strings.Contains(c.Host, ":") && net.ParseIP(c.Host) == nil) || c.Port < 1 || c.Port > 65535 {
 		return errors.New("请检查主机名和端口")
 	}
-	if !slices.Contains([]string{"mysql", "postgres", "redis", "clickhouse", "kafka", "doris", "elasticsearch", "mongodb", "rabbitmq", "rocketmq"}, c.Kind) {
+	if engineConnections[c.Kind].open == nil {
 		return errors.New("不支持的数据库类型")
 	}
 	if len(c.User) > 256 || len(c.Database) > 256 || len(c.Password) > 8192 || strings.ContainsAny(c.Name+c.User+c.Database, "\r\n\x00") {
@@ -291,17 +257,11 @@ func (c *config) normalizeConfig(deferPassword bool) error {
 				return errors.New("Elasticsearch 默认索引或索引模式只能包含字母、数字、点、下划线、星号和连字符，长度 1–256")
 			}
 		}
-		if c.Writable {
-			return errors.New("Elasticsearch 当前仅支持只读接入，不支持写入与变更工单")
-		}
 	}
 	if c.Kind == "mongodb" {
 		c.Database = strings.TrimSpace(c.Database)
 		if incompletePair {
 			return errors.New("MongoDB 请同时填写用户名和密码，或都留空使用无认证接入")
-		}
-		if c.Writable {
-			return errors.New("MongoDB 当前仅支持只读接入，不支持写入与变更工单")
 		}
 	}
 	if c.Kind == "rabbitmq" {
@@ -312,18 +272,15 @@ func (c *config) normalizeConfig(deferPassword bool) error {
 		if c.Database == "" {
 			c.Database = "/"
 		}
-		if c.Writable {
-			return errors.New("RabbitMQ 当前仅支持只读接入，不支持写入与变更工单")
-		}
 	}
 	if c.Kind == "rocketmq" {
 		c.Database = strings.TrimSpace(c.Database)
 		if incompletePair {
 			return errors.New("RocketMQ 请同时填写 AccessKey 和 SecretKey，或都留空使用无认证接入")
 		}
-		if c.Writable {
-			return errors.New("RocketMQ 当前仅支持只读接入，不支持写入与变更工单")
-		}
+	}
+	if c.Writable && !engineSupports(c.Kind, "change") && !engineSupports(c.Kind, "commandWrite") {
+		return errors.New(engineCapabilities[c.Kind].Name + " 当前仅支持只读接入，不支持写入与变更工单")
 	}
 	return nil
 }
@@ -342,162 +299,6 @@ func connectionIdentity(c config) string {
 		raw += "\x00" + c.SASL
 	}
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(raw)))
-}
-func openSource(ctx context.Context, c config) (*source, error) {
-	if err := c.normalize(); err != nil {
-		return nil, err
-	}
-	addr := net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
-	s := &source{Info: info{ID: rand.Text(), Name: c.Name, Kind: c.Kind, Database: c.Database, Writable: c.Writable, TLS: c.TLS, Protocol: c.Protocol, SASL: c.SASL}}
-	s.endpoint = endpointKey(c)
-	s.identity = connectionIdentity(c)
-	switch c.Kind {
-	case "mysql":
-		cfg := mysql.NewConfig()
-		cfg.User, cfg.Passwd, cfg.Net, cfg.Addr, cfg.DBName = c.User, c.Password, "tcp", addr, c.Database
-		cfg.Timeout = 6 * time.Second
-		if c.TLS {
-			cfg.TLS = &tls.Config{ServerName: c.Host, MinVersion: tls.VersionTLS12}
-		}
-		connector, err := mysql.NewConnector(cfg)
-		if err != nil {
-			return nil, errors.New("MySQL 连接参数有误")
-		}
-		s.db = sql.OpenDB(connector)
-	case "doris":
-		// SelectDB / Doris speaks the MySQL wire protocol. Writable connections
-		// still require the approved change-ticket path for DML; read-only
-		// connections remain enforced by eligibleChange.
-		cfg := mysql.NewConfig()
-		cfg.User, cfg.Passwd, cfg.Net, cfg.Addr, cfg.DBName = c.User, c.Password, "tcp", addr, c.Database
-		cfg.Timeout = 6 * time.Second
-		if c.TLS {
-			cfg.TLS = &tls.Config{ServerName: c.Host, MinVersion: tls.VersionTLS12}
-		}
-		connector, err := mysql.NewConnector(cfg)
-		if err != nil {
-			return nil, errors.New("SelectDB / Doris 连接参数有误")
-		}
-		s.db = sql.OpenDB(connector)
-	case "postgres":
-		mode := "disable"
-		if c.TLS {
-			mode = "verify-full"
-		}
-		// Never interpolate user input into a DSN. Disable implicit alternate hosts.
-		u := url.URL{Scheme: "postgres", Host: addr, User: url.User(c.User), Path: "/" + c.Database, RawQuery: "sslmode=" + mode + "&connect_timeout=6"}
-		cfg, err := pgx.ParseConfig(u.String())
-		if err != nil {
-			return nil, errors.New("PostgreSQL 连接参数有误")
-		}
-		cfg.Password = c.Password
-		cfg.Host, cfg.Port, cfg.Database, cfg.User = c.Host, uint16(c.Port), c.Database, c.User
-		cfg.Fallbacks = nil
-		cfg.DefaultQueryExecMode = pgx.QueryExecModeExec
-		s.db = stdlib.OpenDB(*cfg)
-	case "redis":
-		index, _ := strconv.Atoi(c.Database)
-		opts := &redis.Options{Addr: addr, Username: c.User, Password: c.Password, DB: index, Protocol: 2, MaxRetries: -1, DialTimeout: 5 * time.Second, ReadTimeout: 60 * time.Second, ContextTimeoutEnabled: true, PoolSize: 4, DisableIdentity: true}
-		if c.TLS {
-			opts.TLSConfig = &tls.Config{ServerName: c.Host, MinVersion: tls.VersionTLS12}
-		}
-		s.cache = redis.NewClient(opts)
-	case "clickhouse":
-		opts := &clickhouse.Options{
-			Protocol:        clickhouse.Native,
-			Addr:            []string{addr},
-			Auth:            clickhouse.Auth{Database: c.Database, Username: c.User, Password: c.Password},
-			DialTimeout:     6 * time.Second,
-			ReadTimeout:     60 * time.Second,
-			MaxOpenConns:    4,
-			MaxIdleConns:    2,
-			ConnMaxLifetime: 10 * time.Minute,
-		}
-		if c.Protocol == "http" {
-			opts.Protocol = clickhouse.HTTP
-		}
-		if c.TLS {
-			opts.TLS = &tls.Config{ServerName: c.Host, MinVersion: tls.VersionTLS12}
-		}
-		s.db = clickhouse.OpenDB(opts)
-	case "kafka":
-		opts, err := kafkaClientOpts(c)
-		if err != nil {
-			return nil, err
-		}
-		s.dial = opts
-		cl, err := kgo.NewClient(append(slices.Clone(opts), kgo.ClientID("datadeck"))...)
-		if err != nil {
-			return nil, errors.New("Kafka 连接参数有误")
-		}
-		s.kafkaRaw = cl
-		s.kafka = kadm.NewClient(cl)
-	case "elasticsearch":
-		s.es = newESClient(c)
-	case "mongodb":
-		conn, err := newMongoConn(c)
-		if err != nil {
-			return nil, err
-		}
-		s.mongo = conn
-	case "rabbitmq":
-		conn, err := newRabbitConn(c)
-		if err != nil {
-			return nil, err
-		}
-		s.rabbit = conn
-	case "rocketmq":
-		conn, err := newRocketConn(c)
-		if err != nil {
-			return nil, err
-		}
-		s.rocket = conn
-	default:
-		return nil, errors.New("不支持的数据库类型")
-	}
-	var err error
-	if s.kafka != nil {
-		err = s.kafkaRaw.Ping(ctx)
-	} else if s.mongo != nil {
-		err = s.mongo.ping(ctx)
-	} else if s.rabbit != nil {
-		err = s.rabbit.ping(ctx)
-	} else if s.rocket != nil {
-		err = s.rocket.ping(ctx)
-	} else if s.db != nil {
-		s.db.SetMaxOpenConns(4)
-		s.db.SetMaxIdleConns(2)
-		s.db.SetConnMaxLifetime(10 * time.Minute)
-		err = s.db.PingContext(ctx)
-	} else if s.es != nil {
-		err = s.es.ping(ctx)
-	} else {
-		err = s.cache.Ping(ctx).Err()
-	}
-	if err != nil {
-		s.close()
-		if s.Info.Kind == "elasticsearch" {
-			return nil, esConnectError(err)
-		}
-		if s.Info.Kind == "mongodb" {
-			return nil, errors.New("无法连接 MongoDB，请检查地址、账号、密码、认证库与 TLS 配置")
-		}
-		if s.Info.Kind == "rabbitmq" {
-			return nil, errors.New("无法连接 RabbitMQ 管理接口，请检查地址、账号、密码、vhost 与 TLS 配置")
-		}
-		if s.Info.Kind == "rocketmq" {
-			return nil, errors.New("无法连接 RocketMQ NameServer，请检查地址、认证配置与网络")
-		}
-		var network *net.OpError
-		if errors.As(err, &network) {
-			return nil, errors.New("无法连接数据库，请检查网络、主机和端口")
-		}
-		if s.Info.Kind == "kafka" {
-			return nil, errors.New("连接失败，请检查 Broker 地址、SASL 认证与 TLS 配置")
-		}
-		return nil, errors.New("连接失败，请检查账号、密码、库名和 TLS 配置")
-	}
-	return s, nil
 }
 
 type table struct {

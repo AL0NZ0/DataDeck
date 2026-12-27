@@ -1,0 +1,46 @@
+{
+  "mysql": {
+    "name": "MySQL",
+    "features": ["sql", "plan", "replication", "syncSource", "syncTarget", "compare", "backup", "change"]
+  },
+  "postgres": {
+    "name": "PostgreSQL",
+    "features": ["sql", "plan", "replication", "syncSource", "syncTarget", "compare", "backup", "change"]
+  },
+  "redis": {
+    "name": "Redis",
+    "features": ["commandWrite"]
+  },
+  "sqlite": {
+    "name": "SQLite",
+    "features": ["sql", "plan", "syncSource", "syncTarget", "compare", "backup", "change"]
+  },
+  "clickhouse": {
+    "name": "ClickHouse",
+    "features": ["sql", "plan", "syncSource", "change", "direct", "diagnostics"]
+  },
+  "kafka": {
+    "name": "Kafka",
+    "features": ["commandWrite", "diagnostics"]
+  },
+  "doris": {
+    "name": "SelectDB / Doris",
+    "features": ["sql", "change", "direct", "diagnostics"]
+  },
+  "elasticsearch": {
+    "name": "Elasticsearch",
+    "features": ["diagnostics"]
+  },
+  "mongodb": {
+    "name": "MongoDB",
+    "features": ["diagnostics"]
+  },
+  "rabbitmq": {
+    "name": "RabbitMQ",
+    "features": ["diagnostics"]
+  },
+  "rocketmq": {
+    "name": "RocketMQ",
+    "features": ["diagnostics"]
+  }
+}

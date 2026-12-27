@@ -68,6 +68,7 @@ export function Connection({
   const [cfg, setCfg] = useState(() => (profile ? parameters(profile) : newConnection('mysql')))
   const [fields, setFields] = useState(attributes(profile))
   const [keep, setKeep] = useState(!!profile?.hasPassword)
+  const readOnly = !supports(cfg.kind, 'change') && !supports(cfg.kind, 'commandWrite')
   const production = fields.environment === 'prod'
   const persist = !!saved
   const stored = keep && !!profile?.hasPassword
@@ -371,9 +372,9 @@ export function Connection({
                 <ShieldCheck size={16} />
                 只读模式
                 <Toggle
-                  disabled={elasticsearch || managed || (persist && production)}
+                  disabled={readOnly || (persist && production)}
                   label="只读模式"
-                  on={elasticsearch || managed || !cfg.writable}
+                  on={readOnly || !cfg.writable}
                   set={(on) => update({ writable: !on })}
                 />
               </div>
