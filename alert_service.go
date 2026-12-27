@@ -18,11 +18,6 @@ type alertBook struct {
 	Events []alertEvent `json:"events"`
 }
 
-type alertDispatch struct {
-	id  string
-	run *alertRuntime
-}
-
 type alertService struct {
 	mu         sync.Mutex
 	h          *hub
@@ -32,7 +27,7 @@ type alertService struct {
 	prev       map[string]liveSnapshot
 	busy       map[string]bool
 	next       map[string]time.Time
-	deliveries chan alertDispatch
+	deliveries chan struct{}
 	bot        *dingTalkNotifier
 	status     dingTalkStatus
 	issue      string
@@ -49,7 +44,7 @@ func newAlertService(h *hub, path string) (*alertService, error) {
 		prev:       map[string]liveSnapshot{},
 		busy:       map[string]bool{},
 		next:       map[string]time.Time{},
-		deliveries: make(chan alertDispatch, maxAlertRules),
+		deliveries: make(chan struct{}, 1),
 	}
 	if h.jobs != nil {
 		s.bot, _ = h.jobs.notifier.(*dingTalkNotifier)
@@ -76,7 +71,7 @@ func newAlertService(h *hub, path string) (*alertService, error) {
 			}
 			for i, e := range b.Events {
 				if e.Delivery == "pending" {
-					b.Events[i].Delivery = "interrupted"
+					b.Events[i].finishDelivery("interrupted", "服务重启，未重发上次待投递的消息")
 				}
 			}
 			s.book = b
@@ -235,7 +230,13 @@ func (s *alertService) applyReadings(src *source, runs map[string]*alertRuntime,
 	}
 	s.prev[id] = alertValues(src.Info.Kind, s.prev[id], &sample)
 	changed := false
-	var pending []alertDispatch
+	waiting := map[*alertRuntime]time.Time{}
+	for _, e := range s.book.Events {
+		if e.owner != nil && e.Action != "recovered" {
+			waiting[e.owner] = e.Since
+		}
+	}
+	var pending []string
 	for _, r := range s.book.Rules {
 		run := runs[r.ID]
 		if run == nil || s.runs[r.ID] != run {
@@ -248,37 +249,33 @@ func (s *alertService) applyReadings(src *source, runs map[string]*alertRuntime,
 			}
 			measurement = r.scopedSample(run, sample, readings[r.Scope])
 		}
-		if e := r.evaluate(run, measurement); e != nil {
+		hasPending := run.Since != nil && waiting[run].Equal(*run.Since)
+		if e := r.evaluateSample(run, measurement, hasPending); e != nil {
+			if e.Delivery == "pending" {
+				e.owner = run
+				pending = append(pending, e.ID)
+			}
 			s.book.add(*e)
 			changed = true
-			if e.Delivery == "pending" {
-				pending = append(pending, alertDispatch{e.ID, run})
-			}
 		}
 	}
 	if !changed {
 		return
 	}
-	err := s.save(s.book)
-	dropped := false
-	for _, job := range pending {
-		if err == nil {
-			select {
-			case s.deliveries <- job:
-				continue
-			default:
+	if err := s.save(s.book); err != nil {
+		for _, id := range pending {
+			if e := s.findEvent(id); e != nil {
+				e.finishDelivery("failed", s.issue)
 			}
 		}
-		dropped = true
-		e := s.findEvent(job.id)
-		e.Delivery = "failed"
-		e.Error = "通知队列已满"
-		if err != nil {
-			e.Error = s.issue
-		}
+		return
 	}
-	if err == nil && dropped {
-		_ = s.save(s.book)
+	// The event history is the bounded queue. Wakeups may coalesce.
+	if len(pending) > 0 {
+		select {
+		case s.deliveries <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -289,60 +286,6 @@ func (s *alertService) findEvent(id string) *alertEvent {
 		}
 	}
 	return nil
-}
-
-func (s *alertService) deliver() {
-	for {
-		select {
-		case <-s.ctx.Done():
-			return
-		case job := <-s.deliveries:
-			s.dispatch(job)
-		}
-	}
-}
-
-// Single consumer preserves trigger/recovery ordering. No network I/O under the lock.
-func (s *alertService) dispatch(job alertDispatch) {
-	s.mu.Lock()
-	e := s.findEvent(job.id)
-	if e == nil || e.Delivery != "pending" {
-		s.mu.Unlock()
-		return
-	}
-	run := s.runs[e.RuleID]
-	switch {
-	case run != job.run || s.ctx.Err() != nil || s.h.get(run.Source) == nil:
-		e.Delivery = "interrupted"
-	case slices.ContainsFunc(s.book.Rules, func(r alertRule) bool { return r.ID == e.RuleID && r.muted(time.Now()) }):
-		e.Delivery = "muted"
-		if e.Action == "firing" && run.Since != nil && run.Since.Equal(e.Since) && run.lastNotice.Equal(e.At) {
-			run.lastNotice = time.Time{}
-		}
-	case e.Action == "recovered" && !run.delivered.Equal(e.Since):
-		e.Delivery = "suppressed"
-	default:
-		msg := e.message()
-		s.mu.Unlock()
-		err := s.bot.send(s.ctx, msg)
-		s.mu.Lock()
-		e = s.findEvent(job.id)
-		if e == nil {
-			s.mu.Unlock()
-			return
-		}
-		if err != nil {
-			e.Delivery = "failed"
-			e.Error = err.Error()
-		} else {
-			e.Delivery = "sent"
-			if e.Action != "recovered" {
-				run.delivered = e.Since
-			}
-		}
-	}
-	_ = s.save(s.book)
-	s.mu.Unlock()
 }
 
 // Only an explicitly opted-in profile may restore rules that were active on

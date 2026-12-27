@@ -42,6 +42,9 @@ export type Incident = RecordBase & {
   action: string
   delivery: string
   error?: string
+  attempts?: number
+  retryAt?: string
+  unknown?: boolean
 }
 export type Alerts = {
   metrics: Record<Kind, Metric[]>
@@ -220,6 +223,9 @@ export function AlertForm({
             </label>
           </div>
           {!bot && <p>{data.dingTalk.error || '未配置钉钉机器人，事件仅保存在本机。'}</p>}
+          {bot && notify && (
+            <p>本机限流时等待可用额度。遇到临时拒绝最多尝试 3 次，超过 5 分钟或回执不明时停止补发。</p>
+          )}
           {rule?.enabled && <p>保存后重新计时，正在告警的事件会标记为结束。</p>}
           {error && <p role="alert">{error}</p>}
         </fieldset>

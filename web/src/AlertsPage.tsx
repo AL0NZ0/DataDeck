@@ -344,7 +344,9 @@ export function AlertsPage({
                         {e.sourceName} · {e.severity === 'critical' ? '严重' : '警告'}
                       </span>
                       <span className="grow" />
-                      <span className={e.delivery === 'failed' ? 'high' : ''}>{receipts[e.delivery]}</span>
+                      <span className={e.delivery === 'failed' ? 'high' : ''}>
+                        {e.unknown ? '投递结果未知' : e.retryAt ? '等待补发' : receipts[e.delivery]}
+                      </span>
                       <time>{formatTime(e.at)}</time>
                     </div>
                     <div className="alert-line alert-event">
@@ -353,9 +355,11 @@ export function AlertsPage({
                         {test} · 实测 {reading}
                       </span>
                       <span>异常始于 {formatTime(e.since!)}</span>
+                      {!!e.attempts && <span>已尝试 {e.attempts} 次</span>}
+                      {e.retryAt && <span>下次尝试 {formatTime(e.retryAt)}</span>}
                       <small>规则 ID {e.ruleId}</small>
                     </div>
-                    {e.error && <p className="alert-error">{e.error}</p>}
+                    {e.error && <p className={e.retryAt ? 'alert-line' : 'alert-error'}>{e.error}</p>}
                   </article>
                 )
               })}

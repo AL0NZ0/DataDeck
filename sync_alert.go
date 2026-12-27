@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -49,6 +50,26 @@ type dingTalkNotifier struct {
 	recent                 []time.Time
 }
 
+// Only the database alert worker retries. The other users of the shared
+// notifier still make a single attempt and receive the same safe messages.
+type dingFailure struct {
+	message                   string
+	local, temporary, unknown bool
+	wait                      time.Duration
+}
+
+func (e *dingFailure) Error() string { return e.message }
+
+func dingRetryAfter(value string, now time.Time) time.Duration {
+	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
+		return time.Duration(seconds) * time.Second
+	}
+	if date, err := http.ParseTime(value); err == nil && date.After(now) {
+		return date.Sub(now)
+	}
+	return 0
+}
+
 func newSyncNotifier() (syncNotifier, string) {
 	hook := strings.TrimSpace(os.Getenv("DATADECK_DINGTALK_WEBHOOK"))
 	secret := strings.TrimSpace(os.Getenv("DATADECK_DINGTALK_SECRET"))
@@ -75,8 +96,9 @@ func newSyncNotifier() (syncNotifier, string) {
 }
 
 // Count all outbound attempts, including failed deliveries, against this
-// process's budget. The actual limit is shared by users of the same robot.
-func (n *dingTalkNotifier) reserve() (time.Time, bool) {
+// process's budget. A locally denied attempt costs nothing. Return the
+// delay until the oldest reservation expires, not a promise of a free slot.
+func (n *dingTalkNotifier) reserve() (time.Time, time.Duration) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	now := n.now()
@@ -84,10 +106,10 @@ func (n *dingTalkNotifier) reserve() (time.Time, bool) {
 		n.recent = n.recent[1:]
 	}
 	if len(n.recent) >= 20 {
-		return now, false
+		return now, n.recent[0].Add(time.Minute).Sub(now)
 	}
 	n.recent = append(n.recent, now)
-	return now, true
+	return now, 0
 }
 
 func (n *dingTalkNotifier) endpoint(now time.Time) string {
@@ -119,9 +141,9 @@ func (n *dingTalkNotifier) send(ctx context.Context, content string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	now, ok := n.reserve()
-	if !ok {
-		return errors.New("钉钉告警达到本机每分钟 20 条上限，未发送")
+	now, wait := n.reserve()
+	if wait > 0 {
+		return &dingFailure{message: "钉钉告警达到本机每分钟 20 条上限，未发送", local: true, wait: wait}
 	}
 	if n.keyword != "" {
 		content = "【" + n.keyword + "】" + content
@@ -137,12 +159,25 @@ func (n *dingTalkNotifier) send(ctx context.Context, content string) error {
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	resp, err := n.client.Do(req)
 	if err != nil {
-		// net/http errors can include the entire signed URL.
-		return errors.New("钉钉告警请求失败或超时，请检查网络")
+		// A failed dial cannot have sent the request. A timeout after
+		// writing may mean the receiver got it. Never retain a signed URL.
+		var op *net.OpError
+		if errors.As(err, &op) && op.Op == "dial" {
+			return &dingFailure{message: "钉钉告警请求失败，无法建立连接", temporary: true}
+		}
+		return &dingFailure{message: "钉钉告警请求失败或超时，投递结果未知", unknown: true}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("钉钉告警请求失败（HTTP %d）", resp.StatusCode)
+		failure := &dingFailure{message: fmt.Sprintf("钉钉告警请求失败（HTTP %d）", resp.StatusCode)}
+		switch resp.StatusCode {
+		case http.StatusTooManyRequests, http.StatusServiceUnavailable:
+			failure.temporary = true
+			failure.wait = dingRetryAfter(resp.Header.Get("Retry-After"), n.now())
+		default:
+			failure.unknown = resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode < 300
+		}
+		return failure
 	}
 	var result struct {
 		Code *int `json:"errcode"`
@@ -150,7 +185,7 @@ func (n *dingTalkNotifier) send(ctx context.Context, content string) error {
 	const maxReply = 4096
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxReply+1))
 	if err != nil || len(raw) > maxReply || json.Unmarshal(raw, &result) != nil || result.Code == nil {
-		return errors.New("钉钉告警回执无效")
+		return &dingFailure{message: "钉钉告警回执无效，投递结果未知", unknown: true}
 	}
 	if *result.Code != 0 {
 		// The remote errmsg can contain IP addresses or request parameters.

@@ -93,22 +93,26 @@ type alertRuntime struct {
 }
 
 type alertEvent struct {
-	Scope      alertScope `json:"scope,omitzero"`
-	ID         string     `json:"id"`
-	RuleID     string     `json:"ruleId"`
-	Name       string     `json:"name"`
-	SourceName string     `json:"sourceName"`
-	Kind       string     `json:"kind"`
-	Severity   string     `json:"severity"`
-	Metric     string     `json:"metric"`
-	Op         string     `json:"op"`
-	Threshold  float64    `json:"threshold"`
-	Value      *float64   `json:"value,omitempty"`
-	At         time.Time  `json:"at"`
-	Since      time.Time  `json:"since"`
-	Action     string     `json:"action"`
-	Delivery   string     `json:"delivery"`
-	Error      string     `json:"error,omitempty"`
+	Scope      alertScope    `json:"scope,omitzero"`
+	ID         string        `json:"id"`
+	RuleID     string        `json:"ruleId"`
+	Name       string        `json:"name"`
+	SourceName string        `json:"sourceName"`
+	Kind       string        `json:"kind"`
+	Severity   string        `json:"severity"`
+	Metric     string        `json:"metric"`
+	Op         string        `json:"op"`
+	Threshold  float64       `json:"threshold"`
+	Value      *float64      `json:"value,omitempty"`
+	At         time.Time     `json:"at"`
+	Since      time.Time     `json:"since"`
+	Action     string        `json:"action"`
+	Delivery   string        `json:"delivery"`
+	Error      string        `json:"error,omitempty"`
+	Attempts   int           `json:"attempts,omitempty"`
+	RetryAt    *time.Time    `json:"retryAt,omitempty"`
+	Unknown    bool          `json:"unknown,omitempty"`
+	owner      *alertRuntime // only set on pending events, never restored after a restart
 }
 
 func (r alertRule) muted(now time.Time) bool { return r.MutedUntil != nil && now.Before(*r.MutedUntil) }
@@ -140,6 +144,10 @@ func validAlertValue(v float64) bool {
 // Missing or stale samples break a pending interval. An open incident
 // remains open until an actual, valid measurement proves recovery.
 func (r alertRule) evaluate(run *alertRuntime, s liveSnapshot) *alertEvent {
+	return r.evaluateSample(run, s, false)
+}
+
+func (r alertRule) evaluateSample(run *alertRuntime, s liveSnapshot, pending bool) *alertEvent {
 	at := s.At
 	if run.Last != nil {
 		if !at.After(*run.Last) {
@@ -180,7 +188,7 @@ func (r alertRule) evaluate(run *alertRuntime, s liveSnapshot) *alertEvent {
 	if run.Fired == nil {
 		run.Fired = &at
 	} else {
-		if r.muted(at) {
+		if r.muted(at) || pending {
 			return nil
 		}
 		if !run.lastNotice.IsZero() && (r.RepeatMinutes == 0 || at.Sub(run.lastNotice) < time.Duration(r.RepeatMinutes)*time.Minute) {
