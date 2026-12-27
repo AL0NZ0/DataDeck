@@ -2,61 +2,47 @@ package main
 
 import "context"
 
-// sampleRocket fills the live snapshot with read-only RocketMQ cluster
-// statistics. Every optional call degrades independently: a slow or failing
-// broker only drops its own metric, and the caller's 6s context is always
-// respected. The metric keys match the RocketMQ alert rules:
-// brokers, topics, consumerGroups and backlog (plus optional tps).
 func sampleRocket(ctx context.Context, src *source, r *liveSnapshot) {
 	if src == nil || src.rocket == nil || r == nil {
 		return
 	}
+	collectRocketSample(ctx, src.rocket).live(r)
+}
+
+func (s rocketSample) live(r *liveSnapshot) {
 	if r.Values == nil {
 		r.Values = map[string]float64{}
 	}
 	if r.Issues == nil {
 		r.Issues = map[string]string{}
 	}
-	c := src.rocket
-	info, err := c.clusterInfo(ctx)
-	if err != nil {
-		r.Issues["cluster"] = rocketShortError(err)
+	if s.topics != nil {
+		r.Values["topics"] = float64(*s.topics)
+	} else {
+		r.Issues["topics"] = rocketTopicsIssue
+	}
+	if s.brokers == nil {
+		r.Issues["cluster"] = rocketClusterIssue
 		return
 	}
-	masters := rocketMasterBrokers(info)
-	r.Values["brokers"] = float64(len(masters))
-
-	if names, err := c.topicList(ctx); err != nil {
-		r.Issues["topics"] = rocketShortError(err)
+	r.Values["brokers"] = float64(*s.brokers)
+	if *s.brokers == 0 {
+		r.Issues["cluster"] = "NameServer 未注册 Broker，无法采集消费组、消息积压和写入 TPS"
+		return
+	}
+	if s.groups != nil {
+		r.Values["consumerGroups"] = float64(*s.groups)
 	} else {
-		r.Values["topics"] = float64(len(names))
+		r.Issues["consumerGroups"] = rocketGroupsIssue
 	}
-
-	if groups, _, err := c.allGroups(ctx, masters); err != nil {
-		r.Issues["consumerGroups"] = rocketShortError(err)
+	if s.backlog != nil {
+		r.Values["backlog"] = float64(*s.backlog)
 	} else {
-		r.Values["consumerGroups"] = float64(len(groups))
+		r.Issues["backlog"] = rocketBacklogIssue
 	}
-
-	if backlog, err := c.rocketBacklogTotals(ctx, masters); err != nil {
-		r.Issues["backlog"] = rocketShortError(err)
+	if s.tps != nil {
+		r.Values["tps"] = *s.tps
 	} else {
-		r.Values["backlog"] = float64(backlog)
-	}
-
-	// Write TPS: first window of each master's putTps runtime metric.
-	var tps float64
-	tpsOK := false
-	for _, table := range c.runtimeInfos(ctx, masters) {
-		if table == nil {
-			continue
-		}
-		if v, ok := rocketFirstFloat(table["putTps"]); ok {
-			tps += v
-			tpsOK = true
-		}
-	}
-	if tpsOK {
-		r.Values["tps"] = tps
+		r.Issues["tps"] = "未取得所有主 Broker 的有效写入 TPS"
 	}
 }

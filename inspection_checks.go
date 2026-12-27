@@ -33,50 +33,14 @@ func (r *inspectionReport) usage(name string, used, capacity int64) {
 func inspectSource(ctx context.Context, src *source, trigger string) inspectionReport {
 	r := inspectionReport{Kind: src.Info.Kind, Trigger: trigger, Started: time.Now()}
 	ping, stop := context.WithTimeout(ctx, 4*time.Second)
-	var err error
-	if src.Info.Kind == "kafka" {
-		err = src.kafkaRaw.Ping(ping)
-	} else if src.Info.Kind == "redis" {
-		err = src.cache.Ping(ping).Err()
-	} else if src.Info.Kind == "elasticsearch" {
-		err = src.es.ping(ping)
-	} else if src.mongo != nil {
-		err = src.mongo.ping(ping)
-	} else if src.rabbit != nil {
-		err = src.rabbit.ping(ping)
-	} else if src.rocket != nil {
-		err = src.rocket.ping(ping)
-	} else {
-		err = src.db.PingContext(ping)
-	}
+	err := src.ping(ping)
 	stop()
 	if err != nil {
 		r.add("连接探测", "critical", "失败", "未能建立连接，请检查可用性、凭据或超时。其他检查未执行。")
 	} else {
 		r.add("连接探测", "ok", fmt.Sprintf("%.1f ms", time.Since(r.Started).Seconds()*1000), "使用当前连接池执行 PING。")
-		switch src.Info.Kind {
-		case "mysql":
-			r.inspectMySQL(ctx, src.db)
-		case "postgres":
-			r.inspectPG(ctx, src.db)
-		case "sqlite":
-			r.inspectSQLite(ctx, src)
-		case "redis":
-			r.inspectRedis(ctx, src)
-		case "clickhouse":
-			r.inspectCH(ctx, src.db)
-		case "doris":
-			r.inspectDoris(ctx, src.db)
-		case "kafka":
-			r.inspectKafka(ctx, src)
-		case "elasticsearch":
-			r.inspectElasticsearch(ctx, src)
-		case "mongodb":
-			r.inspectMongo(ctx, src)
-		case "rabbitmq":
-			r.inspectRabbit(ctx, src)
-		case "rocketmq":
-			r.inspectRocket(ctx, src)
+		if inspect := engineMonitoring[src.Info.Kind].inspect; inspect != nil {
+			inspect(&r, ctx, src)
 		}
 	}
 	r.Health = scoreInspection(r.Items)

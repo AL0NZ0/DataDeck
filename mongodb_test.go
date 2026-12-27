@@ -505,7 +505,9 @@ func TestMongoLiveHelpers(t *testing.T) {
 		{Key: "pid", Value: int64(999)},
 		{Key: "host", Value: "test-host"},
 	}
-	mongoLiveServerStatus(status, &r)
+	var sample mongoSample
+	sample.serverStatus(status)
+	sample.live(&r)
 	if r.Values["connections"] != 7 {
 		t.Fatalf("connections=%v", r.Values["connections"])
 	}
@@ -518,7 +520,7 @@ func TestMongoLiveHelpers(t *testing.T) {
 
 	// Missing fields degrade into issues, never panics.
 	empty := newLiveSnapshot()
-	mongoLiveServerStatus(bson.D{}, &empty)
+	mongoSample{}.live(&empty)
 	if empty.Issues["metrics"] == "" {
 		t.Fatal("缺少 connections 时应记录 metrics 问题")
 	}
@@ -568,7 +570,9 @@ func TestMongoLiveHelpers(t *testing.T) {
 	}}}
 	live := newLiveSnapshot()
 	live.mode = sampleInteractive
-	mongoLiveCurrentOp(ops, &live)
+	var operations mongoSample
+	operations.currentOp(ops, true)
+	operations.live(&live)
 	if live.Values["active"] != 4 || live.Values["slowActive"] != 3 {
 		t.Fatalf("active=%v slowActive=%v，期望 4/3", live.Values["active"], live.Values["slowActive"])
 	}
@@ -609,7 +613,9 @@ func TestMongoLiveHelpers(t *testing.T) {
 	// Summary/history modes keep counters but drop per-session details.
 	summary := newLiveSnapshot()
 	summary.mode = sampleSummary
-	mongoLiveCurrentOp(ops, &summary)
+	var counts mongoSample
+	counts.currentOp(ops, false)
+	counts.live(&summary)
 	if summary.Values["active"] != 4 || summary.Values["slowActive"] != 3 {
 		t.Fatalf("summary 模式仍应产生活跃计数: %v", summary.Values)
 	}
@@ -634,7 +640,9 @@ func TestMongoReplicationAlertRequiresCompleteSample(t *testing.T) {
 		now = now.Add(alertPeriod)
 		r := newLiveSnapshot()
 		r.At = now
-		mongoLiveReplication(bson.D{{Key: "members", Value: bson.A(members)}}, &r)
+		var s mongoSample
+		s.replication(bson.D{{Key: "members", Value: bson.A(members)}})
+		s.live(&r)
 		return r
 	}
 	lagging := sample(primary, member("SECONDARY", ts-12000), arbiter)

@@ -129,22 +129,7 @@ func (src *source) collectLive(parent context.Context, mode sampleMode) liveSnap
 	r.mode = mode
 	started := time.Now()
 	probe, stop := context.WithTimeout(ctx, 2*time.Second)
-	var err error
-	if src.Info.Kind == "kafka" {
-		err = src.kafkaRaw.Ping(probe)
-	} else if src.Info.Kind == "redis" {
-		err = src.cache.Ping(probe).Err()
-	} else if src.Info.Kind == "elasticsearch" {
-		err = src.es.ping(probe)
-	} else if src.mongo != nil {
-		err = src.mongo.ping(probe)
-	} else if src.rabbit != nil {
-		err = src.rabbit.ping(probe)
-	} else if src.rocket != nil {
-		err = src.rocket.ping(probe)
-	} else {
-		err = src.db.PingContext(probe)
-	}
+	err := src.ping(probe)
 	stop()
 	if err != nil {
 		r.Issues["connection"] = "连接探测失败，可能是连接池忙、数据库不可达或权限不足"
@@ -159,29 +144,8 @@ func (src *source) collectLive(parent context.Context, mode sampleMode) liveSnap
 	if mode == sampleProbe {
 		return r
 	}
-	switch src.Info.Kind {
-	case "mysql":
-		sampleMySQL(ctx, src, &r)
-	case "postgres":
-		samplePostgres(ctx, src, &r)
-	case "redis":
-		sampleRedis(ctx, src, &r)
-	case "sqlite":
-		src.workbench.sample(src, &r)
-	case "clickhouse":
-		sampleClickHouse(ctx, src, &r)
-	case "doris":
-		sampleDoris(ctx, src, &r)
-	case "kafka":
-		sampleKafka(ctx, src, &r)
-	case "elasticsearch":
-		sampleElasticsearch(ctx, src, &r)
-	case "mongodb":
-		sampleMongo(ctx, src, &r)
-	case "rabbitmq":
-		sampleRabbit(ctx, src, &r)
-	case "rocketmq":
-		sampleRocket(ctx, src, &r)
+	if sample := engineMonitoring[src.Info.Kind].sample; sample != nil {
+		sample(ctx, src, &r)
 	}
 	if src.Info.Kind == "mysql" || src.Info.Kind == "postgres" || src.Info.Kind == "clickhouse" || src.Info.Kind == "doris" {
 		// Raw SQL must never enter the shared cache, JSON or numeric history.
