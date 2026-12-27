@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"math"
 	"strings"
 	"time"
 	"unicode"
@@ -36,55 +35,45 @@ type scopePoint struct {
 
 func (a alertScope) empty() bool { return a == (alertScope{}) }
 
-func (a alertScope) validate(kind, metric string) error {
+func (a alertScope) validate(target alertTarget) error {
 	bad := errors.New("告警对象与指标不匹配，请核对连接和监控对象")
-	switch kind {
-	case "elasticsearch":
-		if metric == "nodeDiskUsedPercent" || metric == "nodeJvmHeapUsedPercent" {
-			if a != (alertScope{Node: a.Node}) || strings.TrimSpace(a.Node) == "" || len(a.Node) > 255 || strings.IndexFunc(a.Node, unicode.IsControl) >= 0 {
-				return errors.New("请填写准确的节点名称或 ID")
-			}
-			return nil
+	switch target {
+	case alertInstance:
+		if !a.empty() {
+			return bad
 		}
-	case "rabbitmq":
-		switch metric {
-		case "queueReady", "queueUnacked", "queueConsumers", "queueDeadLetters":
-			if a != (alertScope{VHost: a.VHost, Queue: a.Queue}) {
-				return bad
-			}
-			_, err := rabbitQueuePath(a.VHost, a.Queue)
-			return err
+	case alertESNode:
+		if a != (alertScope{Node: a.Node}) || strings.TrimSpace(a.Node) == "" || len(a.Node) > 255 || strings.IndexFunc(a.Node, unicode.IsControl) >= 0 {
+			return errors.New("请填写准确的节点名称或 ID")
 		}
-	case "rocketmq":
-		if metric == "groupLag" || metric == "deadLetters" {
-			if a != (alertScope{Group: a.Group, Topic: a.Topic, DeadLetters: metric == "deadLetters"}) {
-				return bad
-			}
-			maxGroup := 127
-			if a.DeadLetters {
-				if a.Topic != "" {
-					return bad
-				}
-				maxGroup = 123
-			}
-			if rocketValidName(a.Group, maxGroup) != nil || a.Topic != "" && rocketValidName(a.Topic, 128) != nil {
-				return errors.New("请核对 RocketMQ 消费组与 Topic 名称")
-			}
-			return nil
+	case alertRabbitQueue:
+		if a != (alertScope{VHost: a.VHost, Queue: a.Queue}) {
+			return bad
 		}
-	case "kafka":
-		switch metric {
-		case "groupLag", "groupStalled":
-			if a != (alertScope{Group: a.Group, Topic: a.Topic}) || strings.TrimSpace(a.Group) == "" || len(a.Group) > 249 || strings.IndexFunc(a.Group, unicode.IsControl) >= 0 {
-				return errors.New("请填写有效的 Kafka 消费组")
-			}
+		_, err := rabbitQueuePath(a.VHost, a.Queue)
+		return err
+	case alertRocketGroup, alertRocketDLQ:
+		if a != (alertScope{Group: a.Group, Topic: a.Topic, DeadLetters: target == alertRocketDLQ}) {
+			return bad
+		}
+		maxGroup := 127
+		if a.DeadLetters {
 			if a.Topic != "" {
-				return validKafkaTopic(a.Topic)
+				return bad
 			}
-			return nil
+			maxGroup = 123
 		}
-	}
-	if !a.empty() {
+		if rocketValidName(a.Group, maxGroup) != nil || a.Topic != "" && rocketValidName(a.Topic, 128) != nil {
+			return errors.New("请核对 RocketMQ 消费组与 Topic 名称")
+		}
+	case alertKafkaGroup:
+		if a != (alertScope{Group: a.Group, Topic: a.Topic}) || strings.TrimSpace(a.Group) == "" || len(a.Group) > 249 || strings.IndexFunc(a.Group, unicode.IsControl) >= 0 {
+			return errors.New("请填写有效的 Kafka 消费组")
+		}
+		if a.Topic != "" {
+			return validKafkaTopic(a.Topic)
+		}
+	default:
 		return bad
 	}
 	return nil
@@ -92,18 +81,11 @@ func (a alertScope) validate(kind, metric string) error {
 
 // One bounded collection per connection, only when scoped rules are enabled.
 func collectAlertScopes(ctx context.Context, src *source, scopes []alertScope) map[alertScope]scopeReading {
-	if ctx.Err() != nil || len(scopes) == 0 {
+	if ctx.Err() != nil || len(scopes) == 0 || src == nil {
 		return nil
 	}
-	switch src.Info.Kind {
-	case "elasticsearch":
-		return esScopeSamples(ctx, src, scopes)
-	case "rabbitmq":
-		return rabbitScopeSamples(ctx, src, scopes)
-	case "rocketmq":
-		return rocketScopeSamples(ctx, src, scopes)
-	case "kafka":
-		return kafkaScopeSamples(ctx, src, scopes)
+	if collect := alertCatalog[src.Info.Kind].collect; collect != nil {
+		return collect(ctx, src, scopes)
 	}
 	return nil
 }
@@ -112,33 +94,38 @@ func collectAlertScopes(ctx context.Context, src *source, scopes []alertScope) m
 // or a graph from its previous source. The caller holds alertService.mu.
 func (r alertRule) scopedSample(run *alertRuntime, base liveSnapshot, reading scopeReading) liveSnapshot {
 	s := liveSnapshot{At: base.At, Values: map[string]float64{}, Issues: map[string]string{}}
-	reason := reading.Issue
-	if reason == "" {
-		reason = "没有取得完整的对象统计，请检查对象、权限或超时"
-	}
+	// Keep the reason category only. Remote diagnostics never enter the rule.
+	issue := "metrics"
 	if base.Issues["connection"] != "" {
-		reason = base.Issues["connection"]
+		issue = "connection"
+	} else if base.Issues["timeout"] != "" {
+		issue = "timeout"
 	}
 	value, ok := reading.Values[r.Metric]
 	if r.Metric == "groupStalled" {
+		value = 0 // Derived from comparable positions, never a broker-supplied flag.
 		lag, valid := reading.Values["groupLag"]
-		ok = valid && lag >= 0 && reading.position != "" && reading.layout != "" && !math.IsNaN(lag) && !math.IsInf(lag, 0)
-		if ok && lag > 0 {
-			if run.Last == nil || s.At.Sub(*run.Last) > 2*alertPeriod || run.position == "" || run.layout != reading.layout {
-				ok = false
-				reason = "检测消费停滞需要连续两次相同分区的有效位点"
-			} else if run.position == reading.position {
-				value = 1
+		ok = issue != "connection" && valid && validAlertValue(lag) && reading.position != "" && reading.layout != ""
+		if !ok {
+			run.layout, run.position = "", ""
+		} else {
+			if lag > 0 {
+				if run.Last == nil || s.At.Sub(*run.Last) > 2*alertPeriod || run.position == "" || run.layout != reading.layout {
+					ok = false
+					issue = "baseline"
+				} else if run.position == reading.position {
+					value = 1
+				}
 			}
+			run.layout, run.position = reading.layout, reading.position
 		}
-		run.layout, run.position = reading.layout, reading.position
 	}
 	var v *float64
-	if ok && value >= 0 && !math.IsNaN(value) && !math.IsInf(value, 0) && base.Issues["connection"] == "" {
+	if ok && validAlertValue(value) && issue != "connection" {
 		s.Values[r.Metric] = value
 		v = &value
 	} else {
-		s.Issues["metrics"] = reason
+		s.Issues[issue] = "missing"
 	}
 	// Immutable slices can safely be encoded by a concurrent GET /alerts.
 	first := 0
@@ -147,23 +134,4 @@ func (r alertRule) scopedSample(run *alertRuntime, base liveSnapshot, reading sc
 	}
 	run.Trend = append(append([]scopePoint(nil), run.Trend[first:]...), scopePoint{s.At, v})
 	return s
-}
-
-func alertIssueKey(kind, metric string) string {
-	switch kind {
-	case "kafka":
-		if metric == "messages" {
-			return "offsets"
-		}
-		return "metadata"
-	case "rabbitmq":
-		if metric == "messagesReady" || metric == "messagesUnacknowledged" {
-			return "queues"
-		}
-	case "elasticsearch":
-		if metric == "diskUsedPercent" || metric == "jvmHeapUsedPercent" {
-			return "stats"
-		}
-	}
-	return ""
 }

@@ -34,8 +34,8 @@ func (s *alertService) list(w http.ResponseWriter, _ *http.Request) {
 			sources[inspectionKey(src)] = i.ID
 		}
 	}
-	metrics := map[string][]alertMetric{}
-	for _, k := range []string{"sqlite", "mysql", "postgres", "redis", "clickhouse", "kafka", "doris", "elasticsearch", "mongodb", "rabbitmq", "rocketmq"} {
+	metrics := make(map[string][]alertMetric, len(alertCatalog))
+	for _, k := range engineKinds() {
 		metrics[k] = alertMetrics(k)
 	}
 	s.mu.Lock()
