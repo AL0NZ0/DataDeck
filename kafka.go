@@ -162,7 +162,7 @@ func kafkaAssignment(s string) (string, string, error) {
 		return "", "", errors.New("配置项格式应为 key=value")
 	}
 	if !kafkaConfigKey.MatchString(k) {
-		return "", "", fmt.Errorf("配置项名称无效：%s", k)
+		return "", "", errors.New("配置项名称无效")
 	}
 	return k, v, nil
 }
@@ -339,7 +339,7 @@ func parseKafka(text string) (kafkaCommand, error) {
 				}
 				i = j
 			default:
-				return cmd, fmt.Errorf("CREATE 不支持的参数：%s", args[i])
+				return cmd, errors.New("CREATE 仅支持 PARTITIONS、REPLICATION 和 CONFIG")
 			}
 		}
 	case "DELETE":
@@ -477,22 +477,12 @@ func kafkaWrap(prefix string, err error) error {
 	return fmt.Errorf("%s：%v", prefix, err)
 }
 
-func kafkaDetail(err error, msg string) error {
-	if err == nil {
-		return nil
-	}
-	if strings.TrimSpace(msg) == "" {
-		return err
-	}
-	return fmt.Errorf("%v（%s）", err, strings.TrimSpace(msg))
-}
-
 func kafkaMissingTopic(err error) bool {
 	return errors.Is(err, kerr.UnknownTopicOrPartition) || errors.Is(err, kerr.UnknownTopicID)
 }
 
 func (s *source) kafkaSchema(ctx context.Context) ([]table, error) {
-	details, err := s.kafka.ListTopicsWithInternal(ctx)
+	details, err := s.kafka.ListTopicsWithInternal(kadm.WithAuthorizedOps(ctx))
 	if err != nil {
 		return nil, kafkaWrap("读取 Kafka 主题失败", err)
 	}
@@ -533,7 +523,7 @@ func (s *source) kafkaExec(ctx context.Context, cmd kafkaCommand) (result, error
 		}
 		return kafkaResult([]string{"命令", "说明"}, []string{"String", "String"}, rows), nil
 	case "TOPICS":
-		details, err := s.kafka.ListTopicsWithInternal(ctx)
+		details, err := s.kafka.ListTopicsWithInternal(kadm.WithAuthorizedOps(ctx))
 		if err != nil {
 			return out, kafkaWrap("读取主题列表失败", err)
 		}
@@ -549,7 +539,7 @@ func (s *source) kafkaExec(ctx context.Context, cmd kafkaCommand) (result, error
 		}
 		return kafkaResult([]string{"Topic", "Partitions", "Replication", "Internal"}, []string{"String", "Int32", "Int32", "Bool"}, rows), nil
 	case "DESCRIBE":
-		details, err := s.kafka.ListTopics(ctx, cmd.topic)
+		details, err := s.kafka.ListTopics(kadm.WithAuthorizedOps(ctx), cmd.topic)
 		if err != nil {
 			return out, kafkaWrap("读取主题失败", err)
 		}
@@ -656,16 +646,16 @@ func (s *source) kafkaExec(ctx context.Context, cmd kafkaCommand) (result, error
 			configs, err = s.kafka.DescribeBrokerConfigs(ctx, cmd.broker)
 		}
 		if err != nil {
-			return out, kafkaWrap("读取配置失败", err)
+			return out, errors.New("读取配置失败，请检查连接和描述配置权限")
 		}
 		rows := [][]any{}
 		for _, res := range configs {
 			if res.Err != nil {
-				return out, kafkaWrap(fmt.Sprintf("读取配置 %s 失败", res.Name), kafkaDetail(res.Err, res.ErrMessage))
+				return out, errors.New("读取配置失败，请检查资源和描述配置权限")
 			}
 			for _, c := range res.Configs {
 				value := c.MaybeValue()
-				if c.Sensitive {
+				if kafkaSecretConfig(c) {
 					value = "******"
 				}
 				rows = append(rows, []any{res.Name, c.Key, value, c.Source.String()})
@@ -674,57 +664,8 @@ func (s *source) kafkaExec(ctx context.Context, cmd kafkaCommand) (result, error
 		return kafkaResult([]string{"Resource", "Key", "Value", "Source"}, []string{"String", "String", "String", "String"}, rows), nil
 	case "MESSAGES":
 		return s.kafkaMessages(ctx, cmd)
-	case "CREATE":
-		resp, err := s.kafka.CreateTopic(ctx, int32(cmd.partitions), int16(cmd.replication), cmd.configs, cmd.topic)
-		if err != nil {
-			return out, kafkaWrap("创建主题失败", err)
-		}
-		if resp.Err != nil {
-			return out, kafkaWrap("创建主题失败", kafkaDetail(resp.Err, resp.ErrMessage))
-		}
-		msg := fmt.Sprintf("已创建主题 %s（分区 %d，副本 %d）", cmd.topic, cmd.partitions, cmd.replication)
-		return kafkaResult([]string{"结果"}, []string{"String"}, [][]any{{msg}}), nil
-	case "DELETE":
-		resp, err := s.kafka.DeleteTopic(ctx, cmd.topic)
-		if err != nil {
-			return out, kafkaWrap("删除主题失败", err)
-		}
-		if resp.Err != nil {
-			return out, kafkaWrap("删除主题失败", kafkaDetail(resp.Err, resp.ErrMessage))
-		}
-		return kafkaResult([]string{"结果"}, []string{"String"}, [][]any{{fmt.Sprintf("已删除主题 %s", cmd.topic)}}), nil
-	case "ALTER_PARTITIONS":
-		res, err := s.kafka.UpdatePartitions(ctx, cmd.partitions, cmd.topic)
-		if err != nil {
-			return out, kafkaWrap("调整分区失败", err)
-		}
-		if r, ok := res[cmd.topic]; ok && r.Err != nil {
-			return out, kafkaWrap("调整分区失败", kafkaDetail(r.Err, r.ErrMessage))
-		}
-		if err := res.Error(); err != nil {
-			return out, kafkaWrap("调整分区失败", err)
-		}
-		return kafkaResult([]string{"结果"}, []string{"String"}, [][]any{{fmt.Sprintf("主题 %s 分区数已调整为 %d", cmd.topic, cmd.partitions)}}), nil
-	case "ALTER_CONFIG":
-		keys := make([]string, 0, len(cmd.configs))
-		for k := range cmd.configs {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		changes := make([]kadm.AlterConfig, 0, len(keys))
-		for _, k := range keys {
-			changes = append(changes, kadm.AlterConfig{Op: kadm.SetConfig, Name: k, Value: cmd.configs[k]})
-		}
-		res, err := s.kafka.AlterTopicConfigs(ctx, changes, cmd.topic)
-		if err != nil {
-			return out, kafkaWrap("修改主题配置失败", err)
-		}
-		for _, r := range res {
-			if r.Err != nil {
-				return out, kafkaWrap("修改主题配置失败", kafkaDetail(r.Err, r.ErrMessage))
-			}
-		}
-		return kafkaResult([]string{"结果"}, []string{"String"}, [][]any{{fmt.Sprintf("已更新主题 %s 的 %d 项配置", cmd.topic, len(keys))}}), nil
+	case "CREATE", "DELETE", "ALTER_PARTITIONS", "ALTER_CONFIG":
+		return s.kafkaWrite(ctx, cmd)
 	}
 	return out, errors.New("不支持的 Kafka 命令")
 }
@@ -752,7 +693,7 @@ func kafkaHeaders(hs []kgo.RecordHeader) string {
 
 func (s *source) kafkaMessages(ctx context.Context, cmd kafkaCommand) (result, error) {
 	out := result{Columns: []field{}, Rows: [][]any{}}
-	details, err := s.kafka.ListTopics(ctx, cmd.topic)
+	details, err := s.kafka.ListTopics(kadm.WithAuthorizedOps(ctx), cmd.topic)
 	if err != nil {
 		return out, kafkaWrap("读取主题失败", err)
 	}

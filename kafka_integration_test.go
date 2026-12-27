@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -101,6 +102,12 @@ func TestKafkaIntegration(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%q confirm: %v", text, err)
 		}
+		if len(res.Rows) != 1 || len(res.Rows[0]) != 1 || !strings.HasSuffix(fmt.Sprint(res.Rows[0][0]), "，回读已确认") {
+			t.Fatal("confirmed mutation did not report verified readback")
+		}
+		if _, err := rw.run(ctx, query{Text: text, Source: rw.Info.ID, Token: first.Token, Confirm: rw.Info.Name}); err == nil || !strings.Contains(err.Error(), "确认信息") {
+			t.Error("successful mutation token was reusable")
+		}
 		return res
 	}
 	cell := func(res result, row, col int) string {
@@ -146,6 +153,8 @@ func TestKafkaIntegration(t *testing.T) {
 	if _, err := rw.run(ctx, query{Text: create, Source: rw.Info.ID, Token: first.Token, Confirm: rw.Info.Name}); err == nil {
 		t.Fatal("token reused after wrong confirm")
 	}
+	// Prime the writer's old metadata cache. Readback must still see the new topic.
+	run(rw, "TOPICS")
 	write(create)
 
 	// Metadata visibility is asynchronous in Kafka; wait briefly.
@@ -334,6 +343,7 @@ func TestKafkaIntegration(t *testing.T) {
 	}
 
 	// ALTER partitions / configs require confirmation too.
+	run(rw, "DESCRIBE "+topic)
 	write("ALTER TOPIC " + topic + " PARTITIONS 4")
 	desc = run(rw, "DESCRIBE "+topic)
 	if len(desc.Rows) != 4 {
@@ -358,6 +368,15 @@ func TestKafkaIntegration(t *testing.T) {
 	}
 	if _, err := rw.run(ctx, query{Text: "ALTER TOPIC " + topic + " CONFIG bad=thing", Source: rw.Info.ID, Token: "x", Confirm: rw.Info.Name}); err == nil {
 		t.Error("alter with bogus token accepted")
+	}
+	for _, text := range []string{create, "ALTER TOPIC " + topic + " PARTITIONS 3", "ALTER TOPIC " + topic + " CONFIG retention.ms=bad-test-value"} {
+		first := run(rw, text)
+		if first.Token == "" {
+			t.Fatal("mutation challenge missing")
+		}
+		if _, err := rw.run(ctx, query{Text: text, Source: rw.Info.ID, Token: first.Token, Confirm: rw.Info.Name}); err == nil || strings.Contains(err.Error(), "bad-test-value") || errors.Is(err, errKafkaUnconfirmed) {
+			t.Error("an explicit rejection did not report a sanitized error")
+		}
 	}
 
 	// Live snapshot, inspection and alert rule inputs.
@@ -406,6 +425,7 @@ func TestKafkaIntegration(t *testing.T) {
 	}
 
 	// DELETE removes the topic.
+	run(rw, "DESCRIBE "+topic)
 	write("DELETE TOPIC " + topic)
 	deadline = time.Now().Add(10 * time.Second)
 	for {
