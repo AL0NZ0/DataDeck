@@ -843,6 +843,7 @@ function App({ identity }: { identity: Identity }) {
       )}
       {page === 'live' && (
         <LivePage
+          openCommand={openCommand}
           sources={sources}
           source={sources.find((s) => s.id === liveSource) ?? src}
           change={setLiveSource}

@@ -39,6 +39,13 @@ func (a alertScope) empty() bool { return a == (alertScope{}) }
 func (a alertScope) validate(kind, metric string) error {
 	bad := errors.New("告警对象与指标不匹配，请核对连接和监控对象")
 	switch kind {
+	case "elasticsearch":
+		if metric == "nodeDiskUsedPercent" || metric == "nodeJvmHeapUsedPercent" {
+			if a != (alertScope{Node: a.Node}) || strings.TrimSpace(a.Node) == "" || len(a.Node) > 255 || strings.IndexFunc(a.Node, unicode.IsControl) >= 0 {
+				return errors.New("请填写准确的节点名称或 ID")
+			}
+			return nil
+		}
 	case "rabbitmq":
 		switch metric {
 		case "queueReady", "queueUnacked", "queueConsumers", "queueDeadLetters":
@@ -89,6 +96,8 @@ func collectAlertScopes(ctx context.Context, src *source, scopes []alertScope) m
 		return nil
 	}
 	switch src.Info.Kind {
+	case "elasticsearch":
+		return esScopeSamples(ctx, src, scopes)
 	case "rabbitmq":
 		return rabbitScopeSamples(ctx, src, scopes)
 	case "rocketmq":

@@ -1,0 +1,194 @@
+import { adminEnv, authenticate } from './admin.mjs'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { chromium } from 'playwright-core'
+import assert from 'node:assert/strict'
+
+const dir = await mkdtemp(join(tmpdir(), 'dd-engines-'))
+const service = spawn('../datadeck', ['-port', '0', '-sync-state', join(dir, 'tasks.json')], {
+  stdio: ['ignore', 'pipe', 'inherit'],
+  env: adminEnv,
+})
+let browser
+try {
+  const origin = String(
+    (await once(service.stdout, 'data', { signal: AbortSignal.timeout(10000) }))[0],
+  ).match(/http:\/\/127\.0\.0\.1:\d+/)?.[0]
+  assert(origin)
+  browser = await chromium.launch({
+    headless: true,
+    executablePath:
+      process.env.BROWSER_PATH || '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+  })
+  const page = await browser.newPage({ viewport: { width: 1340, height: 890 } })
+  const headers = await authenticate(page.context(), origin)
+  page.setDefaultTimeout(7500)
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  const kinds = ['clickhouse', 'doris', 'elasticsearch', 'mongodb', 'rabbitmq', 'rocketmq', 'kafka']
+  const fixtures = kinds.map((kind) => ({
+    id: 'test-' + kind,
+    name: 'Test ' + kind,
+    kind,
+    database: 'example',
+    demo: false,
+    writable: kind === 'kafka',
+  }))
+  const result = (rows, cols = ['name', 'count']) => ({
+    rows,
+    columns: cols.map((name) => ({ name, type: 'String' })),
+    elapsed: 13,
+    truncated: false,
+  })
+  const rules = []
+  const original = await (await page.request.get(origin + '/api/alerts', { headers })).json()
+  const queries = []
+  const routeLog = []
+  await page.route('**/api/**', async (route) => {
+    const r = route.request()
+    const path = new URL(r.url()).pathname.slice(5)
+    const done = (json) => route.fulfill({ json })
+    if (path === 'sources' && r.method() === 'GET')
+      return done([...(await (await route.fetch()).json()), ...fixtures])
+    if (path.startsWith('live/test-'))
+      return done({
+        at: new Date().toISOString(),
+        values: { latency: 1 },
+        history: [],
+        issues: {},
+        sessions: [],
+        locks: [],
+        slow: [],
+      })
+    if (path.startsWith('diagnostics/test-')) {
+      routeLog.push(path)
+      const [, kind, view] = path.split('/')
+      if (view === 'capacity' && kind === 'test-elasticsearch')
+        return done(result([['logs-test', 22]], ['index', 'store_bytes']))
+      return done(result(Array.from({ length: 27 }, (_, i) => [kind + '-' + view + '-' + i, i])))
+    }
+    if (path === 'query' && r.postDataJSON().source.startsWith('test-')) {
+      const q = r.postDataJSON()
+      queries.push(q)
+      if (q.text === 'TOPICS') return done(result([['sample-topic', 2]], ['Topic', 'Partitions']))
+      if (q.text === 'LIST QUEUES') return done(result([['queue/a', 'v host']], ['name', 'vhost']))
+      if (q.text === 'GROUPS') return done(result([['consumer-a', 1]]))
+      return done(result([[q.text, 2]]))
+    }
+    if (path === 'alerts' && r.method() === 'POST') {
+      const config = r.postDataJSON()
+      const actual = fixtures.find((f) => f.id === config.source)
+      const id = 'rule-' + rules.length
+      const trend = [1, 3, null, 4, 2].map((value, i) => ({
+        at: new Date(Date.now() - (4 - i) * 10000).toISOString(),
+        value,
+      }))
+      rules.push({
+        ...config,
+        id,
+        kind: actual.kind,
+        sourceName: actual.name,
+        last: trend.at(-1).at,
+        trend,
+        value: 2,
+      })
+      return done({ id })
+    }
+    if (path === 'alerts' && r.method() === 'GET') return done({ ...original, rules })
+    if (path.startsWith('sources/test-') && path.endsWith('/schema')) return done([])
+    return route.continue()
+  })
+  const button = (name) => page.getByRole('button', { name, exact: true })
+  const fits = async () =>
+    assert(
+      await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth <= innerWidth &&
+          [...document.querySelectorAll('.page-inner,.alert-rule,.engine-panel')].every(
+            (el) => el.scrollWidth <= el.clientWidth + 1,
+          ),
+      ),
+    )
+  const choose = async (kind) => {
+    await page
+      .locator('.live-controls select')
+      .first()
+      .selectOption('test-' + kind)
+    await button('引擎诊断').click()
+  }
+  const text = (s) => page.locator('.engine-scroll').getByText(s, { exact: true })
+  await page.goto(origin + '/#live')
+  for (const [kind, views] of Object.entries({
+    clickhouse: { slow: '慢查询排行', merges: 'Merge 积压', mutations: 'Mutation 异常', capacity: '表容量' },
+    doris: { frontends: 'FE 健康', backends: 'BE 健康', tablets: 'Tablet 健康', loads: '导入任务' },
+    mongodb: { replica: '副本集健康', slow: '慢操作', indexes: '索引使用' },
+    elasticsearch: { nodes: '节点用量', shards: '异常分片', capacity: '索引容量' },
+  })) {
+    await choose(kind)
+    for (const [id, label] of Object.entries(views)) {
+      await button(label).click()
+      await text(
+        kind === 'elasticsearch' && id === 'capacity' ? 'logs-test' : 'test-' + kind + '-' + id + '-0',
+      ).waitFor()
+      assert.equal(routeLog.at(-1), 'diagnostics/test-' + kind + '/' + id)
+    }
+  }
+  await button('节点用量').click()
+  await button('下一页').click()
+  await text('test-elasticsearch-nodes-26').waitFor()
+  await page.getByLabel('筛选当前结果').fill('nodes-17')
+  await text('test-elasticsearch-nodes-17').waitFor()
+  assert.equal(await page.locator('.engine-scroll tbody tr').count(), 1)
+  await choose('rocketmq')
+  await button('消费进度').click()
+  await text('LAG consumer-a').waitFor()
+  await choose('kafka')
+  await button('分区').click()
+  await text('DESCRIBE sample-topic').waitFor()
+  await button('返回Topic 管理').click()
+  await button('消息').click()
+  await text('MESSAGES sample-topic LIMIT 20').waitFor()
+  await button('消费组').click()
+  await button('消费进度').click()
+  await text('LAG "consumer-a"').waitFor()
+  await choose('rabbitmq')
+  await button('队列详情').click()
+  await text('SHOW QUEUE "v host" "queue/a"').waitFor()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await fits()
+  await button('告警中心').click()
+  const form = page.locator('.alert-form')
+  for (const [kind, metric, scope] of [
+    ['kafka', 'groupLag', { group: 'workers', topic: 'sample-topic' }],
+    ['rocketmq', 'deadLetters', { group: 'retry', deadLetters: true }],
+    ['rabbitmq', 'queueConsumers', { vhost: 'v host', queue: 'queue/a' }],
+    ['elasticsearch', 'nodeDiskUsedPercent', { node: 'node-one' }],
+  ]) {
+    await button('新建规则').click()
+    await form.getByLabel('规则名称').fill(kind + '-rule')
+    await form.getByLabel('监控连接').selectOption('test-' + kind)
+    await form.getByLabel('监控指标').selectOption(metric)
+    for (const [field, value] of Object.entries(scope))
+      if (typeof value === 'string') await form.locator('[name="' + field + '"]').fill(value)
+    await button('保存规则').click()
+    await page.getByText(kind + '-rule', { exact: true }).waitFor()
+    assert.deepEqual(rules.at(-1).scope, scope)
+  }
+  assert.equal(await page.getByRole('img', { name: /4 个有效采样点/ }).count(), 4)
+  await fits()
+  assert.deepEqual(errors, [])
+  console.log(
+    'OK: 7 engines, 14 detail views, scoped alert targets, trend gaps, pagination, mobile and connection switches',
+  )
+} finally {
+  await browser?.close()
+  if (service.exitCode === null && service.signalCode === null) {
+    const stopped = once(service, 'exit')
+    service.kill('SIGINT')
+    await stopped
+  }
+  await rm(dir, { recursive: true, force: true })
+}

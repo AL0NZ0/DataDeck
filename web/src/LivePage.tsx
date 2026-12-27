@@ -1,3 +1,5 @@
+import { EnginePanel, hasEnginePanel } from './EnginePanel'
+import { supports } from './capabilities'
 import { useEffect, useRef, useState } from 'react'
 import {
   Activity,
@@ -38,7 +40,7 @@ const notes: Record<Kind, string> = {
   redis:
     '统计当前实例。速率含监控流量，慢日志显示当前保留条数。客户端仅展示 ID、状态、空闲时长和最近命令名。',
   clickhouse:
-    '指标来自 system.metrics / system.events；会话列表来自 system.processes，不提供锁等待与历史慢 SQL 聚合。',
+    '指标来自 system.metrics / system.events；会话列表来自 system.processes，慢查询排行见引擎诊断。',
   kafka:
     '指标来自 Kafka 集群元数据：Broker、主题、分区与副本状态。消息写入速率为采样区间内日志末端偏移的增量，不采集会话、锁与容量数据。',
   doris:
@@ -157,6 +159,7 @@ function download(data: Snapshot, kind: Kind) {
 }
 
 interface Props {
+  openCommand: (source: Source, command: string) => void
   sources: Source[]
   source: Source
   change: (id: string) => void
@@ -172,6 +175,7 @@ export function LivePage(props: Props) {
   )
 }
 function LiveMonitor({
+  openCommand,
   sources,
   source,
   change,
@@ -307,15 +311,8 @@ function LiveMonitor({
             kind === 'kafka' || kind === 'rabbitmq' || kind === 'rocketmq' ? '历史趋势' : '历史与容量',
           ],
           ...(['postgres', 'mysql'].includes(kind) ? [['tx', '锁与事务']] : []),
-          ...(kind !== 'redis' &&
-          kind !== 'kafka' &&
-          kind !== 'doris' &&
-          kind !== 'elasticsearch' &&
-          kind !== 'mongodb' &&
-          kind !== 'rabbitmq' &&
-          kind !== 'rocketmq'
-            ? [['plan', '执行计划']]
-            : []),
+          ...(hasEnginePanel(kind) ? [['engine', '引擎诊断']] : []),
+          ...(supports(kind, 'plan') ? [['plan', '执行计划']] : []),
         ].map(([key, title]) => (
           <button key={key} aria-pressed={mode === key} onClick={() => choose(key)}>
             {title}
@@ -350,9 +347,16 @@ function LiveMonitor({
             </button>
           </>
         ) : (
-          <span>{mode === 'plan' ? '只读计划 · 不保存输入' : '服务端独立采样 · 默认关闭'}</span>
+          <span>
+            {mode === 'engine'
+              ? '按需查询 · 手动刷新'
+              : mode === 'plan'
+                ? '只读计划 · 不保存输入'
+                : '服务端独立采样 · 默认关闭'}
+          </span>
         )}
       </div>
+      {mode === 'engine' && <EnginePanel src={source} openCommand={openCommand} />}
       {mode === 'history' && <PerformanceHistory src={source} />}
       {mode === 'plan' && (
         <div className="perf-block sync-card">

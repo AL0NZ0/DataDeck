@@ -60,6 +60,8 @@ func alertMetrics(kind string) []alertMetric {
 			{"unassignedShards", "未分配分片", "", ">=", 1},
 			{"jvmHeapUsedPercent", "JVM 堆占用", "%", ">=", 80},
 			{"diskUsedPercent", "磁盘占用", "%", ">=", 80},
+			{"nodeDiskUsedPercent", "单节点 · 磁盘占用", "%", ">=", 80},
+			{"nodeJvmHeapUsedPercent", "单节点 · JVM 堆占用", "%", ">=", 80},
 		}
 	case "kafka":
 		return []alertMetric{

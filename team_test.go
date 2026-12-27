@@ -66,6 +66,7 @@ func TestTeamPolicy(t *testing.T) {
 	anon := testMember{}
 	anon.request(t, app, "GET", "/healthz", nil, 204)
 	anon.request(t, app, "GET", "/api/sources", nil, 401)
+	anon.request(t, app, "GET", "/api/diagnostics/shop_demo/slow", nil, 401)
 	anon.request(t, app, "POST", "/api/query", nil, 401)
 	admin := teamSignIn(t, app, "admin", bootstrap)
 	testMember{id: admin.id}.request(t, app, "GET", "/api/team", nil, 401)
@@ -88,7 +89,7 @@ func TestTeamPolicy(t *testing.T) {
 	m.request(t, app, "POST", "/api/query", query{Source: "shop_demo", Text: "SELECT 'fixture-private'"}, 200)
 	m.request(t, app, "POST", "/api/query", query{Source: "ops_demo", Text: "SELECT 1"}, 403)
 	m.request(t, app, "POST", "/api/query", query{Source: "shop_demo", Text: "DELETE FROM orders"}, 403)
-	for _, path := range []string{"/api/team", "/api/team/audit", "/api/changes", "/api/backups", "/api/sync", "/api/profiles/runtime", "/api/alerts", "/api/automation", "/api/profiles", "/api/performance/shop_demo", "/api/inspection/shop_demo", "/api/%74eam"} {
+	for _, path := range []string{"/api/team", "/api/team/audit", "/api/changes", "/api/backups", "/api/sync", "/api/profiles/runtime", "/api/alerts", "/api/automation", "/api/profiles", "/api/performance/shop_demo", "/api/inspection/shop_demo", "/api/diagnostics/shop_demo/slow", "/api/%74eam"} {
 		m.request(t, app, "GET", path, nil, 403)
 	}
 	for _, path := range []string{"/api/team/users", "/api/changes", "/api/sources", "/api/test", "/api/export", "/api/automation", "/api/sync/compare", "/api/profiles/import", "/api/changes/preview"} {

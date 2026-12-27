@@ -1,4 +1,4 @@
-.PHONY: build run test integration adapters-integration minio-integration smoke sync-smoke compare-smoke monitor-smoke backup-smoke inspection-smoke automation-smoke team-smoke live-smoke performance-smoke changes-smoke profiles-smoke alerts-smoke live-postgres-smoke frontend
+.PHONY: build run test integration adapters-integration minio-integration smoke sync-smoke compare-smoke monitor-smoke backup-smoke inspection-smoke automation-smoke team-smoke live-smoke performance-smoke changes-smoke profiles-smoke alerts-smoke engines-smoke live-postgres-smoke frontend
 PORT ?= 7788
 NPM_REGISTRY ?= https://registry.npmmirror.com
 GOPROXY ?= https://mirrors.aliyun.com/goproxy/,https://goproxy.cn
@@ -29,7 +29,7 @@ integration:
 	go test -tags=integration -race -count=1 -timeout=210s -v .
 
 adapters-integration:
-	go test -tags=integration,adapters -race -count=1 -timeout=8m -run '^Test(DisposableAdapters|ClickHouseSQLSync)$$' -v .
+	go test -tags=integration,adapters -race -count=1 -timeout=8m -run '^Test(DisposableAdapters|ClickHouseSQLSync|DiagnosticClickHouse|DiagnosticESIntegration|DiagnosticMongoIntegration)$$' -v .
 
 minio-integration:
 	go test -tags=minio -race -count=1 -timeout=100s -run '^TestBackupMinIO$$' -v .
@@ -75,3 +75,6 @@ alerts-smoke: build
 
 profiles-smoke: build
 	cd web && node tests/profiles.mjs
+
+engines-smoke: build
+	cd web && node tests/engines.mjs

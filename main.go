@@ -164,6 +164,7 @@ func handler(h *hub) http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /api/live/{source}", liveHandler(h))
+	mux.HandleFunc("GET /api/diagnostics/{source}/{view}", diagnosticHandler(h))
 	if h.automation != nil {
 		h.automation.routes(mux)
 	}

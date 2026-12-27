@@ -215,7 +215,7 @@ func TestElasticsearchRestrictedGuards(t *testing.T) {
 }
 
 func TestElasticsearchAlertMetrics(t *testing.T) {
-	want := map[string]bool{"unavailable": true, "latency": true, "clusterStatus": true, "nodes": true, "unassignedShards": true, "jvmHeapUsedPercent": true, "diskUsedPercent": true}
+	want := map[string]bool{"unavailable": true, "latency": true, "clusterStatus": true, "nodes": true, "unassignedShards": true, "jvmHeapUsedPercent": true, "diskUsedPercent": true, "nodeDiskUsedPercent": true, "nodeJvmHeapUsedPercent": true}
 	got := alertMetrics("elasticsearch")
 	if len(got) != len(want) {
 		t.Fatalf("elasticsearch metrics = %d, want %d", len(got), len(want))
@@ -225,6 +225,9 @@ func TestElasticsearchAlertMetrics(t *testing.T) {
 			t.Errorf("unexpected elasticsearch metric %q", m.Key)
 		}
 		cfg := alertConfig{Name: "es rule", Metric: m.Key, Op: m.Op, Threshold: m.Threshold, Severity: "warning"}
+		if strings.HasPrefix(m.Key, "node") && m.Key != "nodes" {
+			cfg.Scope = alertScope{Node: "fixture"}
+		}
 		if err := cfg.validate("elasticsearch"); err != nil {
 			t.Errorf("elasticsearch metric %q rejected: %v", m.Key, err)
 		}

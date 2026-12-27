@@ -1,0 +1,139 @@
+.engine-panel {
+  padding: 20px;
+  min-width: 0;
+  overflow: hidden;
+}
+.engine-toolbar,
+.engine-actions,
+.engine-tabs,
+.engine-selection,
+.engine-pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.engine-toolbar {
+  justify-content: space-between;
+  margin-bottom: 14px;
+  font-size: 13px;
+  color: var(--secondary);
+}
+.engine-toolbar input {
+  width: min(260px, 100%);
+}
+.engine-tabs {
+  background: #f1f5f9;
+  border-radius: 9px;
+  padding: 4px;
+  gap: 3px;
+}
+.engine-tabs button {
+  background: transparent;
+  border-radius: 6px;
+  padding: 7px 12px;
+  color: #52647c;
+  font-weight: 500;
+}
+.engine-tabs button[aria-pressed='true'] {
+  color: var(--blue);
+  background: white;
+  box-shadow: 0 1px 4px #122f5517;
+  font-weight: 600;
+}
+.engine-hint {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--secondary);
+  margin: 12px 0 18px;
+}
+.engine-selection {
+  overflow-wrap: anywhere;
+  gap: 14px;
+}
+.engine-scroll {
+  overflow: auto;
+  max-height: 59vh;
+  border: 1px solid #e1e7ef;
+  border-radius: 9px;
+}
+.engine-scroll table {
+  min-width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  text-align: left;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.engine-scroll th {
+  background: #f5f8fc;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  color: #4b5c73;
+  font-weight: 600;
+}
+.engine-scroll th button,
+.engine-row-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: inherit;
+  padding: 2px;
+  background: transparent;
+  color: inherit;
+}
+.engine-scroll th,
+.engine-row-actions {
+  white-space: nowrap;
+}
+.engine-scroll :is(th, td) {
+  padding: 10px 14px;
+  border-bottom: 1px solid #e9edf3;
+}
+.engine-scroll td:not(.engine-row-actions) {
+  max-width: 380px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 85px;
+}
+.engine-scroll td.engine-row-actions {
+  color: var(--blue);
+}
+.engine-row-actions button + button {
+  margin-left: 8px;
+}
+.engine-row-actions button:hover {
+  text-decoration: underline;
+}
+.engine-scroll tbody tr:hover {
+  background: #f6faff;
+}
+.engine-pager {
+  justify-content: flex-end;
+  margin-top: 12px;
+  font-size: 13px;
+}
+.engine-empty {
+  text-align: center;
+  color: var(--secondary);
+  padding: 48px 0;
+}
+@media (max-width: 700px) {
+  .engine-panel {
+    padding: 12px;
+  }
+  .engine-tabs button {
+    padding: 7px 9px;
+    font-size: 12px;
+  }
+  .engine-scroll :is(th, td) {
+    padding: 8px 10px;
+  }
+  .engine-scroll td:not(.engine-row-actions) {
+    max-width: 240px;
+  }
+  .live-page .perf-tabs {
+    flex-wrap: wrap;
+  }
+}
