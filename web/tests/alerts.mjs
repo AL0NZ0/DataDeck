@@ -99,6 +99,32 @@ try {
   await btn('事件记录').click()
   await page.getByText('已恢复', { exact: true }).waitFor()
   await fits()
+  await page.route('**/api/alerts', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue()
+    const data = JSON.parse(JSON.stringify(second))
+    Object.assign(data.events[0], {
+      delivery: 'pending',
+      attempts: 2,
+      retryAt: new Date(Date.now() + 30000).toISOString(),
+      batchSize: 3,
+      error: '临时拒绝',
+    })
+    Object.assign(data.events[1], { delivery: 'failed', attempts: 1, unknown: true, error: '回执不明' })
+    return route.fulfill({ json: data })
+  })
+  await page.reload()
+  await btn('事件记录').click()
+  await page.getByText('等待补发', { exact: true }).waitFor()
+  await page.getByText('已尝试 2 次', { exact: true }).waitFor()
+  await page.getByText('上次合并 3 条', { exact: true }).waitFor()
+  await page.getByText('投递结果未知', { exact: true }).waitFor()
+  await page.getByText(/下次尝试 /).waitFor()
+  await fits()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await fits()
+  await page.unroute('**/api/alerts')
+  await page.setViewportSize(desktop)
+  console.log('OK: simulated retry, unknown and batch receipts, desktop and mobile')
   await btn('告警规则').click()
   await btn('暂停').click()
   await btn('启用').click()

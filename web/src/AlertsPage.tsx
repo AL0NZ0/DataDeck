@@ -356,6 +356,7 @@ export function AlertsPage({
                       </span>
                       <span>异常始于 {formatTime(e.since!)}</span>
                       {!!e.attempts && <span>已尝试 {e.attempts} 次</span>}
+                      {e.batchSize && e.batchSize > 1 && <span>上次合并 {e.batchSize} 条</span>}
                       {e.retryAt && <span>下次尝试 {formatTime(e.retryAt)}</span>}
                       <small>规则 ID {e.ruleId}</small>
                     </div>

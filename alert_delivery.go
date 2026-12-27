@@ -30,12 +30,12 @@ func (s *alertService) deliver() {
 		case <-tick.C:
 		}
 		for s.ctx.Err() == nil {
-			e, ok := s.nextDelivery(time.Now())
-			if !ok {
+			batch := s.nextDelivery(time.Now())
+			if len(batch) == 0 {
 				break
 			}
-			err := s.bot.send(s.ctx, e.message())
-			s.completeDelivery(e, time.Now(), err)
+			err := s.bot.send(s.ctx, batch.message())
+			s.completeDelivery(batch, time.Now(), err)
 		}
 	}
 }
@@ -72,14 +72,14 @@ func (s *alertService) checkDelivery(e *alertEvent, now time.Time) {
 	}
 }
 
-func (s *alertService) nextDelivery(now time.Time) (alertEvent, bool) {
+func (s *alertService) nextDelivery(now time.Time) noticeBatch {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	changed := false
-	var next alertEvent
+	var batch noticeBatch
 	for i := len(s.book.Events) - 1; i >= 0; i-- {
 		e := &s.book.Events[i]
-		if e.Delivery != "pending" {
+		if e.Delivery != "pending" || !batch.accepts(e) {
 			continue
 		}
 		s.checkDelivery(e, now)
@@ -90,23 +90,31 @@ func (s *alertService) nextDelivery(now time.Time) (alertEvent, bool) {
 		if e.RetryAt != nil && now.Before(*e.RetryAt) {
 			continue
 		}
-		next = *e
-		break
+		batch = append(batch, *e)
+		if len(batch) == maxNoticeBatch {
+			break
+		}
 	}
 	if changed {
 		_ = s.save(s.book)
 	}
-	return next, next.owner != nil
+	return batch
 }
 
-func (s *alertService) completeDelivery(job alertEvent, now time.Time, err error) {
+func (s *alertService) completeDelivery(batch noticeBatch, now time.Time, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	e := s.findEvent(job.ID)
-	if e == nil || e.Delivery != "pending" || e.owner != job.owner {
-		return
+	for _, job := range batch {
+		e := s.findEvent(job.ID)
+		if e == nil || e.Delivery != "pending" || e.owner != job.owner {
+			continue
+		}
+		before := e.Attempts
+		e.recordDelivery(now, err)
+		if e.Attempts > before {
+			e.BatchSize = len(batch)
+		}
 	}
-	e.recordDelivery(now, err)
 	_ = s.save(s.book)
 }
 

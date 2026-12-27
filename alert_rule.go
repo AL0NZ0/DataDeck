@@ -111,6 +111,7 @@ type alertEvent struct {
 	Error      string        `json:"error,omitempty"`
 	Attempts   int           `json:"attempts,omitempty"`
 	RetryAt    *time.Time    `json:"retryAt,omitempty"`
+	BatchSize  int           `json:"batchSize,omitempty"`
 	Unknown    bool          `json:"unknown,omitempty"`
 	owner      *alertRuntime // only set on pending events, never restored after a restart
 }
