@@ -163,7 +163,7 @@ func TestElasticsearchRestrictedGuards(t *testing.T) {
 	mysqlSrc := &source{Info: info{ID: "my1", Name: "my1", Kind: "mysql", Writable: true, Database: "app"}, db: &sql.DB{}}
 	mysqlDst := &source{Info: info{ID: "my2", Name: "my2", Kind: "mysql", Writable: true, Database: "dw"}, db: &sql.DB{}}
 
-	if isSQL(es) {
+	if es.supportsDB("syncTarget") {
 		t.Error("elasticsearch must not be treated as writable SQL")
 	}
 	if eligibleChange(es) {

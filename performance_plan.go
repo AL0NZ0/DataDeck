@@ -56,7 +56,7 @@ func (s *performanceService) explain(w http.ResponseWriter, r *http.Request) {
 
 func explainQuery(ctx context.Context, src *source, query string) ([]planNode, error) {
 	prefix := map[string]string{"sqlite": "EXPLAIN QUERY PLAN ", "postgres": "EXPLAIN (FORMAT JSON) ", "mysql": "EXPLAIN FORMAT=TRADITIONAL ", "clickhouse": "EXPLAIN "}[src.Info.Kind]
-	if prefix == "" {
+	if prefix == "" || !src.supportsDB("plan") {
 		return nil, errors.New("此连接不支持 SQL 执行计划")
 	}
 	stmt := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(query), ";"))

@@ -194,7 +194,7 @@ func (u teamUser) canQuery(src *source, q query) bool {
 		_, err := parseRocket(q.Text)
 		return err == nil
 	}
-	return validateCheckSQL(q.Text) == nil
+	return engineSupports(src.Info.Kind, "sql") && validateCheckSQL(q.Text) == nil
 }
 func (u teamUser) scoped() bool { return u.Name != "" && u.Role != "admin" }
 

@@ -97,9 +97,8 @@ const views: Partial<Record<Kind, View[]>> = {
     { id: 'documents', label: '集合与文档', hint: '选择集合后查看文档和索引。所有查询均为只读。' },
   ],
 }
-export const hasEnginePanel = (kind: Kind) => !!views[kind]
 type Props = { src: Source; openCommand: (src: Source, command: string) => void }
-export function EnginePanel({ src, openCommand }: Props) {
+export default function EnginePanel({ src, openCommand }: Props) {
   const tabs = views[src.kind] ?? []
   const [tab, setTab] = useState(tabs[0])
   const [detail, show] = useState<View>()

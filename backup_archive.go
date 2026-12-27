@@ -147,7 +147,7 @@ func chooseTables(ctx context.Context, src *source, scope string, items []select
 	if rocketKind(src) {
 		return nil, errRocketBackup
 	}
-	if !isSQL(src) {
+	if !src.supportsDB("backup") {
 		return nil, errors.New("请选择已连接的 SQL 库")
 	}
 	list, err := src.schema(ctx)

@@ -165,10 +165,6 @@ func validateClickHouseSyncTable(t table, target string) error {
 	return nil
 }
 
-func isSQL(s *source) bool {
-	return s != nil && s.db != nil && (s.Info.Kind == "mysql" || s.Info.Kind == "postgres" || s.Info.Kind == "sqlite")
-}
-
 // clickHouseKind reports whether s is a ClickHouse connection, with or
 // without an open handle.
 func clickHouseKind(s *source) bool {
@@ -240,7 +236,7 @@ func validReadPair(src, dst *source) error {
 	if rocketKind(src) || rocketKind(dst) {
 		return errRocketCompare
 	}
-	if !isSQL(src) || !isSQL(dst) {
+	if !src.supportsDB("compare") || !dst.supportsDB("compare") {
 		return errors.New("请连接两个 SQL 数据库")
 	}
 	if src == dst || src.Info.ID == dst.Info.ID || src.endpoint != "" && src.endpoint == dst.endpoint {
@@ -280,7 +276,7 @@ func validSyncReadPair(src, dst *source) error {
 	if rocketKind(src) || rocketKind(dst) {
 		return errRocketSync
 	}
-	if !isSQL(src) && !clickHouseSyncSource(src) || !isSQL(dst) {
+	if !src.supportsDB("syncSource") || !dst.supportsDB("syncTarget") {
 		return errors.New("请连接 SQL 或 ClickHouse 源库与 MySQL、PostgreSQL 或 SQLite 目标库")
 	}
 	if src == dst || src.Info.ID == dst.Info.ID || src.endpoint != "" && src.endpoint == dst.endpoint {
@@ -297,21 +293,6 @@ func validSyncReadPair(src, dst *source) error {
 func validSyncPair(src, dst *source) error {
 	if clickHouseKind(dst) {
 		return errClickHouseSyncTarget
-	}
-	if dorisKind(src) || dorisKind(dst) {
-		return errDorisSync
-	}
-	if elasticsearchKind(src) || elasticsearchKind(dst) {
-		return errElasticsearchSync
-	}
-	if mongodbKind(src) || mongodbKind(dst) {
-		return errMongoSync
-	}
-	if rabbitKind(src) || rabbitKind(dst) {
-		return errRabbitSync
-	}
-	if rocketKind(src) || rocketKind(dst) {
-		return errRocketSync
 	}
 	if err := validSyncReadPair(src, dst); err != nil {
 		return err

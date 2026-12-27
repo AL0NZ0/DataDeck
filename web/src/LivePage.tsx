@@ -1,6 +1,5 @@
-import { EnginePanel, hasEnginePanel } from './EnginePanel'
 import { supports } from './capabilities'
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import {
   Activity,
   ChartNoAxesColumn,
@@ -29,6 +28,8 @@ import { Transactions } from './Transactions'
 import { QueryPlan } from './QueryPlan'
 import './live.css'
 import './performance.css'
+
+const EnginePanel = lazy(() => import('./EnginePanel'))
 
 const notes: Record<Kind, string> = {
   mysql:
@@ -311,7 +312,7 @@ function LiveMonitor({
             kind === 'kafka' || kind === 'rabbitmq' || kind === 'rocketmq' ? '历史趋势' : '历史与容量',
           ],
           ...(['postgres', 'mysql'].includes(kind) ? [['tx', '锁与事务']] : []),
-          ...(hasEnginePanel(kind) ? [['engine', '引擎诊断']] : []),
+          ...(supports(kind, 'diagnostics') ? [['engine', '引擎诊断']] : []),
           ...(supports(kind, 'plan') ? [['plan', '执行计划']] : []),
         ].map(([key, title]) => (
           <button key={key} aria-pressed={mode === key} onClick={() => choose(key)}>
@@ -356,7 +357,11 @@ function LiveMonitor({
           </span>
         )}
       </div>
-      {mode === 'engine' && <EnginePanel src={source} openCommand={openCommand} />}
+      {mode === 'engine' && (
+        <Suspense fallback={<p role="status">正在加载引擎诊断…</p>}>
+          <EnginePanel key={source.id} src={source} openCommand={openCommand} />
+        </Suspense>
+      )}
       {mode === 'history' && <PerformanceHistory src={source} />}
       {mode === 'plan' && (
         <div className="perf-block sync-card">

@@ -290,20 +290,16 @@ type changeAssessment struct {
 }
 
 func directChangeKind(kind string) bool {
-	return kind == "clickhouse" || kind == "doris"
+	return engineSupports(kind, "direct")
 }
 func eligibleChange(s *source) bool {
-	if s == nil || s.db == nil || s.Info.Environment == "prod" {
+	if !s.supportsDB("change") || s.Info.Environment == "prod" {
 		return false
 	}
-	switch s.Info.Kind {
-	case "mysql", "postgres", "sqlite":
-		return (s.Info.Writable && !s.Info.Demo) || (s.Info.SyncOnly && s.writer != nil && s.Info.Demo)
-	case "clickhouse", "doris":
-		return s.Info.Writable && !s.Info.Demo
-	default:
-		return false
+	if s.Info.Demo {
+		return s.Info.Kind == "sqlite" && s.Info.SyncOnly && s.writer != nil
 	}
+	return s.Info.Writable
 }
 
 // Restoring a snapshot requires replacing all rows. Even a restrictive

@@ -78,49 +78,24 @@ func (v automationSpec) validate(a, b *source) error {
 	if _, err := v.Schedule.next(time.Now()); err != nil {
 		return err
 	}
-	if a != nil && a.Info.Kind == "elasticsearch" {
-		return errors.New("Elasticsearch 暂不支持自动化检查")
-	}
-	if a != nil && (a.Info.Kind == "mongodb" || a.Info.Kind == "rabbitmq" || a.Info.Kind == "rocketmq") {
-		return errors.New("MongoDB / RabbitMQ / RocketMQ 暂不支持自动化检查")
-	}
-	if b != nil && b.Info.Kind == "elasticsearch" {
-		if v.Kind == "compare" {
-			return errors.New("Elasticsearch 暂不支持数据比对")
-		}
-		return errors.New("Elasticsearch 暂不支持复制监控")
-	}
-	if b != nil && (b.Info.Kind == "mongodb" || b.Info.Kind == "rabbitmq" || b.Info.Kind == "rocketmq") {
-		if v.Kind == "compare" {
-			return errors.New("MongoDB / RabbitMQ / RocketMQ 暂不支持数据比对")
-		}
-		return errors.New("MongoDB / RabbitMQ / RocketMQ 暂不支持复制监控")
-	}
-	if a == nil || !isSQL(a) && a.Info.Kind != "clickhouse" && a.Info.Kind != "doris" {
-		if a != nil && a.Info.Kind == "kafka" {
-			return errors.New("Kafka 暂不支持自动化检查")
-		}
+	if a == nil || a.Info.Kind == "redis" || engineCapabilities[a.Info.Kind].Name == "" {
 		return errors.New("请先连接 SQL 数据源")
 	}
-	// ClickHouse connections support SQL checks only. Data comparison needs a
-	// repeatable-read snapshot and replication monitoring assumes MySQL or
-	// PostgreSQL roles, neither of which exists on ClickHouse.
-	if a.Info.Kind == "clickhouse" || b != nil && b.Info.Kind == "clickhouse" {
-		if v.Kind == "compare" {
-			return errors.New("ClickHouse 暂不支持数据比对")
+	if !engineSupports(a.Info.Kind, "sql") {
+		return errors.New(engineCapabilities[a.Info.Kind].Name + " 暂不支持自动化检查")
+	}
+	if a.db == nil && !directChangeKind(a.Info.Kind) {
+		return errors.New("请先连接 SQL 数据源")
+	}
+	if v.Kind == "compare" {
+		for _, src := range []*source{a, b} {
+			if src != nil && !engineSupports(src.Info.Kind, "compare") {
+				return errors.New(engineCapabilities[src.Info.Kind].Name + " 暂不支持数据比对")
+			}
 		}
 	}
-	if a.Info.Kind == "clickhouse" && v.Kind == "replication" {
-		return errors.New("ClickHouse 暂不支持复制监控")
-	}
-	// SelectDB / Doris follows the same restricted model: SQL checks only.
-	if a.Info.Kind == "doris" || b != nil && b.Info.Kind == "doris" {
-		if v.Kind == "compare" {
-			return errors.New("SelectDB / Doris 暂不支持数据比对")
-		}
-	}
-	if a.Info.Kind == "doris" && v.Kind == "replication" {
-		return errors.New("SelectDB / Doris 暂不支持复制监控")
+	if v.Kind == "replication" && !engineSupports(a.Info.Kind, "replication") {
+		return errors.New(engineCapabilities[a.Info.Kind].Name + " 暂不支持复制监控")
 	}
 	if v.Kind != "sql" && v.SQL != "" || v.Kind != "compare" && (v.Target != "" || len(v.Tables) > 0) {
 		return errors.New("任务参数与类型不一致")

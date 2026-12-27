@@ -156,7 +156,7 @@ func (b *backupService) sourceFor(plan backupPlan) *source {
 		if v.Name != plan.SourceName {
 			continue
 		}
-		if s := b.h.get(v.ID); isSQL(s) && s.identity == plan.Identity {
+		if s := b.h.get(v.ID); s.supportsDB("backup") && s.identity == plan.Identity {
 			return s
 		}
 	}

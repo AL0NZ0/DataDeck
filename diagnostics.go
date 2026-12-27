@@ -22,6 +22,10 @@ func diagnosticHandler(h *hub) http.HandlerFunc {
 			return
 		}
 		teamTarget(r, grantKey(src)[:12])
+		if !engineSupports(src.Info.Kind, "diagnostics") {
+			fail(w, http.StatusBadRequest, errors.New("当前引擎不支持此诊断视图"))
+			return
+		}
 		start := time.Now()
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
