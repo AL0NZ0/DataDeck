@@ -29,7 +29,8 @@ git log --graph --oneline --decorate --all -25
 - `team.go` 与 `team_http.go` 负责账号、会话、个人/团队模式、数据源授权与审计，入口为 `web/src/Team.tsx`。接口须经统一鉴权，成员接口须在服务端检查资产指纹，前端请求用 `api` 或 `apiFetch`。首次启动必须提供 `DATADECK_ADMIN_PASSWORD` 引导 `admin`；个人模式只允许 `admin` 登录、关闭成员接口，工单复核改为重新校验当前密码或审批口令。变更后运行 `make test team-smoke changes-smoke profiles-smoke smoke integration`，同时回归个人模式。
 - `access.go` 决定监听地址、HTTPS 和请求来源校验：默认回环 HTTP；设置 `DATADECK_BIND_IP`（具体 IPv4）后强制 HTTPS、校验 Host/Origin/TLS，并加载 `DATADECK_TLS_FILE` 或自动生成 `<sync-state>.https-<IP>.pem`（0600，到期或 IP 不符拒绝启动）。`-healthcheck` 必须携带与服务工作模式匹配的 `-sync-state`、`-port` 和环境变量；容器内加 `-container-network`。修改后运行 `make test smoke`，并同步 README、部署说明和健康检查命令。
 - `profiles.go` 管理已保存连接及启动重连，`profile_*.go` 处理加密存储、HTTP 和清单导入。资产入口在 `web/src/Sources.tsx`，与临时连接共用 `Dialogs.tsx`。修改后运行 `make profiles-smoke`。
-- `web/src/main.tsx` 管理导航、连接和工作台状态，`model.ts` 是通用类型及 API 客户端。`web/src/capabilities.ts` 统一维护引擎支持的任务和目标筛选，新增引擎要同步检查服务端权限和页面选择列表。功能页按名称与后端对应。`web/src/commands.json` 同时被前端和 Go 测试读取。
+- `web/src/engineCapabilities.json` 是 Go 和 TypeScript 共用的引擎名称和能力清单。注册连接、监控与告警分别见 `engine_connection.go`、`engine_monitoring.go`、`alert_catalog.go`。新增引擎时同步检查 `engine_capabilities_test.go` 以及成员权限，运行 `make test build engines-smoke adapters-integration`。Docker 的 Go 阶段需要复制这份 JSON。
+- `web/src/main.tsx` 管理导航、连接和工作台状态，`model.ts` 是通用类型及 API 客户端。`web/src/capabilities.ts` 根据共享清单和连接属性筛选可用任务及目标。功能页按名称与后端对应。`web/src/commands.json` 同时被前端和 Go 测试读取。
 - `web/static/logo.svg` 是源码。Vite 输出到 `web/static/app/` 后由 Go 内嵌，修改前端后必须重建二进制。浏览器回归在 `web/tests/`。
 - 镜像依赖 Dockerfile 和 .dockerignore 的输入白名单。新增源码目录或构建输入时同步更新，并在干净检出上验证。
 

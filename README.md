@@ -263,7 +263,7 @@ ClickHouse 与 SelectDB / Doris 不参与数据比对、修复和结构变更：
 - MySQL 检查连接、锁等待、长事务、慢查询累计次数、当前库前五大表、未用索引和复制线程。慢查询取自 `Slow_queries`，计数可能重置。复制状态见 [MySQL SHOW REPLICA STATUS](https://dev.mysql.com/doc/refman/8.4/en/show-replica-status.html)。
 - PostgreSQL 统计当前库运行至少 5 秒的活跃请求、锁等待、长事务、大表和未扫描的非唯一索引。主库查看有采样的最大 `replay_lag`，备库显示已接收未回放的 WAL 字节数。部分项目需 `pg_read_all_stats`，详见 [PostgreSQL 统计视图](https://www.postgresql.org/docs/16/monitoring-stats.html)。未使用索引需结合计数重置时间和完整业务周期核实，不应据此直接删除。
 - Redis 检查内存、连接、阻塞客户端、复制链路与慢日志条数。SQLite 示例检查完整性、外键、缺失主键、表和索引数及占用。
-- MongoDB 检查副本集状态、主节点、复制延迟（10 秒提示、60 秒异常）、慢操作（≥ 5 秒）、连接占用（80% / 95%）、当前库集合数量与数据大小；单机部署不适用副本集检查项。慢操作取自 `currentOp`，只返回计数，不读取文档内容、过滤条件或命令参数。
+- MongoDB 检查副本集状态、主节点成员编号、复制延迟（10 秒提示、60 秒异常）、慢操作（≥ 5 秒）、连接占用（80% / 95%）、当前库集合数量与数据大小；单机部署不适用副本集检查项。慢操作取自 `currentOp`，巡检只保留计数。缺少关键字段时显示缺样。
 - RabbitMQ 检查节点运行状态、资源告警、队列数量、连接数、消息积压（就绪 + 未确认，10000 条提示、100000 条异常）与 vhost 数量，数据来自 Management API；不读取消息正文。
 - RocketMQ 检查 Broker 数量、Topic 数量、消费组数量、消息总积压（10000 条提示、100000 条异常）、Broker 磁盘使用率（80% / 95%）与 Broker 版本。积压按 Broker 上报的已提交消费位点估算，尚无位点的消费组不计入；无运行时数据时显示「未采集」。
 - ClickHouse 检查运行中查询、当前执行至少 5 秒与 60 秒的查询数、当前库前五大表数据占用、未完成 Mutation、Replicated 表复制延迟与只读副本、`system.disks` 磁盘占用，以及连接占用（`system.processes` 相对 `max_concurrent_queries`）。不读取 `query_log` 历史；单机没有 Replicated 表时复制状态显示「无复制表」。
@@ -305,6 +305,7 @@ Elasticsearch 工作台仅接受受控的只读命令，查看完整范围和解
 - `make integration` 仅使用本地 Docker unix socket。默认使用 OrbStack 和已缓存的 mysql:8.4、postgres:16-alpine、redis:7-alpine。临时容器随机生成测试凭据、仅发布回环端口，验证结束后自动清理。可以用 DATADECK_TEST_DOCKER_CONTEXT 指定其他本地 context。
 - `make adapters-integration` 通过本地 Docker 临时启动 ClickHouse、Kafka、Elasticsearch、MongoDB、RabbitMQ，并回归 ClickHouse 到 MySQL 和 PostgreSQL 的预览建表、确认、全量写入和回读。仅用本机缓存的 `clickhouse/clickhouse-server:25.3-alpine`、`apache/kafka:3.9.0`、`docker.elastic.co/elasticsearch/elasticsearch:8.17.3`、`mongo:7`、`rabbitmq:3.13-management-alpine` 和上述 MySQL、PostgreSQL 镜像。每次使用随机回环端口，测试结束后清理。
 - `make smoke` 启动临时实例（随机引导密码、独立状态目录），使用无头 Edge 通过登录接口验证个人模式工作台，并用模拟连接检查 10 种外部引擎在各页面的可选范围。其余浏览器冒烟测试同样只操作示例库或隔离临时数据。可设置 `BROWSER_PATH` 指向其他 Chromium 可执行文件，截图留在 `web/test-results/`。
+- [引擎能力清单](web/src/engineCapabilities.json) 同时供前端和 Go 使用。新增引擎时在 [连接注册表](engine_connection.go) 实现打开、探测和释放，在 [监控适配器](engine_monitoring.go) 注册实时采样和巡检，在 [告警目录](alert_catalog.go) 定义指标、对象范围和缺样提示。调整能力后需要重新构建前端和 Go 程序，并同步 [功能和成员权限测试](engine_capabilities_test.go)。服务端仍会核实授权、资产身份、环境和二次确认。
 - [sources.go](sources.go) 管理连接及元数据（含 ClickHouse Native/HTTP、Kafka SASL/TLS、SelectDB / Doris、Elasticsearch Basic/TLS 与索引模式、MongoDB、RabbitMQ Management API、RocketMQ NameServer 协议），[execute.go](execute.go) 处理 SQL 与写确认，[elasticsearch.go](elasticsearch.go) 实现受控的 Elasticsearch 只读命令和 HTTP 客户端，[mongodb.go](mongodb.go) 与 [mongodb_parse.go](mongodb_parse.go) 实现 MongoDB 只读命令与解析，[rabbitmq.go](rabbitmq.go) 实现 RabbitMQ Management API 只读命令，[rocketmq.go](rocketmq.go) 与 [rocketmq_protocol.go](rocketmq_protocol.go) 实现 RocketMQ 只读管理命令和协议客户端，[export.go](export.go) 处理 SQL 引擎整表导出。[常用命令](web/src/commands.json) 由 Go 测试直接读取，在对应引擎上验证。
 - `make changes-smoke` 使用隔离演练库验证高危拦截、工单审批、错口令、执行确认、备份、回滚、工作台跳转、驳回及手机布局。`make integration` 在临时 MySQL、PostgreSQL 上验证执行后按备份恢复。
 - `make profiles-smoke` 用临时 PostgreSQL 验证资产录入、批量检测、生产只读保护、重启恢复、导入、移动端和跨页操作。`make integration` 在三个引擎上验证重启重连与暂停规则保持停用。
@@ -313,11 +314,11 @@ Elasticsearch 工作台仅接受受控的只读命令，查看完整范围和解
 - `make live-smoke` 在独立端口验证真实示例请求和速率、暂停恢复、切换、导出、图表和移动端布局，用浏览器内的固定数据复核三级锁链、耗时排序及权限提示。`make integration` 使用临时实例制造 InnoDB、PostgreSQL 锁等待和 Redis 客户端阻塞，检查脱敏与权限降级。
 - `make performance-smoke` 使用独立示例服务验证关页后采样、区间统计、工作台与监控页的计划解析、写语句拦截及移动端布局。长期曲线和容量预算使用合成数据。Go 测试覆盖窗口边界、计数重置、保留期限和重启恢复。`make integration` 在临时 MySQL 和 PostgreSQL 中触发真实死锁并验证计数。
 - `make live-postgres-smoke` 用独立服务、无头浏览器和本机 OrbStack 缓存的 PostgreSQL 16 镜像验证真实三级锁链。只在临时容器中准备测试数据、只读监控账号和统计扩展，核对 PID 顺序、空闲持锁者、事务锁角色、慢查询和脱敏结果。
-- [live.go](live.go) 负责限频、数值历史与速率计算，[live_sql.go](live_sql.go) 生成展示用 SQL 摘要。各引擎采集逻辑见 [MySQL](live_mysql.go)、[PostgreSQL](live_postgres.go)、[Redis](live_redis.go)、[SQLite](live_sqlite.go)、[ClickHouse](live_clickhouse.go)、[Kafka](live_kafka.go)、[SelectDB / Doris](live_doris.go)、[Elasticsearch](live_elasticsearch.go)、[MongoDB](live_mongodb.go)、[RabbitMQ](live_rabbitmq.go) 和 [RocketMQ](live_rocketmq.go)。
+- [live.go](live.go) 负责限频、数值历史与速率计算，[live_sql.go](live_sql.go) 生成展示用 SQL 摘要。各引擎采集逻辑见 [MySQL](live_mysql.go)、[PostgreSQL](live_postgres.go)、[Redis](live_redis.go)、[SQLite](live_sqlite.go)、[ClickHouse](live_clickhouse.go)、[Kafka](live_kafka.go)、[SelectDB / Doris](live_doris.go)、[Elasticsearch](elasticsearch.go)、[MongoDB](live_mongodb.go)、[RabbitMQ](live_rabbitmq.go) 和 [RocketMQ](live_rocketmq.go)。
 - `make` 会移除以下单独集成用例的启用开关或地址变量，避免误用本地已有的服务。需要单独验证时，在隔离测试实例上设置对应变量，直接运行 `go test -count=1 -race -run '^Test名称$' .`。测试会创建、修改和删除合成对象，不要指向业务环境。
   - [ClickHouse](clickhouse_integration_test.go) 使用 `DATADECK_TEST_CLICKHOUSE=1` 和 `DATADECK_TEST_CLICKHOUSE_NATIVE`、`_HTTP`、`_USER`、`_PASSWORD`、`_DB`。`TestClickHouseIntegration`、`TestClickHouseSyncIntegration`、`TestDirectClickHouseIntegration` 覆盖两种协议、隔离演练、审批后数据漂移及写入回读。
   - [Kafka](kafka_integration_test.go) 使用 `DATADECK_TEST_KAFKA=1` 和 `DATADECK_TEST_KAFKA_BROKER`。`TestKafkaIntegration` 会创建和清理随机主题，验证命令、写确认、扩分区、消息抽样、监控与权限。
-  - [Doris](doris_integration_test.go) 使用 `DATADECK_TEST_DORIS=1` 和 `DATADECK_TEST_DORIS_ADDR`、`_USER`、`_PASSWORD`。需要可用 FE、BE 和创建临时库的权限。`TestDorisIntegration`、`TestDirectDorisIntegration` 覆盖查询、导出、监控及 Unique Key 直写。
+  - [Doris](doris_integration_test.go) 使用 `DATADECK_TEST_DORIS=1` 和 `DATADECK_TEST_DORIS_ADDR`、`_USER`、`_PASSWORD`。需要可用 FE、BE 和创建临时库的权限。`TestDorisIntegration`、`TestDirectDorisIntegration` 覆盖查询、导出、监控及 Unique Key 直写。诊断回归还需回环地址，在同一隔离环境运行 `go test -tags=integration,adapters -race -count=1 -run '^TestDiagnosticDoris$' .`，会创建并清理临时库。
   - [Elasticsearch](elasticsearch_integration_test.go) 使用 `DATADECK_TEST_ES=1`、`DATADECK_TEST_ES_URL` 和可选 `_USER`、`_PASSWORD`。`TestElasticsearchIntegration` 创建并清理随机索引，验证映射、命令、监控及巡检。
   - [MongoDB](mongodb_test.go) 的 `TestMongoIntegration` 仅在指定 `DATADECK_TEST_MONGO_URI` 后运行，使用随机临时库。
   - [RabbitMQ](rabbitmq_test.go) 的 `TestRabbitIntegration` 需要 `DATADECK_TEST_RABBITMQ_URL`、`_USER`、`_PASS`，会创建并清理临时 vhost、队列和策略。
