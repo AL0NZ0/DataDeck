@@ -9,6 +9,7 @@ type Health = {
   issues: string[]
   checked: string
   uptimeSeconds: number
+  queue?: { inFlight: number; capacity: number; rejected: number }
   pending: number | null
   retrying: number | null
   tasks: { name: string; enabled: number; active: number; unavailable?: boolean }[]
@@ -65,6 +66,12 @@ export function PlatformHealth() {
         查询并发 {data.load.queries}/{data.load.queryLimit} · 导出并发 {data.load.exports}/
         {data.load.exportLimit} · 启动后累计限流 {data.load.rejected} 次
       </p>
+      {data.queue && (
+        <p className={data.queue.rejected ? 'warn' : ''}>
+          通知队列 {data.pending}/{data.queue.capacity} · 在途 {data.queue.inFlight} · 启动后累计拒绝{' '}
+          {data.queue.rejected} 条
+        </p>
+      )}
       <div className="platform-tasks">
         {data.tasks.map((t) => (
           <div key={t.name}>

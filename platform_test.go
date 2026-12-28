@@ -105,9 +105,9 @@ func TestPlatformProbes(t *testing.T) {
 
 func TestPlatformTasks(t *testing.T) {
 	now := time.Now()
-	h := &hub{alerts: &alertService{issue: "private-fixture", book: alertBook{Events: []alertEvent{
+	h := &hub{alerts: &alertService{issue: "private-fixture", book: alertBook{rejected: 4, Events: []alertEvent{{Delivery: "sent"}}, queue: []alertEvent{
 		{Delivery: "pending", RetryAt: &now, Name: "private-fixture"},
-		{Delivery: "pending"}, {Delivery: "sent"},
+		{Delivery: "pending", inFlight: true},
 	}}}, automation: &automationService{warning: "private-fixture", active: 2}}
 	h.changes = &changeService{records: []changeRecord{
 		{changeOrder: changeOrder{Status: "scheduled", Name: "private-fixture"}},
@@ -123,12 +123,12 @@ func TestPlatformTasks(t *testing.T) {
 		t.Fatal("wrong query and export counters")
 	}
 	data, _ := json.Marshal(out)
-	if out.Ready || *out.Pending != 2 || *out.Retrying != 1 || strings.Contains(string(data), "private-fixture") || out.Tasks[0].Active != 2 || out.Tasks[1].Enabled != 1 || out.Tasks[1].Active != 1 {
+	if out.Ready || out.Queue == nil || out.Queue.Capacity != maxQueuedNotices || out.Queue.Rejected != 4 || out.Queue.InFlight != 1 || *out.Pending != 2 || *out.Retrying != 1 || strings.Contains(string(data), "private-fixture") || out.Tasks[0].Active != 2 || out.Tasks[1].Enabled != 1 || out.Tasks[1].Active != 1 {
 		t.Fatal("unexpected platform metrics")
 	}
 	h.alerts.mu.Lock()
 	defer h.alerts.mu.Unlock()
-	if got := p.status(); got.Pending != nil || !got.Tasks[2].Unavailable {
+	if got := p.status(); got.Queue != nil || got.Pending != nil || !got.Tasks[2].Unavailable {
 		t.Fatal("busy scheduler reported zero")
 	}
 }

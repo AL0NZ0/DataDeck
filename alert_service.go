@@ -18,6 +18,11 @@ type alertBook struct {
 	Handling map[string]incidentHistory `json:"handling,omitempty"`
 	Rules    []alertRule                `json:"rules"`
 	Events   []alertEvent               `json:"events"`
+
+	// Process-local only. History rolls over independently and never replays
+	// notifications after restart. The oldest outstanding job comes first.
+	queue    []alertEvent
+	rejected uint64
 }
 
 type alertService struct {
@@ -92,6 +97,15 @@ func (s *alertService) stop() {
 }
 
 func (b *alertBook) add(e alertEvent) {
+	if e.Delivery == "pending" && e.owner != nil {
+		if len(b.queue) >= maxQueuedNotices {
+			b.rejected++
+			e.finishDelivery("failed", "告警通知队列已满，未发送")
+		} else {
+			b.queue = append(b.queue, e)
+			e.owner = nil
+		}
+	}
 	b.Events = append([]alertEvent{e}, b.Events[:min(len(b.Events), maxAlertEvents-1)]...)
 }
 
@@ -254,12 +268,12 @@ func (s *alertService) applyReadings(src *source, runs map[string]*alertRuntime,
 	s.prev[id] = alertValues(src.Info.Kind, s.prev[id], &sample)
 	changed := false
 	waiting := map[*alertRuntime]time.Time{}
-	for _, e := range s.book.Events {
-		if e.owner != nil && e.Action != "recovered" {
+	for _, e := range s.book.queue {
+		if e.Action != "recovered" {
 			waiting[e.owner] = e.Since
 		}
 	}
-	var pending []string
+	queued := len(s.book.queue)
 	for _, r := range s.book.Rules {
 		run := runs[r.ID]
 		if run == nil || s.runs[r.ID] != run {
@@ -276,7 +290,6 @@ func (s *alertService) applyReadings(src *source, runs map[string]*alertRuntime,
 		if e := r.evaluateSample(run, measurement, hasPending); e != nil {
 			if e.Delivery == "pending" {
 				e.owner = run
-				pending = append(pending, e.ID)
 			}
 			s.book.add(*e)
 			changed = true
@@ -286,15 +299,17 @@ func (s *alertService) applyReadings(src *source, runs map[string]*alertRuntime,
 		return
 	}
 	if err := s.save(s.book); err != nil {
-		for _, id := range pending {
-			if e := s.findEvent(id); e != nil {
+		// Only this sample's additions failed to persist. Preserve all
+		// previously accepted jobs, including an outstanding HTTP request.
+		for _, job := range s.book.queue[queued:] {
+			if e := s.findEvent(job.ID); e != nil {
 				e.finishDelivery("failed", s.issue)
 			}
 		}
+		s.book.queue = slices.Delete(s.book.queue, queued, len(s.book.queue))
 		return
 	}
-	// The event history is the bounded queue. Wakeups may coalesce.
-	if len(pending) > 0 {
+	if len(s.book.queue) > queued {
 		select {
 		case s.deliveries <- struct{}{}:
 		default:

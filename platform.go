@@ -35,14 +35,15 @@ type platformLoad struct {
 }
 
 type platformStatus struct {
-	Load     platformLoad   `json:"load"`
-	Ready    bool           `json:"ready"`
-	Uptime   int64          `json:"uptimeSeconds"`
-	Checked  time.Time      `json:"checked"`
-	Issues   []string       `json:"issues"`
-	Tasks    []platformTask `json:"tasks"`
-	Pending  *int           `json:"pending"`
-	Retrying *int           `json:"retrying"`
+	Load     platformLoad      `json:"load"`
+	Ready    bool              `json:"ready"`
+	Uptime   int64             `json:"uptimeSeconds"`
+	Checked  time.Time         `json:"checked"`
+	Issues   []string          `json:"issues"`
+	Tasks    []platformTask    `json:"tasks"`
+	Queue    *noticeQueueStats `json:"queue,omitempty"`
+	Pending  *int              `json:"pending"`
+	Retrying *int              `json:"retrying"`
 }
 
 type platformTask struct {
@@ -218,16 +219,13 @@ func (p *platformMonitor) status() platformStatus {
 		collect("告警采样", &s.mu, func(t *platformTask) {
 			t.Active = len(s.busy)
 			t.Enabled = len(s.runs)
-			pending, retrying := 0, 0
-			for _, e := range s.book.Events {
-				if e.Delivery == "pending" {
-					pending++
-					if e.RetryAt != nil {
-						retrying++
-					}
-				}
+			stats := s.queueStats()
+			out.Queue = &stats
+			// Keep the existing top-level counters for older clients.
+			out.Pending, out.Retrying = &stats.Pending, &stats.Retrying
+			if stats.Pending == stats.Capacity {
+				issue("告警通知队列已满")
 			}
-			out.Pending, out.Retrying = &pending, &retrying
 			if s.issue != "" {
 				issue("告警记录保存异常")
 			}

@@ -55,6 +55,7 @@ export type Alerts = {
   events: Incident[]
   serverTime: string
   warning?: string
+  queue?: { pending: number; retrying: number; inFlight: number; capacity: number; rejected: number }
   dingTalk: { configured: boolean; error?: string }
 }
 
@@ -230,6 +231,7 @@ export function AlertForm({
             <p>
               同一连接同轮采样的同类通知每批最多合并 10 条，本机限流时等待可用额度。遇到临时拒绝最多尝试 3
               次，超过 5 分钟或回执不明时停止补发。
+              {data.queue && `队列最多容纳 ${data.queue.capacity} 条通知，满时新通知记为发送失败。`}
             </p>
           )}
           {rule?.enabled && <p>保存后重新计时，正在告警的事件会标记为结束。</p>}

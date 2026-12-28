@@ -114,6 +114,7 @@ type alertEvent struct {
 	BatchSize  int           `json:"batchSize,omitempty"`
 	Unknown    bool          `json:"unknown,omitempty"`
 	owner      *alertRuntime // only set on pending events, never restored after a restart
+	inFlight   bool
 }
 
 func (r alertRule) muted(now time.Time) bool { return r.MutedUntil != nil && now.Before(*r.MutedUntil) }

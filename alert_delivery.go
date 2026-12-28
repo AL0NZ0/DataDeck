@@ -2,13 +2,36 @@ package main
 
 import (
 	"errors"
+	"slices"
 	"time"
 )
 
 const (
 	maxNoticeAttempts = 3
 	maxNoticeAge      = 5 * time.Minute
+	maxQueuedNotices  = 4 * maxAlertRules
 )
+
+type noticeQueueStats struct {
+	Pending  int    `json:"pending"`
+	Retrying int    `json:"retrying"`
+	InFlight int    `json:"inFlight"`
+	Capacity int    `json:"capacity"`
+	Rejected uint64 `json:"rejected"`
+}
+
+// Caller holds s.mu. Pending includes jobs in the current request.
+func (s *alertService) queueStats() noticeQueueStats {
+	out := noticeQueueStats{Pending: len(s.book.queue), Capacity: maxQueuedNotices, Rejected: s.book.rejected}
+	for _, e := range s.book.queue {
+		if e.inFlight {
+			out.InFlight++
+		} else if e.RetryAt != nil {
+			out.Retrying++
+		}
+	}
+	return out
+}
 
 func (e *alertEvent) finishDelivery(state, reason string) {
 	e.Delivery = state
@@ -80,45 +103,66 @@ func (s *alertService) nextDelivery(now time.Time) noticeBatch {
 	defer s.mu.Unlock()
 	changed := false
 	var batch noticeBatch
-	for i := len(s.book.Events) - 1; i >= 0; i-- {
-		e := &s.book.Events[i]
-		if e.Delivery != "pending" || !batch.accepts(e) {
+	for i := range s.book.queue {
+		e := &s.book.queue[i]
+		if e.inFlight || !batch.accepts(e) {
 			continue
 		}
 		s.checkDelivery(e, now)
 		if e.Delivery != "pending" {
+			s.updateReceipt(*e)
 			changed = true
 			continue
 		}
 		if e.RetryAt != nil && now.Before(*e.RetryAt) {
 			continue
 		}
+		e.inFlight = true
 		batch = append(batch, *e)
 		if len(batch) == maxNoticeBatch {
 			break
 		}
 	}
 	if changed {
-		_ = s.save(s.book)
+		s.saveDeliveries()
 	}
 	return batch
+}
+
+// An old event may already have rolled out of the audit history. Its
+// receipt must still update the incident and the next reminder deadline.
+func (s *alertService) updateReceipt(e alertEvent) {
+	if history := s.findEvent(e.ID); history != nil {
+		e.owner = nil
+		*history = e
+	}
+}
+
+func (s *alertService) saveDeliveries() {
+	s.book.queue = slices.DeleteFunc(s.book.queue, func(e alertEvent) bool { return e.Delivery != "pending" })
+	_ = s.save(s.book)
 }
 
 func (s *alertService) completeDelivery(batch noticeBatch, now time.Time, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, job := range batch {
-		e := s.findEvent(job.ID)
-		if e == nil || e.Delivery != "pending" || e.owner != job.owner {
+		i := slices.IndexFunc(s.book.queue, func(e alertEvent) bool {
+			return e.inFlight && e.ID == job.ID && e.owner == job.owner
+		})
+		if i < 0 {
 			continue
 		}
+		e := &s.book.queue[i]
+		e.inFlight = false
 		before := e.Attempts
 		e.recordDelivery(now, err)
 		if e.Attempts > before {
 			e.BatchSize = len(batch)
 		}
+		s.updateReceipt(*e)
 	}
-	_ = s.save(s.book)
+	s.saveDeliveries()
 }
 
 func (e *alertEvent) recordDelivery(now time.Time, err error) {

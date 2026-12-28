@@ -167,6 +167,11 @@ export function AlertsPage({
         )}
         {data && (
           <>
+            {data.queue && data.queue.rejected > 0 && (
+              <p className="alert-error" role="alert">
+                本次启动以来，已有 {data.queue.rejected} 条钉钉通知因队列已满未能发送。
+              </p>
+            )}
             <div className="alert-counts">
               {counts.map(({ label, icon: Icon, match }) => (
                 <button
@@ -211,6 +216,12 @@ export function AlertsPage({
                 <RefreshCw size={16} />
               </button>
             </div>
+            {data.queue && data.queue.pending > 0 && (
+              <p className="alert-line" role="status">
+                钉钉通知队列 {data.queue.pending}/{data.queue.capacity} 条，正在发送 {data.queue.inFlight}{' '}
+                条，等待重试 {data.queue.retrying} 条
+              </p>
+            )}
             {!events &&
               visible.map((r) => {
                 const { test, reading } = condition(data, r)
