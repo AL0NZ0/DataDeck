@@ -56,11 +56,13 @@ docker compose -p datadeck exec -T datadeck datadeck -readycheck -container-netw
 - `.env` 可选配置[钉钉告警](../README.md#钉钉失败告警)和[对象存储](../README.md#归档保管与-s3--minio)。未使用的整组变量留空。配置可被有 Docker 权限的用户读取，避免在日志中打印环境或展开后的 Compose 配置。
 - 数据保存在命名卷 `datadeck_state`，挂载到 `/data`。默认 UID/GID 均为 10001，镜像根文件系统只读。停止可用 `docker compose -p datadeck down`，不要附加删除卷的参数。更换项目名会选用另一份卷。
 
+默认 Linux 单机还可选用[Compose 离线状态备份](STATE_BACKUP.md#docker-compose-单机)。仅在获批的停机窗口启用。该工具会按完整容器 ID 停止和恢复原实例，依赖 Docker 套接字权限。未在部署主机验证。回退时先停用备份定时器，等待维护任务结束并核实原实例健康，保留快照。
+
 升级前暂停任务、停止服务并备份卷。回滚时恢复旧提交对应的 Compose 配置和镜像标签，执行 `docker compose -p datadeck up -d --no-build --pull never --wait`。如果旧程序不兼容当前数据，先在停机状态恢复升级前的整份卷。不要对共享目录并发运行新旧版本。回退到不支持登录的旧版前必须关闭端口发布、清除 `DATADECK_BIND_IP` 并保持隔离，仅通过 SSH 隧道按旧流程访问。
 
 ## Linux systemd
 
-可选的[定时状态备份与隔离演练](STATE_BACKUP.md)仅支持下述单机布局。定时器默认关闭，每次会停服复制。启用前须确认维护窗口和回退方式。
+可选的[定时状态备份与隔离演练](STATE_BACKUP.md)支持默认 Compose 单机（Linux 本机 rootful Docker、默认数据目录及 `datadeck_state` 命名卷）和下述原生 systemd 单机布局。两者各有独立单元和快照目录。定时器默认关闭，每次会停服复制。启用前须确认维护窗口和回退方式。
 
 适用于支持 DynamicUser 和 StateDirectory 的 systemd 主机。使用目标架构和兼容 glibc 的 Linux 构建机，准备 Go、GCC、make、Node 和 npm。macOS 二进制不可直接复制到 Linux。以下为未在目标机执行的首次安装示例。升级时先停止服务并保留旧二进制、单元、配置和状态目录。
 

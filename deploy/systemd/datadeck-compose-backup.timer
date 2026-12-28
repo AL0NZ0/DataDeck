@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily DataDeck Compose maintenance window for offline state backup
+
+[Timer]
+OnCalendar=*-*-* 03:35:00
+AccuracySec=1min
+Persistent=false
+Unit=datadeck-compose-backup.service
+
+[Install]
+WantedBy=timers.target

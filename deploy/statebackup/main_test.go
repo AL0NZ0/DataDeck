@@ -55,7 +55,7 @@ func fixture(t *testing.T) (job, *mockService) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	must(t, err)
 	service := &mockService{state: "active"}
-	j := job{filepath.Join(base, "state"), filepath.Join(base, "vault"), filepath.Join(base, "run", "restart"), service.control}
+	j := job{state: filepath.Join(base, "state"), vault: filepath.Join(base, "vault"), marker: filepath.Join(base, "run", "restart"), control: service.control}
 	for _, path := range []string{j.state, j.vault, filepath.Dir(j.marker), filepath.Join(j.state, "backups"), filepath.Join(j.state, "sync.json.inspection")} {
 		must(t, os.Mkdir(path, 0700))
 	}

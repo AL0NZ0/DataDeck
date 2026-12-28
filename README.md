@@ -318,7 +318,7 @@ Elasticsearch 工作台仅接受受控的只读命令，查看完整范围和解
 
 ## 平台状态备份
 
-[离线备份与隔离恢复演练](deploy/STATE_BACKUP.md)仅适用于仓库提供的 Linux systemd 单实例布局。默认关闭，启用后在维护窗口短暂停服，复制包含密钥、SQLite 和本地归档的完整状态目录，拉起服务后校验副本。默认按主机时间每天 03:35 执行，保留最近 7 份。快照包含敏感数据，应放在加密文件系统。使用 Compose 或 Kubernetes 时请继续按[部署说明](deploy/README.md)备份完整状态卷。
+[离线备份与隔离恢复演练](deploy/STATE_BACKUP.md)支持仓库提供的 Linux 原生 systemd 单实例和默认 Docker Compose 单机布局（本地 rootful Docker 默认数据目录及命名卷，分别使用独立的 systemd 定时器）。默认关闭，启用后在维护窗口短暂停服，复制包含密钥、SQLite 和本地归档的完整状态目录，拉起服务后校验副本。默认按主机时间每天 03:35 执行，保留最近 7 份。快照包含敏感数据，应放在加密文件系统。使用非默认 Compose 布局或 Kubernetes 时请继续按[部署说明](deploy/README.md)备份完整状态卷。
 
 ## 验证与扩展
 

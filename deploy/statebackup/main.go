@@ -1,7 +1,7 @@
 //go:build linux || darwin
 
-// Command statebackup is an opt-in, offline backup for the Linux systemd
-// deployment. It has no dependency on the server or its startup hooks.
+// Command statebackup is an opt-in, offline backup for Linux systemd
+// and Compose deployments. It has no dependency on the server or its startup hooks.
 package main
 
 import (
@@ -29,12 +29,13 @@ const (
 type job struct {
 	state, vault, marker string
 	control              func(string) (string, error)
+	docker               *dockerHost
 }
 
 var (
 	idPattern  = regexp.MustCompile(`^datadeck-[0-9]{8}T[0-9]{6}\.[0-9]{9}Z-[a-f0-9]{64}$`)
 	errRestart = errors.New("原服务恢复失败，请立即核对 datadeck.service")
-	errUsage   = errors.New("用法：datadeck-state-backup backup <保留份数 1–365> | drill <快照名> | recover")
+	errUsage   = errors.New("用法：datadeck-state-backup [compose] backup <保留份数 1–365> | drill <快照名> | recover")
 )
 
 func main() {
@@ -43,8 +44,13 @@ func main() {
 		fmt.Fprintln(os.Stderr, "仅允许在 Linux 主机上由 root 执行")
 		os.Exit(1)
 	}
-	j := job{stateDir, vaultDir, restartMarker, systemctl}
-	if err := j.run(os.Args[1:]); err != nil {
+	args := os.Args[1:]
+	j := job{state: stateDir, vault: vaultDir, marker: restartMarker, control: systemctl}
+	if len(args) > 0 && args[0] == "compose" {
+		j = composeJob()
+		args = args[1:]
+	}
+	if err := j.run(args); err != nil {
 		// Only run's fixed diagnostics are safe for the journal.
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -139,8 +145,12 @@ func (j job) resume() error {
 	if os.IsNotExist(err) {
 		return nil
 	}
-	if err != nil || !info.Mode().IsRegular() || !privateDir(filepath.Dir(j.marker)) || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-		return errRestart
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || !privateDir(filepath.Dir(j.marker)) ||
+		info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) || info.Sys().(*syscall.Stat_t).Nlink != 1 {
+		return errors.New("恢复标记无效，请立即核对原服务")
+	}
+	if j.docker != nil {
+		return j.resumeCompose(info)
 	}
 	if _, err := j.control("start"); err != nil || !j.active("active") || os.Remove(j.marker) != nil {
 		return errRestart
@@ -159,6 +169,9 @@ func (j job) offline(dest string) (files manifest, err error) {
 		if info, err := os.Lstat(filepath.Join(src, name)); err != nil || !info.Mode().IsRegular() {
 			return nil, errors.New("状态目录缺少必需的 SQLite 文件")
 		}
+	}
+	if j.docker != nil {
+		return j.offlineCompose(dest)
 	}
 	if !j.active("active") {
 		return nil, errors.New("原服务未在运行，已取消备份")

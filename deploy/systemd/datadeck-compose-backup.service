@@ -1,0 +1,26 @@
+[Unit]
+Description=DataDeck offline Compose state backup and isolated recovery drill
+After=local-fs.target docker.service
+RequiresMountsFor=/var/backups/datadeck-compose
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/datadeck-state-backup compose backup 7
+ExecStopPost=/usr/local/libexec/datadeck-state-backup compose recover
+TimeoutStartSec=30min
+TimeoutStopSec=5min
+RuntimeDirectory=datadeck-compose-backup
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=-/var/backups/datadeck-compose
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
