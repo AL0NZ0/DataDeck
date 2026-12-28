@@ -30,6 +30,8 @@
 3. 需要在防火墙和云安全组中只允许受控管理网段访问该端口。不要重新映射到其他网卡，也不要在前方配置无鉴权的明文反向代理。登录 Cookie 在该模式下自动带 `Secure` 标记，必须使用 HTTPS 访问。
 4. 健康检查要使用相同环境变量和 `-sync-state`：执行 `datadeck -healthcheck [-port N] -sync-state <同一路径>`，Compose 加 `-container-network`。HTTP 回环模式只检查 `http://127.0.0.1:<端口>/healthz`；指定 `DATADECK_BIND_IP` 后会校验对应证书并请求 `https://<BIND_IP>:<端口>/healthz`，需要读取证书文件的权限。
 
+`-healthcheck` 用于存活检查，`-readycheck` 用于就绪检查，两者使用相同的端口、网络模式、TLS 和状态参数。就绪探针 `GET /readyz` 返回 204 或 503，不输出细节。它检查本机状态目录访问权限、两个 SQLite 文件的权限和身份以及关键表读取。结果缓存 2 秒，外部数据库宕机不会阻止平台排障。磁盘余量及实际写入故障需结合主机监控和管理员首页检查。Kubernetes 模板仅将 readiness 切至 `-readycheck`。程序回退时一并还原旧探针参数，避免旧版本无法识别。以下部署变更未在目标环境执行。
+
 ## Docker Compose
 
 安装 Docker Engine 和支持 `--wait` 的 Compose 插件。本机已验证 Compose v5。检查 Docker context 指向预期本机后执行。示例用固定项目名保持卷名稳定，macOS OrbStack 可在每条 docker 命令上加 `--context orbstack`。
@@ -43,6 +45,7 @@ docker compose -p datadeck config --quiet
 docker compose -p datadeck up -d --build --wait
 docker compose -p datadeck ps
 docker compose -p datadeck exec -T datadeck datadeck -healthcheck -container-network -sync-state /data/sync.json
+docker compose -p datadeck exec -T datadeck datadeck -readycheck -container-network -sync-state /data/sync.json
 ```
 
 打开 [本机工作台](http://127.0.0.1:7788)，以 `admin` 和初始引导密码登录。默认只发布到宿主机回环，`DATADECK_PORT` 控制宿主机端口。如 7788 已被本地开发进程占用，改为其他空闲的非特权端口；容器内部端口固定为 7788，容器内健康检查始终检查内部 7788，不随 `DATADECK_PORT` 变化。Compose 显式开启 `-container-network` 供端口转发，容器网络内其他进程也能访问，不要把不可信容器接入此网络。直接运行二进制和 Kubernetes 模板都保留回环监听。

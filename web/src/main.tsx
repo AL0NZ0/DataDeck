@@ -1,5 +1,5 @@
 import { supports } from './capabilities'
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   Bell,
@@ -50,7 +50,6 @@ import {
 import { Editor, EditorHandle } from './Editor'
 import { Explorer } from './Explorer'
 import { SyncPage } from './SyncPage'
-import { OpsHome } from './OpsHome'
 import { BackupPage } from './BackupPage'
 import { InspectionPage } from './InspectionPage'
 import { AlertsPage } from './AlertsPage'
@@ -83,6 +82,8 @@ import {
 import commands from './commands.json'
 import './style.css'
 import { LoginGate, TeamPage, Account, Identity } from './Team'
+
+const OpsHome = lazy(async () => ({ default: (await import('./OpsHome')).OpsHome }))
 
 const isCommandKind = (kind?: Source['kind']) => !!kind && !supports(kind, 'sql')
 
@@ -806,15 +807,17 @@ function App({ identity }: { identity: Identity }) {
         </div>
       </main>
       {page === 'overview' && identity.role === 'admin' && (
-        <OpsHome
-          sources={sources}
-          open={(where, id) => {
-            setTarget('')
-            focusItem({ page: where, id })
-            if (where === 'live') setLiveSource(id ?? '')
-            setPage(where)
-          }}
-        />
+        <Suspense fallback={<p role="status">正在加载运维首页…</p>}>
+          <OpsHome
+            sources={sources}
+            open={(where, id) => {
+              setTarget('')
+              focusItem({ page: where, id })
+              if (where === 'live') setLiveSource(id ?? '')
+              setPage(where)
+            }}
+          />
+        </Suspense>
       )}
       {page === 'team' && <TeamPage user={identity} />}
       {page === 'changes' && (

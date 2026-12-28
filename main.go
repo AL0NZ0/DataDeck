@@ -27,6 +27,7 @@ var assets embed.FS
 func main() {
 	port := flag.Int("port", 7788, "local HTTP port")
 	bridge := flag.Bool("container-network", false, "listen inside a container with host port publishing")
+	ready := flag.Bool("readycheck", false, "check local storage readiness and exit")
 	check := flag.Bool("healthcheck", false, "check a running local instance and exit")
 	backupDir := flag.String("backup-dir", "", "private archive and catalog directory")
 	state := flag.String("sync-state", "", "sync state path (default .datadeck/sync-PORT.json)")
@@ -39,8 +40,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if *check {
-		if err := access.probe(*port); err != nil {
+	if *check || *ready {
+		path := "/healthz"
+		if *ready {
+			path = "/readyz"
+		}
+		if err := access.probePath(*port, path); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -160,6 +165,7 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 func handler(h *hub) http.Handler {
 	mux := http.NewServeMux()
 	h.team.routes(h, mux)
+	(&platformMonitor{h: h, started: time.Now()}).routes(mux)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})

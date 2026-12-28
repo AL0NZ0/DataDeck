@@ -51,6 +51,10 @@ async function dashboard(page, origin) {
   const counts = async () => page.locator('.ops-metric strong').allTextContents()
   await page.goto(origin + '/#overview')
   await ready()
+  assert.equal((await page.request.get(origin + '/readyz')).status(), 204)
+  await page.getByText('平台就绪', { exact: true }).click()
+  await page.locator('.platform-tasks').getByText('告警采样').waitFor()
+  await page.getByText('平台就绪', { exact: true }).click()
   assert.deepEqual(await counts(), ['—', '—', '—', '—', '0'])
   await section('慢查询')
     .getByText(/无耗时样本/)
@@ -232,7 +236,7 @@ async function access(page, origin) {
     (session) => sessionStorage.setItem('dd:session', session),
     reader['X-DataDeck-Session'],
   )
-  const restricted = ['alerts', 'sync', 'changes', 'backups', 'performance/shop_demo']
+  const restricted = ['platform/status', 'alerts', 'sync', 'changes', 'backups', 'performance/shop_demo']
   const requests = []
   page.on('request', (req) => requests.push(new URL(req.url()).pathname.slice(5)))
   await page.goto(origin + '/#overview')

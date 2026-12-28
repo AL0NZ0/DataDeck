@@ -22,6 +22,7 @@ import {
   syncSummary,
   type Summary,
 } from './OpsHome.data'
+import { PlatformHealth } from './PlatformHealth'
 import './OpsHome.css'
 
 const panels = [
@@ -97,6 +98,7 @@ export function OpsHome({ sources, open }: Props) {
             刷新概览
           </button>
         </header>
+        <PlatformHealth key={stamp} />
         <div className="ops-grid">
           {panels.map(({ page, title, unit, icon: Icon, hint }) => {
             const result = readings[page]

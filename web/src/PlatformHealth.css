@@ -1,0 +1,56 @@
+.platform-health {
+  margin: 0 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: white;
+  color: var(--secondary);
+  font-size: 13px;
+  padding: 12px 16px;
+}
+.platform-health summary,
+.platform-toggle {
+  display: flex;
+  align-items: center;
+  gap: 9px 16px;
+  flex-wrap: wrap;
+  cursor: pointer;
+  list-style: none;
+}
+.platform-health summary::-webkit-details-marker {
+  display: none;
+}
+.platform-health strong,
+.platform-health summary > svg {
+  color: #157958;
+}
+.platform-health .warn {
+  color: var(--red);
+}
+.platform-toggle {
+  margin-left: auto;
+  gap: 5px;
+  color: var(--blue);
+}
+.platform-health[open] .platform-toggle svg {
+  transform: rotate(180deg);
+}
+.platform-tasks {
+  margin-top: 14px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 127px), 1fr));
+  gap: 9px;
+}
+.platform-tasks div {
+  background: #f6f8fb;
+  padding: 10px;
+  border-radius: 8px;
+}
+.platform-tasks b {
+  display: block;
+  margin-bottom: 5px;
+  color: var(--text);
+}
+.platform-health p {
+  margin: 10px 0 0;
+  line-height: 1.6;
+}

@@ -139,6 +139,10 @@ func createLocalCertificate(path, ip string) error {
 	return file.Sync()
 }
 func (c accessConfig) probe(port int) error {
+	return c.probePath(port, "/healthz")
+}
+
+func (c accessConfig) probePath(port int, path string) error {
 	client := &http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	host := "127.0.0.1"
 	if c.ip != "" {
@@ -154,7 +158,7 @@ func (c accessConfig) probe(port int) error {
 		}
 	}
 	defer client.CloseIdleConnections()
-	req, err := http.NewRequest("GET", c.scheme()+"://"+net.JoinHostPort(host, strconv.Itoa(port))+"/healthz", nil)
+	req, err := http.NewRequest("GET", c.scheme()+"://"+net.JoinHostPort(host, strconv.Itoa(port))+path, nil)
 	if err != nil {
 		return err
 	}

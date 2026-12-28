@@ -236,7 +236,7 @@ func (s *teamService) serve(mux *http.ServeMux, w http.ResponseWriter, r *http.R
 	}
 	_, route := mux.Handler(r)
 	switch route {
-	case "GET /", "GET /healthz", "GET /logo.svg", "GET /api/team/session":
+	case "GET /", "GET /healthz", "GET /readyz", "GET /logo.svg", "GET /api/team/session":
 		mux.ServeHTTP(w, r)
 		return
 	}
