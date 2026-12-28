@@ -26,7 +26,16 @@ type platformMonitor struct {
 	teamFile, historyFile os.FileInfo
 }
 
+type platformLoad struct {
+	Queries     int32  `json:"queries"`
+	QueryLimit  int    `json:"queryLimit"`
+	Exports     int32  `json:"exports"`
+	ExportLimit int    `json:"exportLimit"`
+	Rejected    uint64 `json:"rejected"`
+}
+
 type platformStatus struct {
+	Load     platformLoad   `json:"load"`
 	Ready    bool           `json:"ready"`
 	Uptime   int64          `json:"uptimeSeconds"`
 	Checked  time.Time      `json:"checked"`
@@ -126,6 +135,11 @@ func (p *platformMonitor) status() platformStatus {
 		out.Tasks = append(out.Tasks, t)
 	}
 	h := p.h
+	out.Load = platformLoad{
+		Queries: h.workload.queries.Load(), QueryLimit: maxActiveQueries,
+		Exports: h.workload.exports.Load(), ExportLimit: maxActiveExports,
+		Rejected: h.workload.rejected.Load(),
+	}
 	if s := h.jobs; s != nil {
 		collect("数据同步", &s.mu, func(t *platformTask) {
 			warning := false

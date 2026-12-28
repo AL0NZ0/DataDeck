@@ -115,7 +115,13 @@ func TestPlatformTasks(t *testing.T) {
 		{changeOrder: changeOrder{Status: "approved"}},
 	}}
 	p := &platformMonitor{h: h, started: now}
+	h.workload.queries.Store(2)
+	h.workload.exports.Store(1)
+	h.workload.rejected.Store(3)
 	out := p.status()
+	if out.Load.Queries != 2 || out.Load.Exports != 1 || out.Load.Rejected != 3 || out.Load.QueryLimit != maxActiveQueries || out.Load.ExportLimit != maxActiveExports {
+		t.Fatal("wrong query and export counters")
+	}
 	data, _ := json.Marshal(out)
 	if out.Ready || *out.Pending != 2 || *out.Retrying != 1 || strings.Contains(string(data), "private-fixture") || out.Tasks[0].Active != 2 || out.Tasks[1].Enabled != 1 || out.Tasks[1].Active != 1 {
 		t.Fatal("unexpected platform metrics")

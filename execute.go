@@ -5,9 +5,11 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -246,6 +248,51 @@ func (s *source) withRows(ctx context.Context, stmt string, consume func(*sql.Ro
 	return consume(rows)
 }
 
+// Scanning into *any would clone every byte slice, including very large
+// BLOBs, before the result budget could reject the row. A Scanner can
+// inspect the driver's borrowed bytes first. Retain only owned strings.
+var errResultCell = errors.New("单行超过 8 MiB，请缩小查询范围")
+
+type resultCell struct {
+	dest      *any
+	remaining *int
+}
+
+func (c *resultCell) Scan(value any) error {
+	switch v := value.(type) {
+	case []byte:
+		if len(v) > *c.remaining {
+			return errResultCell
+		}
+		*c.remaining -= len(v)
+		value = string(v)
+	case string:
+		if len(v) > *c.remaining {
+			return errResultCell
+		}
+		*c.remaining -= len(v)
+	}
+	*c.dest = value
+	return nil
+}
+
+func resultScanner(columns int) func(*sql.Rows, []any, int) error {
+	var remaining int
+	cells := make([]resultCell, columns)
+	ptrs := make([]any, columns)
+	for i := range cells {
+		cells[i].remaining = &remaining
+		ptrs[i] = &cells[i]
+	}
+	return func(rows *sql.Rows, values []any, budget int) error {
+		remaining = budget
+		for i := range values {
+			cells[i].dest = &values[i]
+		}
+		return rows.Scan(ptrs...)
+	}
+}
+
 func (out *result) collect(rows *sql.Rows, limit int) error {
 	types, err := rows.ColumnTypes()
 	if err != nil {
@@ -257,17 +304,18 @@ func (out *result) collect(rows *sql.Rows, limit int) error {
 	for _, col := range types {
 		out.Columns = append(out.Columns, field{Name: col.Name(), Type: col.DatabaseTypeName()})
 	}
+	scan := resultScanner(len(types))
 	for rows.Next() {
 		if len(out.Rows) >= limit {
 			out.Truncated = true
 			break
 		}
 		vals := make([]any, len(types))
-		ptrs := make([]any, len(types))
-		for i := range ptrs {
-			ptrs[i] = &vals[i]
-		}
-		if err = rows.Scan(ptrs...); err != nil {
+		if err = scan(rows, vals, maxResultBytes-out.bytes); err != nil {
+			if errors.Is(err, errResultCell) {
+				out.Truncated = true
+				break
+			}
 			return err
 		}
 		if !out.add(vals, limit) {
@@ -275,20 +323,128 @@ func (out *result) collect(rows *sql.Rows, limit int) error {
 		}
 	}
 	if len(out.Rows) == 0 && out.Truncated {
-		return errors.New("单行超过 8 MiB，请缩小查询范围")
+		return errResultCell
 	}
 	return rows.Err()
 }
 
 func (out *result) add(row []any, limit int) bool {
-	if len(out.Rows) >= limit {
+	if len(out.Rows) >= min(limit, maxQueryRows) || len(row) > 512 {
 		out.Truncated = true
 		return false
 	}
+	if out.bytes == 0 {
+		out.bytes = columnCost(out.Columns)
+	}
+	cost, ok := prepareCells(row, maxResultBytes-out.bytes, true)
+	if !ok {
+		out.Truncated = true
+		return false
+	}
+	out.bytes += cost
+	out.Rows = append(out.Rows, row)
+	return true
+}
+
+func columnCost(cols []field) int {
+	// Include the result envelope, field keys and possible primary/generated flags.
+	n := 512
+	for _, col := range cols {
+		n += 80 + encodedSize(col.Name) + encodedSize(col.Type)
+		if n > maxResultBytes {
+			break
+		}
+	}
+	return n
+}
+
+// Bound the default JSON encoder's escapes before allocating encoded data.
+func encodedSize(s string) int {
+	n := len(s)
+	if n > maxResultBytes {
+		return n
+	}
+	for _, ch := range s {
+		switch ch {
+		case '"', '\\', '\n', '\r', '\t', '\f', '\b':
+			n++
+		case '\u2028', '\u2029':
+			n += 3
+		case '&', '<', '>':
+			n += 5
+		default:
+			if ch < 32 || ch == utf8.RuneError {
+				n += 5
+			}
+		}
+	}
+	return n
+}
+
+// Arrays, maps and tuples can arrive from columnar drivers. Check their
+// aggregate size before encoding. Limit nesting to reject recursive values.
+func nestedFits(v reflect.Value, available *int, depth int) bool {
+	*available -= 24
+	if depth > 24 || *available < 0 {
+		return false
+	}
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		return v.IsNil() || nestedFits(v.Elem(), available, depth+1)
+	case reflect.Array, reflect.Slice:
+		if v.Len() > *available/24 {
+			return false
+		}
+		for i := 0; i < v.Len(); i++ {
+			if !nestedFits(v.Index(i), available, depth+1) {
+				return false
+			}
+		}
+	case reflect.Map:
+		if v.Len() > *available/48 {
+			return false
+		}
+		iter := v.MapRange()
+		for iter.Next() {
+			if !nestedFits(iter.Key(), available, depth+1) || !nestedFits(iter.Value(), available, depth+1) {
+				return false
+			}
+		}
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			if v.Type().Field(i).IsExported() && !nestedFits(v.Field(i), available, depth+1) {
+				return false
+			}
+		}
+	case reflect.String:
+		*available -= encodedSize(v.String())
+	}
+	return *available >= 0
+}
+
+func prepareCells(row []any, budget int, asJSON bool) (int, bool) {
+	cost := 24 // per-row slice header
+	if cost > budget {
+		return 0, false
+	}
 	for i, v := range row {
+		cost += 32 // interface, scalar payload and separators
+		if cost > budget {
+			return 0, false
+		}
 		switch value := v.(type) {
 		case []byte:
-			row[i] = string(value)
+			if len(value) > budget-cost {
+				return 0, false
+			}
+			if !utf8.Valid(value) {
+				if 7+base64.StdEncoding.EncodedLen(len(value)) > budget-cost {
+					return 0, false
+				}
+				row[i] = "base64:" + base64.StdEncoding.EncodeToString(value)
+			} else {
+				row[i] = string(value)
+			}
 		case time.Time:
 			if value.Location() == time.UTC && value.Nanosecond() == 0 {
 				row[i] = value.Format(time.DateTime)
@@ -307,23 +463,53 @@ func (out *result) add(row []any, limit int) bool {
 			if math.IsNaN(value) || math.IsInf(value, 0) {
 				row[i] = fmt.Sprint(value)
 			}
-		}
-		if stringer, ok := row[i].(fmt.Stringer); ok {
-			row[i] = stringer.String()
+		case float32:
+			if math.IsNaN(float64(value)) || math.IsInf(float64(value), 0) {
+				row[i] = fmt.Sprint(value)
+			}
+		case nil, bool, string, int, int8, int16, int32, uint, uint8, uint16, uint32:
+		case fmt.Stringer:
+			if rv := reflect.ValueOf(value); rv.Kind() == reflect.Pointer && rv.IsNil() {
+				row[i] = nil
+			} else {
+				row[i] = value.String()
+			}
+		default:
+			left := budget - cost
+			if !nestedFits(reflect.ValueOf(v), &left, 0) {
+				return 0, false
+			}
+			if asJSON {
+				raw, err := json.Marshal(v)
+				if err != nil || len(raw) > budget-cost {
+					return 0, false
+				}
+				row[i] = json.RawMessage(raw)
+				cost += len(raw)
+			} else {
+				row[i] = fmt.Sprint(v)
+			}
 		}
 		if str, ok := row[i].(string); ok {
+			if len(str) > budget-cost {
+				return 0, false
+			}
 			if !utf8.ValidString(str) {
+				if 7+base64.StdEncoding.EncodedLen(len(str)) > budget-cost {
+					return 0, false
+				}
 				str = "base64:" + base64.StdEncoding.EncodeToString([]byte(str))
 				row[i] = str
 			}
-			out.bytes += len(str)
+			if asJSON {
+				cost += encodedSize(str)
+			} else {
+				cost += len(str)
+			}
 		}
-		out.bytes += 16
-		if out.bytes > 8<<20 {
-			out.Truncated = true
-			return false
+		if cost > budget {
+			return 0, false
 		}
 	}
-	out.Rows = append(out.Rows, row)
-	return true
+	return cost, true
 }

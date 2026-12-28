@@ -4,6 +4,7 @@ import { api } from './model'
 import './PlatformHealth.css'
 
 type Health = {
+  load: { queries: number; queryLimit: number; exports: number; exportLimit: number; rejected: number }
   ready: boolean
   issues: string[]
   checked: string
@@ -60,6 +61,10 @@ export function PlatformHealth() {
           {i}
         </p>
       ))}
+      <p>
+        查询并发 {data.load.queries}/{data.load.queryLimit} · 导出并发 {data.load.exports}/
+        {data.load.exportLimit} · 启动后累计限流 {data.load.rejected} 次
+      </p>
       <div className="platform-tasks">
         {data.tasks.map((t) => (
           <div key={t.name}>

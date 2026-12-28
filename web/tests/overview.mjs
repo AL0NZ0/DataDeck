@@ -54,6 +54,7 @@ async function dashboard(page, origin) {
   assert.equal((await page.request.get(origin + '/readyz')).status(), 204)
   await page.getByText('平台就绪', { exact: true }).click()
   await page.locator('.platform-tasks').getByText('告警采样').waitFor()
+  await page.getByText(/查询并发 0\/4 · 导出并发 0\/1/).waitFor()
   await page.getByText('平台就绪', { exact: true }).click()
   assert.deepEqual(await counts(), ['—', '—', '—', '—', '0'])
   await section('慢查询')

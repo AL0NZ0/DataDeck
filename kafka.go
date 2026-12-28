@@ -457,7 +457,9 @@ func kafkaResult(columns, types []string, rows [][]any) result {
 				}
 			}
 		}
-		out.Rows = append(out.Rows, row)
+		if !out.add(row, maxQueryRows) {
+			break
+		}
 	}
 	return out
 }
@@ -532,7 +534,8 @@ func (s *source) kafkaExec(ctx context.Context, cmd kafkaCommand) (result, error
 			if d.Err != nil {
 				return out, kafkaWrap(fmt.Sprintf("读取主题 %s 失败", d.Topic), d.Err)
 			}
-			if len(rows) >= 5000 {
+			// Keep a single probe row so kafkaResult can mark truncation.
+			if len(rows) > maxQueryRows {
 				break
 			}
 			rows = append(rows, []any{d.Topic, len(d.Partitions), d.Partitions.NumReplicas(), d.IsInternal})
@@ -563,6 +566,9 @@ func (s *source) kafkaExec(ctx context.Context, cmd kafkaCommand) (result, error
 		}
 		rows := [][]any{}
 		for _, p := range d.Partitions.Sorted() {
+			if len(rows) > maxQueryRows {
+				break
+			}
 			start, end := int64(-1), int64(-1)
 			if lo, ok := starts.Lookup(cmd.topic, p.Partition); ok && lo.Err == nil {
 				start = lo.Offset
@@ -588,6 +594,9 @@ func (s *source) kafkaExec(ctx context.Context, cmd kafkaCommand) (result, error
 		sort.Slice(brokers, func(i, j int) bool { return brokers[i].NodeID < brokers[j].NodeID })
 		rows := [][]any{}
 		for _, b := range brokers {
+			if len(rows) > maxQueryRows {
+				break
+			}
 			rack := ""
 			if b.Rack != nil {
 				rack = *b.Rack
@@ -602,6 +611,9 @@ func (s *source) kafkaExec(ctx context.Context, cmd kafkaCommand) (result, error
 		}
 		rows := [][]any{}
 		for _, g := range groups.Sorted() {
+			if len(rows) > maxQueryRows {
+				break
+			}
 			rows = append(rows, []any{g.Group, g.State, g.ProtocolType, g.GroupType, g.Coordinator})
 		}
 		return kafkaResult([]string{"Group", "State", "ProtocolType", "GroupType", "Coordinator"}, []string{"String", "String", "String", "String", "Int32"}, rows), nil
@@ -616,6 +628,9 @@ func (s *source) kafkaExec(ctx context.Context, cmd kafkaCommand) (result, error
 		}
 		rows := [][]any{}
 		for _, g := range lags.Sorted() {
+			if len(rows) > maxQueryRows {
+				break
+			}
 			if lerr := g.Error(); lerr != nil {
 				if cmd.group != "" {
 					return out, kafkaWrap(fmt.Sprintf("读取消费组 %s 失败", g.Group), lerr)
@@ -629,6 +644,9 @@ func (s *source) kafkaExec(ctx context.Context, cmd kafkaCommand) (result, error
 				continue
 			}
 			for _, m := range members {
+				if len(rows) > maxQueryRows {
+					break
+				}
 				errText := ""
 				if m.Err != nil {
 					errText = m.Err.Error()
@@ -650,10 +668,16 @@ func (s *source) kafkaExec(ctx context.Context, cmd kafkaCommand) (result, error
 		}
 		rows := [][]any{}
 		for _, res := range configs {
+			if len(rows) > maxQueryRows {
+				break
+			}
 			if res.Err != nil {
 				return out, errors.New("读取配置失败，请检查资源和描述配置权限")
 			}
 			for _, c := range res.Configs {
+				if len(rows) > maxQueryRows {
+					break
+				}
 				value := c.MaybeValue()
 				if kafkaSecretConfig(c) {
 					value = "******"

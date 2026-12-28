@@ -267,50 +267,7 @@ func handler(h *hub) http.Handler {
 	})
 	mux.HandleFunc("POST /api/sources/{id}/es-logs", esLogsHandler(h))
 	mux.HandleFunc("POST /api/export", exportHandler(h))
-	mux.HandleFunc("POST /api/query", func(w http.ResponseWriter, r *http.Request) {
-		var q query
-		if !decode(w, r, &q) {
-			return
-		}
-		s := h.get(q.Source)
-		if !teamIdentity(r).canQuery(s, q) {
-			fail(w, 403, teamDenied)
-			return
-		}
-		if s != nil {
-			teamTarget(r, grantKey(s)[:12])
-		}
-		if s == nil {
-			fail(w, 404, errors.New("找不到数据源，请重新连接"))
-			return
-		}
-		if q.Timeout < 1 || q.Timeout > 60 {
-			q.Timeout = 15
-		}
-		if q.Limit < 1 || q.Limit > 5000 {
-			q.Limit = 500
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), time.Duration(q.Timeout)*time.Second)
-		defer cancel()
-		start := time.Now()
-		var finish func(bool)
-		if s.Info.Kind == "sqlite" {
-			finish = s.workbench.begin(q.Text)
-		}
-		res, err := s.run(ctx, q)
-		if finish != nil {
-			finish(err != nil)
-		}
-		if err != nil {
-			if ctx.Err() != nil {
-				err = ctx.Err()
-			}
-			fail(w, 400, err)
-			return
-		}
-		res.Elapsed = float64(time.Since(start).Microseconds()) / 1000
-		respond(w, 200, res)
-	})
+	mux.HandleFunc("POST /api/query", queryHandler(h))
 	mux.HandleFunc("GET /api/", func(w http.ResponseWriter, r *http.Request) { fail(w, 404, errors.New("接口不存在")) })
 	static, _ := fs.Sub(assets, "web/static/app")
 	mux.Handle("GET /", http.FileServerFS(static))

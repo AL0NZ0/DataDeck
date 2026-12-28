@@ -69,6 +69,7 @@ type source struct {
 }
 
 type hub struct {
+	workload    queryWorkload
 	access      accessConfig
 	team        *teamService
 	automation  *automationService
