@@ -269,6 +269,7 @@ function Details({
 }
 
 export function SyncPage({
+  initialJob = '',
   refreshSchema,
   sources,
   connect,
@@ -277,6 +278,7 @@ export function SyncPage({
   openAutomation,
   toast,
 }: {
+  initialJob?: string
   refreshSchema: (id: string) => void
   sources: Source[]
   connect: () => void
@@ -288,9 +290,9 @@ export function SyncPage({
   const [state, setState] = useState<Snapshot>()
   const [error, setError] = useState('')
   const [form, setForm] = useState<Job | 'new'>()
-  const [expanded, setExpanded] = useState('')
+  const [expanded, setExpanded] = useState(initialJob)
   const [filter, setFilter] = useState<MonitorFilter>('all')
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(initialJob)
   const [request, setRequest] = useState<Approval>()
   const [busy, setBusy] = useState(false)
   const seq = useRef(0)

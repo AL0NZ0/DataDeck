@@ -1,0 +1,120 @@
+.ops-home .page-inner {
+  max-width: 1340px;
+  padding-top: 30px;
+}
+.ops-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 16px;
+}
+.ops-card {
+  grid-column: span 2;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: white;
+  min-width: 0;
+}
+.ops-card:nth-child(-n + 2) {
+  grid-column: span 3;
+}
+.ops-head,
+.ops-metric {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--blue);
+}
+.ops-head h2 {
+  color: var(--ink);
+  font-size: 15px;
+  flex: 1;
+}
+.ops-head button,
+.ops-list .ops-more {
+  font-size: 12px;
+  gap: 3px;
+}
+.ops-metric {
+  margin-top: 16px;
+  align-items: baseline;
+  font-size: 13px;
+  color: var(--secondary);
+}
+.ops-metric strong {
+  font-size: 30px;
+  line-height: 1;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.ops-metric .ops-active {
+  color: #bd402e;
+}
+.ops-card:last-child .ops-active {
+  color: var(--blue);
+}
+.ops-card .ops-warning {
+  color: #91500d;
+}
+.ops-list,
+.ops-empty {
+  margin-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.ops-list button {
+  width: 100%;
+  padding: 10px 0;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+}
+.ops-list button + button {
+  border-top: 1px solid #f1f4f8;
+}
+.ops-list button:hover {
+  background: var(--soft);
+}
+.ops-list span {
+  flex: 1;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ops-list small {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--secondary);
+}
+.ops-list em {
+  color: #95530d;
+  font-size: 12px;
+  font-style: normal;
+  font-weight: 500;
+}
+.ops-empty {
+  padding-top: 20px;
+  font-size: 13px;
+  color: var(--secondary);
+}
+.ops-home .ops-help {
+  margin-top: 18px;
+}
+@media (max-width: 1050px) {
+  .ops-card {
+    grid-column: span 3;
+  }
+  .ops-card:last-child {
+    grid-column: span 6;
+  }
+}
+@media (max-width: 720px) {
+  .ops-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .ops-grid .ops-card:nth-child(n) {
+    grid-column: span 1;
+    padding: 16px;
+  }
+}

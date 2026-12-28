@@ -31,7 +31,7 @@ type Risk = {
   rows: number
   keyed: boolean
 }
-type Order = Risk & {
+export type Order = Risk & {
   id: string
   kind: Source['kind']
   name: string
@@ -49,7 +49,7 @@ type Rollback = {
 }
 type Book = { personal?: boolean; orders: Order[]; keyRequired: boolean }
 export type Draft = { source: string; sql: string }
-type Props = { sources: Source[]; initial?: Draft; clear: () => void }
+type Props = { sources: Source[]; initial?: Draft; initialOrder?: string; clear: () => void }
 function RiskView({ v, kind }: { v: Risk; kind?: Source['kind'] }) {
   const direct = supports(kind, 'direct')
   return (
@@ -490,12 +490,12 @@ function Detail({
     </section>
   )
 }
-export function Changes({ sources, initial, clear }: Props) {
+export function Changes({ sources, initial, initialOrder = '', clear }: Props) {
   const targets = sources.filter((s) => supports(s.kind, 'change') && canWrite(s))
   const [draft, compose] = useState(initial)
   const [book, set] = useState<Book>({ orders: [], keyRequired: false })
-  const [id, pick] = useState('')
-  const [q, search] = useState('')
+  const [id, pick] = useState(initialOrder)
+  const [q, search] = useState(initialOrder)
   const [filter, select] = useState('')
   const [error, fail] = useState('')
   const request = useRef<AbortController>()

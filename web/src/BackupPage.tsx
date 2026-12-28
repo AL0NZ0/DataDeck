@@ -36,6 +36,7 @@ export interface BackupSpec extends Scope {
 }
 export interface Backup extends Scope {
   id: string
+  planId?: string
   sourceName: string
   kind: Kind
   demo: boolean
@@ -361,12 +362,14 @@ function PlanRow({ item: p, busy, store, act }: RowActions & { item: Plan }) {
 }
 
 export function BackupPage({
+  initialPlan,
   initialSource,
   sources,
   connect,
   toast,
   refreshSchema,
 }: {
+  initialPlan?: string
   initialSource?: string
   sources: Source[]
   connect: () => void
@@ -374,9 +377,9 @@ export function BackupPage({
   refreshSchema: (id: string) => void
 }) {
   const [state, setState] = useState<BackupState>()
-  const [plans, setPlans] = useState(false)
+  const [plans, setPlans] = useState(initialPlan !== undefined)
   const [sending, setSending] = useState(false)
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(initialPlan ?? '')
   const [dialog, setDialog] = useState<Dialog>()
   const [restore, setRestore] = useState<Backup>()
   const [error, setError] = useState('')

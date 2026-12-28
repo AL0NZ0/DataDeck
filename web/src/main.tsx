@@ -20,6 +20,7 @@ import {
   FileCode2,
   History,
   Keyboard,
+  LayoutDashboard,
   LoaderCircle,
   Maximize,
   Minimize,
@@ -49,6 +50,7 @@ import {
 import { Editor, EditorHandle } from './Editor'
 import { Explorer } from './Explorer'
 import { SyncPage } from './SyncPage'
+import { OpsHome } from './OpsHome'
 import { BackupPage } from './BackupPage'
 import { InspectionPage } from './InspectionPage'
 import { AlertsPage } from './AlertsPage'
@@ -85,6 +87,7 @@ import { LoginGate, TeamPage, Account, Identity } from './Team'
 const isCommandKind = (kind?: Source['kind']) => !!kind && !supports(kind, 'sql')
 
 const navigation = [
+  ['overview', '运维首页', LayoutDashboard],
   ['work', '工作台', SquareTerminal],
   ['sources', '数据源', Database],
   ['team', '团队权限', ShieldCheck],
@@ -104,6 +107,7 @@ type Dialog = 'settings' | 'keys' | 'connect' | 'rename' | 'favorite' | 'clear' 
 type Confirmation = { tab: Tab; src: Source; text: string; token: string }
 
 function hashPage(): Page {
+  if (location.hash === '#overview') return 'overview'
   if (location.hash === '#team') return 'team'
   if (location.hash === '#automation') return 'automation'
   if (location.hash === '#changes') return 'changes'
@@ -118,6 +122,9 @@ function hashPage(): Page {
 
 function App({ identity }: { identity: Identity }) {
   const [page, setPage] = useState<Page>(hashPage)
+  const [focus, focusItem] = useState<{ page: Page; id?: string }>()
+  const overviewItem = focus?.page === page ? focus.id : undefined
+  const [workStarted, startWork] = useState(page !== 'overview')
   const [draft, setDraft] = useState<Draft>()
   const [target, setTarget] = useState('')
   const [liveSource, setLiveSource] = useState('')
@@ -126,12 +133,15 @@ function App({ identity }: { identity: Identity }) {
   useEffect(() => {
     const change = () => {
       setTarget('')
+      focusItem(undefined)
       setPage(hashPage())
     }
     window.addEventListener('hashchange', change)
     return () => window.removeEventListener('hashchange', change)
   }, [])
   useEffect(() => {
+    if (page === 'work') startWork(true)
+    if (page === 'overview') focusItem(undefined)
     if (page !== 'changes') setDraft(undefined)
     if (page !== 'automation') setAutomationJob('')
     if (page !== 'compare') setComparison(undefined)
@@ -140,6 +150,7 @@ function App({ identity }: { identity: Identity }) {
     showActive()
     window.addEventListener('resize', showActive)
     if (
+      page === 'overview' ||
       page === 'team' ||
       page === 'sources' ||
       page === 'changes' ||
@@ -319,7 +330,7 @@ function App({ identity }: { identity: Identity }) {
       .then((list) => {
         setSources(list)
         const demo = list.find((s) => s.id === initialTabs[0].source)
-        if (demo) void execute(initialTabs[0], demo, initialTabs[0].text)
+        if (demo && workStarted) void execute(initialTabs[0], demo, initialTabs[0].text)
       })
       .catch((e) => setFatal(e.message))
   }, [])
@@ -518,13 +529,16 @@ function App({ identity }: { identity: Identity }) {
         </div>
         <nav>
           {navigation
-            .filter(([k]) => k !== 'team' || identity.enabled)
+            .filter(
+              ([k]) => (k !== 'team' || identity.enabled) && (k !== 'overview' || identity.role === 'admin'),
+            )
             .map(([key, label, Icon]) => (
               <button
                 key={key}
                 className={page === key ? 'active' : ''}
                 onClick={() => {
                   setTarget('')
+                  focusItem(undefined)
                   setPage(key)
                 }}
               >
@@ -553,27 +567,29 @@ function App({ identity }: { identity: Identity }) {
       </header>
       <main className={page === 'work' ? 'work' : 'work hidden'}>
         {sidebar && <div className="mobile-cover" onClick={() => setSidebar(false)} />}
-        <Explorer
-          sources={sources}
-          schemas={schemas}
-          tab={current}
-          visible={sidebar}
-          onRefresh={refresh}
-          onExport={(src, table) => setExporting({ src, table })}
-          onPreview={showTable}
-          onInsert={(text, kind) => {
-            if (kind === 'elasticsearch') {
-              navigator.clipboard?.writeText(text).then(
-                () => toast('已复制字段名 ' + text),
-                () => toast('复制失败，请手动选择字段名'),
-              )
-              return
-            }
-            editor.current?.insert(text)
-          }}
-          onCreate={() => setDialog('connect')}
-          onRedis={openCommand}
-        />
+        {workStarted && (
+          <Explorer
+            sources={sources}
+            schemas={schemas}
+            tab={current}
+            visible={sidebar && page === 'work'}
+            onRefresh={refresh}
+            onExport={(src, table) => setExporting({ src, table })}
+            onPreview={showTable}
+            onInsert={(text, kind) => {
+              if (kind === 'elasticsearch') {
+                navigator.clipboard?.writeText(text).then(
+                  () => toast('已复制字段名 ' + text),
+                  () => toast('复制失败，请手动选择字段名'),
+                )
+                return
+              }
+              editor.current?.insert(text)
+            }}
+            onCreate={() => setDialog('connect')}
+            onRedis={openCommand}
+          />
+        )}
         <div className="workspace">
           <div className="tab-strip">
             <button
@@ -789,13 +805,32 @@ function App({ identity }: { identity: Identity }) {
           </div>
         </div>
       </main>
+      {page === 'overview' && identity.role === 'admin' && (
+        <OpsHome
+          sources={sources}
+          open={(where, id) => {
+            setTarget('')
+            focusItem({ page: where, id })
+            if (where === 'live') setLiveSource(id ?? '')
+            setPage(where)
+          }}
+        />
+      )}
       {page === 'team' && <TeamPage user={identity} />}
-      {page === 'changes' && <Changes sources={sources} initial={draft} clear={() => setDraft(undefined)} />}
+      {page === 'changes' && (
+        <Changes
+          initialOrder={overviewItem}
+          sources={sources}
+          initial={draft}
+          clear={() => setDraft(undefined)}
+        />
+      )}
       {page === 'automation' && (
         <AutomationPage sources={sources} navigate={setPage} initialJob={automationJob} />
       )}
       {page === 'sync' && (
         <SyncPage
+          initialJob={overviewItem}
           openAutomation={(id) => {
             setAutomationJob(id)
             setPage('automation')
@@ -823,6 +858,7 @@ function App({ identity }: { identity: Identity }) {
       )}
       {page === 'backup' && (
         <BackupPage
+          initialPlan={overviewItem}
           initialSource={target}
           sources={sources}
           refreshSchema={(id) => refresh(id, true)}
@@ -840,6 +876,7 @@ function App({ identity }: { identity: Identity }) {
       )}
       {page === 'alerts' && (
         <AlertsPage
+          initialRule={overviewItem}
           initialSource={target}
           sources={sources}
           connect={() => setDialog('connect')}
@@ -851,6 +888,7 @@ function App({ identity }: { identity: Identity }) {
       )}
       {page === 'live' && (
         <LivePage
+          initialMode={overviewItem === liveSource && liveSource ? 'slow' : undefined}
           openCommand={openCommand}
           sources={sources}
           source={sources.find((s) => s.id === liveSource) ?? src}

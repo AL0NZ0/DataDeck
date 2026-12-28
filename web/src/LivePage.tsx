@@ -160,6 +160,7 @@ function download(data: Snapshot, kind: Kind) {
 }
 
 interface Props {
+  initialMode?: 'history' | 'slow'
   openCommand: (source: Source, command: string) => void
   sources: Source[]
   source: Source
@@ -176,6 +177,7 @@ export function LivePage(props: Props) {
   )
 }
 function LiveMonitor({
+  initialMode,
   openCommand,
   sources,
   source,
@@ -185,7 +187,7 @@ function LiveMonitor({
   setIntervalSec,
 }: Props & { interval: number; setIntervalSec: (n: number) => void }) {
   const { kind, id } = source
-  const [mode, choose] = useState('live')
+  const [mode, choose] = useState(initialMode ? 'history' : 'live')
   const current = mode === 'live' || mode === 'tx'
   const [data, setData] = useState<Snapshot>()
   const [loading, setLoading] = useState(false)
