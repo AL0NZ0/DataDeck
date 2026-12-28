@@ -87,6 +87,11 @@ func redisLiveStats(raw string, r *liveSnapshot) {
 		n, err := strconv.ParseUint(fields[key], 10, 64)
 		return n, err == nil
 	}
+	if r.mode == sampleHistory {
+		if n, ok := number("maxmemory"); ok {
+			r.Values["capacityLimit"] = float64(n) // Zero explicitly means unlimited.
+		}
+	}
 	for key, name := range map[string]string{"connected_clients": "connections", "maxclients": "maxConnections", "blocked_clients": "blocked", "used_memory": "memory"} {
 		if n, ok := number(key); ok {
 			r.Values[name] = float64(n)

@@ -78,6 +78,7 @@ try {
   await btn('停止记录').waitFor()
   await btn('采样一次').click()
   await page.locator('.perf-scroll code').filter({ hasText: 'SELECT' }).first().waitFor()
+  await page.getByText(/至少需要 3 个有数据的小时/).waitFor()
   const next = await history()
   assert.equal(next.samples, 2)
   assert(next.top.some((row) => row.shape === 'SELECT' && row.calls >= 1))
@@ -117,6 +118,8 @@ try {
   await page.getByText(/每 120 分钟一组/).waitFor()
   await page.getByLabel('容量预算（GiB）').fill('12')
   await page.getByText('4 天后', { exact: true }).waitFor()
+  await page.getByText(/无法推算磁盘耗尽时间/).waitFor()
+  assert.equal(await page.getByText('预计达到实测上限').count(), 0)
   await page.getByLabel('区间耗时排序').selectOption('avg')
   const costs = page.locator('.perf-scroll code')
   assert.deepEqual(await costs.allTextContents(), ['INSERT', 'SELECT'])
@@ -144,6 +147,68 @@ try {
   assert((await editor.inputValue()).trim().length > 0)
   await btn('解析计划').click()
   await page.locator('.perf-plan tbody tr').first().waitFor()
+  // Display-only Redis history. Both limits are evaluated against the same sample.
+  const cache = {
+    id: 'cache_fixture',
+    name: '缓存样例',
+    kind: 'redis',
+    database: '0',
+    demo: false,
+    writable: false,
+  }
+  const capacity = {
+    hours: 48,
+    spanHours: 94,
+    at: last.at,
+    latest: 8 * GiB,
+    daily: GiB,
+    in30Days: 38 * GiB,
+    limit: 10 * GiB,
+    resize: { at: points[0].at, before: 9 * GiB, after: 10 * GiB },
+    jump: { at: points[1].at, before: GiB, after: 4 * GiB },
+  }
+  await page.route('**/api/sources', async (r) =>
+    r.fulfill({ json: [...(await (await r.fetch()).json()), cache] }),
+  )
+  await page.route('**/api/live/cache_fixture', (r) =>
+    r.fulfill({
+      json: { ...last, history: [], issues: {}, sessions: [], locks: [], slow: [] },
+    }),
+  )
+  await page.route('**/api/performance/cache_fixture?range=*', (r) =>
+    r.fulfill({
+      json: {
+        enabled: false,
+        busy: false,
+        points,
+        last,
+        step: 7200,
+        valid: 49,
+        samples: 49,
+        capacity,
+        top: [],
+      },
+    }),
+  )
+  await page.goto('about:blank')
+  await page.goto(origin + '/#live')
+  await page.getByLabel('监控连接').selectOption(cache.id)
+  await btn('历史与容量').click()
+  await btn('30 天').click()
+  await page.getByText(/上限由 9 GiB 调整为 10 GiB/).waitFor()
+  await page.getByText(/用量突增/).waitFor()
+  await page.getByLabel('容量预算（GiB）').fill('12')
+  await page.getByText('4 天后', { exact: true }).waitFor()
+  await page.getByText('2 天后', { exact: true }).waitFor()
+  await page.getByLabel('容量预算（GiB）').fill('8')
+  await page.getByText('已达到', { exact: true }).waitFor()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await fits()
+  capacity.limit = 0
+  delete capacity.resize
+  await page.getByTitle('刷新历史').click()
+  await page.getByText(/实例未设置内存上限/).waitFor()
+  assert.equal(await page.getByText('2 天后', { exact: true }).count(), 0)
   assert.deepEqual(errors, [])
   console.log('OK: background history, interval costs, capacity, mobile, read-only plans and editor')
 } finally {

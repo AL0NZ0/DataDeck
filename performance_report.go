@@ -11,14 +11,6 @@ import (
 	"time"
 )
 
-type forecast struct {
-	Hours     int       `json:"hours"`
-	SpanHours float64   `json:"spanHours"`
-	At        time.Time `json:"at"`
-	Latest    float64   `json:"latest"`
-	Daily     *float64  `json:"daily,omitempty"`
-	In30Days  *float64  `json:"in30Days,omitempty"`
-}
 type historyBucket struct {
 	livePoint
 	Peaks  map[string]float64 `json:"peaks"`
@@ -37,41 +29,6 @@ type performanceReport struct {
 	Last         *measurement    `json:"last,omitempty"`
 	Deadlocks    *float64        `json:"deadlocks,omitempty"`
 	LastDeadlock *time.Time      `json:"lastDeadlock,omitempty"`
-}
-type sizeAt struct {
-	at    time.Time
-	bytes float64
-}
-
-// One observation per hour prevents repeated manual checks from dominating
-// the fit. Center the regression on sample means and use actual elapsed time.
-func project(data []sizeAt) *forecast {
-	if len(data) == 0 {
-		return nil
-	}
-	last := data[len(data)-1]
-	first := data[0].at
-	f := &forecast{Hours: len(data), SpanHours: last.at.Sub(first).Hours(), Latest: last.bytes, At: last.at}
-	if len(data) < 3 || f.SpanHours < 24 {
-		return f
-	}
-	var sx, sy float64
-	for _, p := range data {
-		sx += p.at.Sub(first).Hours()
-		sy += p.bytes
-	}
-	mx, my := sx/float64(len(data)), sy/float64(len(data))
-	var xx, xy float64
-	for _, p := range data {
-		dx := p.at.Sub(first).Hours() - mx
-		xx += dx * dx
-		xy += dx * (p.bytes - my)
-	}
-	daily := 24 * xy / xx
-	estimate := math.Max(0, last.bytes+daily*30)
-	f.Daily = &daily
-	f.In30Days = &estimate
-	return f
 }
 
 func (b *historyBucket) add(m measurement) {
@@ -95,7 +52,7 @@ func (s *performanceService) report(ctx context.Context, key string, now time.Ti
 	}
 	defer rows.Close()
 	workload := map[string]statementCost{}
-	var sizes []sizeAt
+	var sizes capacitySeries
 	for rows.Next() {
 		var raw []byte
 		var m measurement
@@ -106,12 +63,7 @@ func (s *performanceService) report(ctx context.Context, key string, now time.Ti
 		if _, ok := m.Values["latency"]; ok {
 			out.Valid++
 		}
-		if v, ok := m.Values["capacity"]; ok {
-			if len(sizes) > 0 && sizes[len(sizes)-1].at.Truncate(time.Hour).Equal(m.At.Truncate(time.Hour)) {
-				sizes = sizes[:len(sizes)-1]
-			}
-			sizes = append(sizes, sizeAt{m.At, v})
-		}
+		sizes.add(m)
 		if m.Since.Before(start) {
 			m.Costs = nil
 			delete(m.Values, "deadlockDelta")
@@ -156,7 +108,7 @@ func (s *performanceService) report(ctx context.Context, key string, now time.Ti
 		return strings.Compare(a.Shape, b.Shape)
 	})
 	out.Top = out.Top[:min(100, len(out.Top))]
-	out.Capacity = project(sizes)
+	out.Capacity = sizes.forecast()
 	return out, nil
 }
 

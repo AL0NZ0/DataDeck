@@ -38,6 +38,9 @@ func checkPerformanceAdapter(t *testing.T, ctx context.Context, src *source, rea
 		if initial.Values["capacity"] <= 0 {
 			t.Fatal("redis memory missing")
 		}
+		if limit, ok := initial.Values["capacityLimit"]; !ok || limit != 0 {
+			t.Fatal("expected the disposable Redis instance to report an unset maxmemory")
+		}
 		return
 	}
 	nodes, err := explainQuery(ctx, src, read+" AND 'unmatched'='private_literal'")

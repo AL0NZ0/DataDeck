@@ -6,6 +6,7 @@ import { LiveTrend } from './LiveTrend'
 import { Modal, SearchBox } from './ui'
 
 type Cost = { shape: string; calls: number; ms: number }
+type Change = { at: string; before: number; after: number }
 type Forecast = {
   hours: number
   spanHours: number
@@ -13,6 +14,9 @@ type Forecast = {
   latest: number
   daily?: number
   in30Days?: number
+  limit?: number
+  resize?: Change
+  jump?: Change
 }
 type Report = {
   enabled: boolean
@@ -48,15 +52,34 @@ const units: Record<Kind, string> = {
 }
 const formatTime = (value: string) => new Date(value).toLocaleString('zh-CN', { hour12: false })
 function space(bytes?: number) {
-  if (bytes == null) return '—'
+  if (bytes == null || !Number.isFinite(bytes)) return '—'
   const size = Math.abs(bytes)
-  const k = size >= 2 ** 30 ? 30 : size >= 2 ** 20 ? 20 : size >= 1024 ? 10 : 0
-  return (bytes < 0 ? '−' : '') + number(size / 2 ** k) + ' ' + { 30: 'GiB', 20: 'MiB', 10: 'KiB', 0: 'B' }[k]
+  const k = size >= 2 ** 40 ? 40 : size >= 2 ** 30 ? 30 : size >= 2 ** 20 ? 20 : size >= 1024 ? 10 : 0
+  return (
+    (bytes < 0 ? '−' : '') +
+    number(size / 2 ** k) +
+    ' ' +
+    { 40: 'TiB', 30: 'GiB', 20: 'MiB', 10: 'KiB', 0: 'B' }[k]
+  )
 }
+function reach(item: Forecast | undefined, limit: number) {
+  if (!item || !(limit > 0) || !Number.isFinite(limit)) return '—'
+  if (item.latest >= limit) return '已达到'
+  if (item.daily == null) return '样本不足'
+  if (item.daily <= 0) return '未见增长'
+  const days = (limit - item.latest) / item.daily
+  if (days > 365) return '超过 1 年'
+  if (days < 1) return Math.ceil(days * 24) + ' 小时内'
+  return Math.ceil(days) + ' 天后'
+}
+const describeLimit = (value: number) => (value === 0 ? '未设限' : space(value))
 function Capacity({ kind, item }: { kind: Kind; item?: Forecast }) {
-  const [limit, change] = useState('')
-  const budget = Number(limit) * 2 ** 30
-  const days = item?.daily && item.daily > 0 ? (budget - item.latest) / item.daily : undefined
+  const [input, change] = useState('')
+  const budget = Number(input) * 2 ** 30
+  const invalid = input !== '' && (!(budget > 0) || !Number.isFinite(budget))
+  const limit = item?.limit
+  const resize = item?.resize
+  const jump = item?.jump
   return (
     <section className="sync-card perf-block">
       <div className="perf-line">
@@ -71,7 +94,8 @@ function Capacity({ kind, item }: { kind: Kind; item?: Forecast }) {
           <input
             type="number"
             aria-label="容量预算（GiB）"
-            value={limit}
+            value={input}
+            aria-invalid={invalid}
             min={0}
             step="any"
             placeholder="可选"
@@ -79,6 +103,7 @@ function Capacity({ kind, item }: { kind: Kind; item?: Forecast }) {
           />
         </label>
       </div>
+      {invalid && <p className="perf-warning">预算需要填写大于零的数值。</p>}
       <div className="perf-metrics">
         <span>
           最近用量<b>{space(item?.latest)}</b>
@@ -94,23 +119,55 @@ function Capacity({ kind, item }: { kind: Kind; item?: Forecast }) {
           30 天后预计用量<b>{space(item?.in30Days)}</b>
         </span>
         <span>
-          预计达到预算
-          <b>
-            {!item || !(budget > 0)
-              ? '—'
-              : item.latest >= budget
-                ? '已达到'
-                : days == null
-                  ? '—'
-                  : Math.ceil(days) + ' 天后'}
+          预计达到人工预算
+          <b className={item && budget > 0 && item.latest >= budget ? 'perf-warning' : ''}>
+            {reach(item, budget)}
           </b>
         </span>
       </div>
+      {item && limit != null && limit > 0 && (
+        <div className="perf-metrics">
+          <span>
+            实测上限（maxmemory）<b>{space(limit)}</b>
+          </span>
+          <span>
+            用量占上限<b>{number((100 * item.latest) / limit)}%</b>
+          </span>
+          <span>
+            距上限余量<b>{space(Math.max(0, limit - item.latest))}</b>
+          </span>
+          <span>
+            预计达到实测上限<b className={item.latest >= limit ? 'perf-warning' : ''}>{reach(item, limit)}</b>
+          </span>
+        </div>
+      )}
+      <p>
+        {kind !== 'redis'
+          ? '当前未采集与用量同口径的容量上限，无法推算磁盘耗尽时间。'
+          : limit == null
+            ? '未读到 Redis maxmemory，无法推算达到上限的时间。'
+            : limit === 0
+              ? 'Redis maxmemory 为 0，实例未设置内存上限。'
+              : '上限来自 Redis INFO 的 maxmemory。used_memory 与实际淘汰计量可能有差异。'}
+        人工预算仅在本页测算。
+      </p>
+      {resize && (
+        <p className="perf-warning">
+          {formatTime(resize.at)} 上限由 {describeLimit(resize.before)} 调整为 {describeLimit(resize.after)}
+          ，已排除调整前的读数。
+        </p>
+      )}
+      {jump && (
+        <p className="perf-warning">
+          {formatTime(jump.at)} 用量{jump.after > jump.before ? '突增' : '突降'}，从 {space(jump.before)} 变为{' '}
+          {space(jump.after)}。仅使用变化后的读数。
+        </p>
+      )}
       <p>
         {item
           ? '截至 ' +
             formatTime(item.at) +
-            '，覆盖 ' +
+            '，可用读数覆盖 ' +
             item.hours +
             ' 个小时，跨度 ' +
             number(item.spanHours) +
@@ -118,8 +175,13 @@ function Capacity({ kind, item }: { kind: Kind; item?: Forecast }) {
           : ''}
         {item?.daily == null
           ? '至少需要 3 个有数据的小时，且跨度达到 24 小时。建议选择 7 天或 30 天。'
-          : '按所选区间每小时最后一个读数线性估算，从最近采样时刻起算。预算仅用于本页测算，不代表磁盘可用空间。'}
+          : '每小时取最后一次读数做线性回归，按最近用量和日均变化推算，从最近采样时刻起算。'}
       </p>
+      {jump && (
+        <p>
+          当单次用量变化达到前后较大值的 5%，且变化速率超过区间小时变化速率绝对值中位数的 6 倍，视为突变。
+        </p>
+      )}
     </section>
   )
 }
