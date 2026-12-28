@@ -97,6 +97,9 @@ func (s *alertService) pruneHandling(b *alertBook) {
 			retain(id, *run.Since)
 		}
 	}
+	for id, c := range b.Open {
+		retain(id, c.Since)
+	}
 	b.Handling = keep
 }
 

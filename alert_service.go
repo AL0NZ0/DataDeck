@@ -14,6 +14,7 @@ const maxAlertRules = 100
 const maxAlertEvents = 300
 
 type alertBook struct {
+	Open     map[string]alertCheckpoint `json:"open,omitempty"`
 	Handling map[string]incidentHistory `json:"handling,omitempty"`
 	Rules    []alertRule                `json:"rules"`
 	Events   []alertEvent               `json:"events"`
@@ -60,7 +61,7 @@ func newAlertService(h *hub, path string) (*alertService, error) {
 		invalid := errors.New("数据库告警文件格式无效，请检查备份")
 		if err == nil {
 			var b alertBook
-			if json.Unmarshal(data, &b) != nil || b.Rules == nil || b.Events == nil || len(b.Rules) > maxAlertRules || len(b.Events) > maxAlertEvents || !b.validHandling() {
+			if json.Unmarshal(data, &b) != nil || b.Rules == nil || b.Events == nil || len(b.Rules) > maxAlertRules || len(b.Events) > maxAlertEvents || len(b.Open) > maxAlertRules || !b.validHandling() {
 				return nil, invalid
 			}
 			seen := map[string]bool{}
@@ -94,6 +95,11 @@ func (b *alertBook) add(e alertEvent) {
 }
 
 func (s *alertService) save(b alertBook) error {
+	return s.saveReplacing(b, "")
+}
+
+func (s *alertService) saveReplacing(b alertBook, replaced string) error {
+	b.Open = s.checkpoints(b, replaced)
 	s.pruneHandling(&b)
 	if savePrivateJSON(s.path, b) != nil {
 		s.issue = "告警记录写入失败，请检查存储空间和权限"
@@ -117,6 +123,7 @@ func (s *alertService) disconnect(id string) {
 				changed = true
 			}
 			delete(s.runs, r.ID)
+			delete(s.book.Open, r.ID)
 		}
 	}
 	if changed {
@@ -288,21 +295,4 @@ func (s *alertService) findEvent(id string) *alertEvent {
 		}
 	}
 	return nil
-}
-
-// Only an explicitly opted-in profile may restore rules that were active on
-// that exact saved connection. A pause or a changed endpoint breaks the match.
-func (s *alertService) resumeProfile(src *source) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if src.Info.ProfileID == "" || s.h.get(src.Info.ID) != src {
-		return
-	}
-	key := inspectionKey(src)
-	for _, rule := range s.book.Rules {
-		if rule.ResumeProfile != src.Info.ProfileID || rule.Identity != key || s.runs[rule.ID] != nil || rule.Notify && s.bot == nil {
-			continue
-		}
-		s.runs[rule.ID] = &alertRuntime{Source: src.Info.ID}
-	}
 }

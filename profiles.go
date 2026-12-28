@@ -336,8 +336,8 @@ func (r *profileRegistry) probe(parent context.Context, p profile, once string, 
 		check.Error = err.Error()
 		return info{}, err
 	}
-	if p.RestoreAlerts && r.h.alerts != nil {
-		r.h.alerts.resumeProfile(src)
+	if r.h.alerts != nil {
+		r.h.alerts.profileConnected(src, p.RestoreAlerts)
 	}
 	return src.Info, nil
 }

@@ -542,12 +542,20 @@ func testProfileRestart(t *testing.T, c config) {
 	}
 	in := alertInput{alertConfig: testAlertRule().alertConfig, Enabled: true, Source: src.ID}
 	in.Notify = false
+	in.ForSeconds = 0
+	in.RepeatMinutes = 0
+	in.Threshold = 0
 	first.alerts.mu.Lock()
 	id, err := first.alerts.update("", "create", in, 0)
+	run1 := first.alerts.runs[id]
+	first.alerts.next[src.ID] = time.Now().Add(time.Hour)
 	first.alerts.mu.Unlock()
 	if err != nil {
 		t.Fatal(err)
 	}
+	sample := newLiveSnapshot()
+	sample.Values["latency"] = 1
+	first.alerts.apply(first.get(src.ID), map[string]*alertRuntime{id: run1}, sample)
 	first.close()
 	second := start()
 	restored := second.list()
@@ -556,6 +564,11 @@ func testProfileRestart(t *testing.T, c config) {
 	}
 	second.alerts.mu.Lock()
 	run := second.alerts.runs[id]
+	if run == nil || run.Fired == nil || !run.Fired.Equal(sample.At) || len(second.alerts.book.Events) != 1 {
+		second.alerts.mu.Unlock()
+		second.close()
+		t.Fatal("existing incident was lost or retriggered on reconnect")
+	}
 	_, err = second.alerts.update(id, "pause", alertInput{}, 0)
 	second.alerts.mu.Unlock()
 	if run == nil || run.Source != restored[0].ID || err != nil {

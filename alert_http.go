@@ -189,7 +189,11 @@ func (s *alertService) update(id, action string, in alertInput, minutes int) (st
 	if action == "delete" {
 		b.Rules = slices.Delete(b.Rules, i, i+1)
 	}
-	if err := s.save(b); err != nil {
+	replaced := ""
+	if action != "mute" && action != "unmute" {
+		replaced = id
+	}
+	if err := s.saveReplacing(b, replaced); err != nil {
 		return "", err
 	}
 	if run != nil {
