@@ -50,7 +50,13 @@ export function syncSummary({ jobs }: Snapshot): Summary {
       id: j.id,
       name: j.name,
       detail: j.sourceName + ' → ' + j.targetName,
-      status: j.runs[0].status === 'failed' ? '失败' : '中断',
+      status: j.runs[0].uncertain
+        ? '待核实'
+        : j.runs[0].review
+          ? '已核实'
+          : j.runs[0].status === 'failed'
+            ? '失败'
+            : '中断',
     })),
     note: pending ? `${pending} 个任务正在运行或尚未执行` : undefined,
     empty: !jobs.length
@@ -129,41 +135,74 @@ export function changeSummary({ orders }: { orders: Order[] }): Summary {
   }
 }
 
-// Read only existing local reports. Keep neither SQL text nor statement
-// shapes in component state. Bound concurrency even with all 32 sources open.
-type History = { top: { calls: number; ms: number }[]; warning?: string }
+type SlowCounts = {
+  hasData: boolean
+  unkeyed: number
+  matched: number
+  worstAvgMs: number
+  hasWarning: boolean
+}
+
+const minMs = 1000
+
+// SQLite demos have no engine fingerprints. Only use their existing history
+// when there is no MySQL/PostgreSQL connection to report.
+async function readSlowCounts(src: Source, signal: AbortSignal): Promise<SlowCounts> {
+  const path = 'performance/' + encodeURIComponent(src.id)
+  if (src.kind !== 'sqlite') {
+    type Fingerprints = Omit<SlowCounts, 'hasData'> & { intervals: number }
+    const { intervals, ...summary } = await api<Fingerprints>(
+      path + `/slow?range=24h&minMs=${minMs}&summary=1`,
+      undefined,
+      signal,
+    )
+    return { ...summary, hasData: intervals > 0 }
+  }
+  type History = { top: { calls: number; ms: number }[]; warning?: string }
+  const report = await api<History>(path + '?range=24h', undefined, signal)
+  const values = report.top.filter((r) => r.calls > 0 && Number.isFinite(r.ms)).map((r) => r.ms / r.calls)
+  const matches = values.filter((v) => v >= minMs)
+  return {
+    hasData: values.length > 0,
+    unkeyed: 0,
+    matched: matches.length,
+    worstAvgMs: Math.max(0, ...matches),
+    hasWarning: !!report.warning,
+  }
+}
+
+// Bound concurrency even with all 32 sources open. Keep neither SQL text nor
+// statement shapes in component state.
 export async function slowSummary(sources: Source[], signal: AbortSignal): Promise<Summary> {
-  const eligible = sources.filter((s) => ['mysql', 'postgres', 'sqlite'].includes(s.kind))
+  const engines = sources.filter((s) => s.kind === 'mysql' || s.kind === 'postgres')
+  const eligible = engines.length ? engines : sources.filter((s) => s.kind === 'sqlite')
+  const unit = engines.length ? '个指纹' : '条示例摘要'
   const slow: (OverviewItem & { worst: number })[] = []
   let index = 0,
     failed = 0,
     missing = 0,
+    unkeyed = 0,
     warnings = 0,
     count = 0
   async function worker() {
     while (!signal.aborted && index < eligible.length) {
       const src = eligible[index++]
       try {
-        const report = await api<History>(
-          'performance/' + encodeURIComponent(src.id) + '?range=24h',
-          undefined,
-          signal,
-        )
-        const values = report.top
-          .filter((r) => r.calls > 0 && Number.isFinite(r.ms))
-          .map((r) => r.ms / r.calls)
-        if (report.warning) warnings++
-        if (!values.length) missing++
-        const matches = values.filter((v) => v >= 1000)
-        if (!matches.length) continue
-        count += matches.length
-        const worst = Math.max(...matches)
+        const report = await readSlowCounts(src, signal)
+        if (report.hasWarning) warnings++
+        unkeyed += report.unkeyed
+        if (!report.hasData) {
+          missing++
+          continue
+        }
+        if (!report.matched) continue
+        count += report.matched
         slow.push({
           id: src.id,
           name: src.name,
-          detail: `${matches.length} 条摘要 · 最高均值`,
-          status: duration(worst),
-          worst,
+          detail: `${report.matched} ${unit} · 最高均值`,
+          status: duration(report.worstAvgMs),
+          worst: report.worstAvgMs,
         })
       } catch {
         failed++
@@ -177,7 +216,8 @@ export async function slowSummary(sources: Source[], signal: AbortSignal): Promi
     items: slow.sort((a, b) => b.worst - a.worst),
     note: [
       failed && `${failed} 个实例读取失败`,
-      missing && `${missing} 个实例无耗时样本`,
+      missing && `${missing} 个实例${engines.length ? '无有效指纹增量' : '无耗时样本'}`,
+      unkeyed && `已跳过 ${unkeyed} 条无指纹增量`,
       warnings && `${warnings} 个实例有采集提示`,
     ]
       .filter(Boolean)
@@ -186,6 +226,6 @@ export async function slowSummary(sources: Source[], signal: AbortSignal): Promi
       ? '暂无支持的在线实例'
       : eligible.length === missing + failed
         ? '等待相邻采样产生增量'
-        : '已采集的摘要均未达到阈值',
+        : '已采集的' + (engines.length ? '指纹' : '示例摘要') + '均未达到阈值',
   }
 }

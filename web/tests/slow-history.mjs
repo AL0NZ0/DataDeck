@@ -36,6 +36,7 @@ try {
     writable: false,
     tls: true,
   }
+  const mysql = { ...fixture, id: 'mysql_fixture', name: '排名回归', kind: 'mysql' }
   const latest = new Date().toISOString()
   const a = {
     fingerprint: 'a'.repeat(24),
@@ -56,6 +57,8 @@ try {
     last: latest,
   }
   let plans = 0
+  let overview = 'missing'
+  const summaryRequests = new Set()
   await page.route('**/*', async (route) => {
     const req = route.request()
     const url = new URL(req.url())
@@ -65,7 +68,32 @@ try {
     }
     if (url.pathname === '/api/sources' && req.method() === 'GET') {
       const res = await route.fetch()
-      return route.fulfill({ json: [...(await res.json()), fixture] })
+      return route.fulfill({ json: [...(await res.json()), fixture, mysql] })
+    }
+    if (overview && url.pathname.startsWith('/api/performance/')) {
+      const id = url.pathname.split('/')[3]
+      const params = url.searchParams
+      if (
+        ![fixture.id, mysql.id].includes(id) ||
+        !url.pathname.endsWith('/slow') ||
+        params.get('summary') !== '1' ||
+        params.get('minMs') !== '1000' ||
+        params.get('range') !== '24h' ||
+        req.method() !== 'GET'
+      ) {
+        errors.push('unexpected overview request')
+        return route.abort()
+      }
+      summaryRequests.add(id)
+      const empty = { intervals: 0, unkeyed: 0, matched: 0, worstAvgMs: 0, hasWarning: false }
+      if (overview === 'missing')
+        return route.fulfill({ json: { ...empty, unkeyed: id === fixture.id ? 3 : 0 } })
+      if (overview === 'zero') return route.fulfill({ json: { ...empty, intervals: 1 } })
+      if (id === mysql.id)
+        return route.fulfill({ json: { ...empty, intervals: 20, matched: 120, worstAvgMs: 10000 } })
+      return route.fulfill({
+        json: { ...empty, intervals: 2, unkeyed: 1, matched: 1, worstAvgMs: 1800, hasWarning: true },
+      })
     }
     if (url.pathname === '/api/live/slow_fixture') {
       return route.fulfill({
@@ -142,9 +170,27 @@ try {
       ),
     )
   const source = page.getByLabel('监控连接')
-  await page.goto(origin + '/#live')
-  await source.selectOption(fixture.id)
-  await button('慢 SQL 分析').click()
+  await page.goto(origin + '/#overview')
+  const panel = page.getByRole('region', { name: '慢查询', exact: true })
+  const count = panel.locator('.ops-metric strong')
+  await panel.getByText(/已跳过 3 条无指纹增量/).waitFor()
+  assert.equal(await count.textContent(), '—')
+  assert.deepEqual(summaryRequests, new Set([fixture.id, mysql.id]))
+  overview = 'zero'
+  await button('刷新概览').click()
+  await panel.getByText('已采集的指纹均未达到阈值').waitFor()
+  assert.equal(await count.textContent(), '0')
+  overview = 'ranked'
+  await button('刷新概览').click()
+  await panel.getByText(/1 个实例有采集提示/).waitFor()
+  assert.equal(await count.textContent(), '121')
+  assert.deepEqual(await panel.locator('.ops-list em').allTextContents(), ['10.00 s', '1.80 s'])
+  assert(!(await panel.innerText()).includes(a.shape))
+  overview = ''
+  await panel.getByText(fixture.name).click()
+  await page.waitForURL(origin + '/#live')
+  assert.equal(await source.inputValue(), fixture.id)
+  assert.equal(await button('慢 SQL 分析').getAttribute('aria-pressed'), 'true')
   await page.getByText('匹配 1 个指纹').waitFor()
   await page.getByText(/已跳过 1 条无指纹增量/).waitFor()
   await page.getByLabel('指纹时间范围').selectOption('7d')

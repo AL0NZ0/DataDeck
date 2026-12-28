@@ -116,9 +116,9 @@ func TestSlowRankingLimit(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	for i := 0; i < 120; i++ {
 		at := now.Add(-time.Duration(i) * historyPeriod)
-		c := statementCost{Shape: "SELECT ?", Fingerprint: slowFingerprint(fmt.Sprint(i + 1)), Calls: uint64(120 - i), MS: float64(120 - i)}
+		c := statementCost{Shape: "SELECT ?", Fingerprint: slowFingerprint(fmt.Sprint(i + 1)), Calls: uint64(120 - i), MS: float64(120-i) * 1000}
 		if i == 119 {
-			c.MS = 10
+			c.MS = 10000 // Highest mean, but outside the first 100 by total time.
 		}
 		if err := s.insert("x", measurement{Since: at.Add(-historyPeriod), At: at, Costs: []statementCost{c}}); err != nil {
 			t.Fatal(err)
@@ -128,6 +128,17 @@ func TestSlowRankingLimit(t *testing.T) {
 		r, err := s.slowReport(t.Context(), "x", now, slowFilter{window: 24 * time.Hour, sort: order})
 		if err != nil || r.Matched != 120 || len(r.Rows) != 100 || r.Rows[0].Fingerprint != slowFingerprint(want) {
 			t.Fatal("ranking was truncated before sorting")
+		}
+	}
+	for _, mode := range []bool{false, true} {
+		for threshold, want := range map[float64]int{1000: 120, 1001: 1, 10001: 0} {
+			r, err := s.slowReport(t.Context(), "x", now, slowFilter{window: 24 * time.Hour, minMS: threshold, summary: mode})
+			if err != nil || r.Matched != want || (want > 0 && r.worstAvgMS != 10000) || (want == 0 && r.worstAvgMS != 0) {
+				t.Fatalf("incorrect count or worst average for threshold %g (summary=%t)", threshold, mode)
+			}
+			if (mode && len(r.Rows) != 0) || (!mode && len(r.Rows) != min(100, want)) {
+				t.Fatal("summary materialized rows or ranking was truncated before filtering")
+			}
 		}
 	}
 }
@@ -153,7 +164,9 @@ func TestSlowHistoryAccess(t *testing.T) {
 	}
 	app := handler(h)
 	const path = "/api/performance/perf_fixture/slow"
+	const summary = path + "?range=24h&minMs=1000&summary=1"
 	testMember{}.request(t, app, "GET", path, nil, 401)
+	testMember{}.request(t, app, "GET", summary, nil, 401)
 	admin := teamSignIn(t, app, "admin", pwd)
 	for _, role := range []string{"observer", "analyst"} {
 		secret := rand.Text()
@@ -161,9 +174,10 @@ func TestSlowHistoryAccess(t *testing.T) {
 		admin.request(t, app, "POST", "/api/team/users", input, 200)
 		member := teamSignIn(t, app, input.Name, secret)
 		member.request(t, app, "GET", path, nil, 403)
+		member.request(t, app, "GET", summary, nil, 403)
 		member.request(t, app, "POST", "/api/performance/perf_fixture/plan", map[string]string{"sql": "SELECT 1"}, 403)
 	}
-	for _, q := range []string{"?range=all", "?sort=raw", "?minMs=-1", "?minMs=NaN", "?minMs=Inf"} {
+	for _, q := range []string{"?range=all", "?sort=raw", "?minMs=-1", "?minMs=NaN", "?minMs=Inf", "?summary=other"} {
 		admin.request(t, app, "GET", path+q, nil, 400)
 	}
 	admin.request(t, app, "GET", "/api/performance/shop_demo/slow", nil, 400)
@@ -174,6 +188,41 @@ func TestSlowHistoryAccess(t *testing.T) {
 		if json.Unmarshal(result.Body.Bytes(), &report) != nil || report.Enabled || report.Samples != 0 || report.Rows == nil {
 			t.Fatal("empty report unexpectedly triggered collection")
 		}
+	}
+	// Two fingerprints can share the same masked shape. Their combined 29.9 ms
+	// mean must not hide the 2 s query from the overview.
+	now := time.Now().Truncate(time.Second)
+	key := historyKey(src)
+	at := now.Add(-historyPeriod)
+	if err := h.performance.insert(key, measurement{Since: at.Add(-historyPeriod), At: at, Costs: []statementCost{{Shape: "OTHER", Calls: 1, MS: 5000}}}); err != nil {
+		t.Fatal(err)
+	}
+	checkSummary := func(want slowSummary) {
+		t.Helper()
+		data := admin.request(t, app, "GET", summary, nil, 200).Body.Bytes()
+		var got slowSummary
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(data, &got) != nil || got != want || json.Unmarshal(data, &fields) != nil || len(fields) != 5 {
+			t.Fatal("unexpected overview count, warning or payload")
+		}
+	}
+	checkSummary(slowSummary{Unkeyed: 1})
+	slowID := slowFingerprint("1/123")
+	if err := h.performance.insert(key, measurement{Since: at, At: now, Issues: map[string]string{"slow": "fixture-warning"}, Costs: []statementCost{
+		{Shape: "SELECT", Fingerprint: slowID, Calls: 1, MS: 2000},
+		{Shape: "SELECT", Fingerprint: slowFingerprint("1/456"), Calls: 99, MS: 990},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	history, err := h.performance.report(t.Context(), key, now, 24*time.Hour, historyPeriod)
+	if err != nil || len(history.Top) != 2 || history.Top[1].MS/float64(history.Top[1].Calls) != 29.9 {
+		t.Fatal("fixture did not reproduce merged history shape")
+	}
+	checkSummary(slowSummary{Intervals: 1, Unkeyed: 1, Matched: 1, WorstAvgMS: 2000, HasWarning: true})
+	var ranked slowReport
+	result := admin.request(t, app, "GET", path+"?range=24h&minMs=1000", nil, 200)
+	if json.Unmarshal(result.Body.Bytes(), &ranked) != nil || ranked.Matched != 1 || len(ranked.Rows) != 1 || ranked.Rows[0].Fingerprint != slowID {
+		t.Fatal("overview and ranking disagree on the slow fingerprint")
 	}
 	audit := admin.request(t, app, "GET", "/api/team/audit", nil, 200).Body.String()
 	if !strings.Contains(audit, "GET /api/performance/{id}/slow") || !strings.Contains(audit, grantKey(src)[:12]) || strings.Contains(audit, "?range=") {

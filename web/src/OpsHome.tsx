@@ -36,9 +36,9 @@ const panels = [
   {
     page: 'live',
     title: '慢查询',
-    unit: '条摘要',
+    unit: '个指纹',
     icon: Timer,
-    hint: '近 24 小时各实例总耗时前 100 项，平均 ≥ 1 秒',
+    hint: '近 24 小时按实例统计，指纹平均耗时 ≥ 1 秒',
   },
   { page: 'sync', title: '同步失败', unit: '个任务', icon: ArrowRightLeft, hint: '最近一次执行失败或中断' },
   {
@@ -102,6 +102,7 @@ export function OpsHome({ sources, open }: Props) {
         <div className="ops-grid">
           {panels.map(({ page, title, unit, icon: Icon, hint }) => {
             const result = readings[page]
+            const demo = page === 'live' && slowSource?.kind === 'sqlite'
             const id = page === 'live' ? slowSource?.id : page === 'backup' ? '' : undefined
             return (
               <section className="ops-card" key={page} aria-label={title} aria-busy={result === undefined}>
@@ -114,9 +115,9 @@ export function OpsHome({ sources, open }: Props) {
                 </div>
                 <div className="ops-metric">
                   <strong className={result?.count ? 'ops-active' : ''}>{result?.count ?? '—'}</strong>
-                  {unit}
+                  {demo ? '条示例摘要' : unit}
                 </div>
-                <p>{hint}</p>
+                <p>{demo ? '近 24 小时 SQLite 示例总耗时前 100 项，平均 ≥ 1 秒' : hint}</p>
                 {result === undefined ? (
                   <p role="status">正在读取…</p>
                 ) : result === null ? (
@@ -154,8 +155,9 @@ export function OpsHome({ sources, open }: Props) {
           })}
         </div>
         <p className="ops-help">
-          慢查询按 MySQL、PostgreSQL 和 SQLite
-          的已有耗时摘要汇总，同一摘要可能包含多个指纹。备份仅核对启用计划的归档清单，未验证可恢复性。
+          慢查询统计 MySQL、PostgreSQL
+          历史采样中符合阈值的全部指纹，平均耗时按调用次数加权。未连接这两类实例时单独展示 SQLite 示例。
+          备份仅核对启用计划的归档清单，未验证可恢复性。
         </p>
       </div>
     </main>

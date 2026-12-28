@@ -32,9 +32,10 @@ func slowFingerprint(key string) string {
 }
 
 type slowFilter struct {
-	window time.Duration
-	sort   string
-	minMS  float64
+	window  time.Duration
+	sort    string
+	minMS   float64
+	summary bool
 }
 
 func slowOptions(q url.Values) (slowFilter, error) {
@@ -48,6 +49,13 @@ func slowOptions(q url.Values) (slowFilter, error) {
 		f.window = 30 * 24 * time.Hour
 	default:
 		return f, errors.New("仅支持 24h、7d 和 30d")
+	}
+	switch q.Get("summary") {
+	case "":
+	case "1":
+		f.summary = true
+	default:
+		return f, errors.New("汇总模式仅支持 summary=1")
 	}
 	f.sort = q.Get("sort")
 	switch f.sort {
@@ -72,15 +80,26 @@ type slowRow struct {
 	Last      time.Time `json:"last"`
 }
 
+// The overview returns these counts only. Never send statement labels,
+// fingerprints, or collection error text to the overview.
+type slowSummary struct {
+	Intervals  int     `json:"intervals"`
+	Unkeyed    int     `json:"unkeyed"`
+	Matched    int     `json:"matched"`
+	WorstAvgMS float64 `json:"worstAvgMs"`
+	HasWarning bool    `json:"hasWarning"`
+}
+
 type slowReport struct {
-	Enabled   bool       `json:"enabled"`
-	Samples   int        `json:"samples"`
-	Intervals int        `json:"intervals"`
-	Unkeyed   int        `json:"unkeyed"`
-	Latest    *time.Time `json:"latest,omitempty"`
-	Warning   string     `json:"warning,omitempty"`
-	Matched   int        `json:"matched"`
-	Rows      []slowRow  `json:"rows"`
+	Enabled    bool       `json:"enabled"`
+	Samples    int        `json:"samples"`
+	Intervals  int        `json:"intervals"`
+	Unkeyed    int        `json:"unkeyed"`
+	Latest     *time.Time `json:"latest,omitempty"`
+	Warning    string     `json:"warning,omitempty"`
+	Matched    int        `json:"matched"`
+	Rows       []slowRow  `json:"rows"`
+	worstAvgMS float64
 }
 
 // Bound the working set even for sources with constant churn in the top 20.
@@ -153,10 +172,20 @@ func (s *performanceService) slowReport(ctx context.Context, key string, now tim
 	if rows.Err() != nil {
 		return out, historyFailure
 	}
+	// Filter and count all fingerprints before applying any ranking limit.
 	for _, row := range totals {
-		if row.MS/float64(row.Calls) >= f.minMS {
+		avg := row.MS / float64(row.Calls)
+		if avg < f.minMS {
+			continue
+		}
+		out.Matched++
+		out.worstAvgMS = max(out.worstAvgMS, avg)
+		if !f.summary {
 			out.Rows = append(out.Rows, row)
 		}
+	}
+	if f.summary {
+		return out, nil
 	}
 	slices.SortFunc(out.Rows, func(a, b slowRow) int {
 		order := cmp.Compare(b.MS, a.MS)
@@ -170,7 +199,6 @@ func (s *performanceService) slowReport(ctx context.Context, key string, now tim
 		}
 		return cmp.Or(order, cmp.Compare(a.Fingerprint, b.Fingerprint))
 	})
-	out.Matched = len(out.Rows)
 	out.Rows = out.Rows[:min(100, len(out.Rows))]
 	return out, nil
 }
@@ -217,6 +245,13 @@ func (s *performanceService) slowHistory(w http.ResponseWriter, r *http.Request)
 	s.mu.Unlock()
 	if s.h.get(src.Info.ID) != src {
 		fail(w, 409, errors.New("连接已断开"))
+		return
+	}
+	if f.summary {
+		respond(w, 200, slowSummary{
+			Intervals: out.Intervals, Unkeyed: out.Unkeyed, Matched: out.Matched,
+			WorstAvgMS: out.worstAvgMS, HasWarning: out.Warning != "",
+		})
 		return
 	}
 	respond(w, 200, out)

@@ -91,7 +91,7 @@ async function dashboard(page, origin) {
           name: '同步样例',
           sourceName: '来源',
           targetName: '目标',
-          runs: [{ status: 'failed', started: now }],
+          runs: [{ status: 'failed', started: now, uncertain: true }],
         },
         { id: 'recovered', runs: [{ status: 'success' }, { status: 'failed' }] },
         {
@@ -99,7 +99,7 @@ async function dashboard(page, origin) {
           name: '中断样例',
           sourceName: '来源',
           targetName: '目标',
-          runs: [{ status: 'interrupted', started: now }],
+          runs: [{ status: 'interrupted', started: now, review: { outcome: 'consistent' } }],
         },
       ],
     },
@@ -152,6 +152,12 @@ async function dashboard(page, origin) {
     .waitFor()
   await ready()
   assert.deepEqual(await counts(), ['1', '1', '2', '1', '3'])
+  await section('慢查询')
+    .locator('.ops-metric')
+    .getByText(/条示例摘要/)
+    .waitFor()
+  await section('同步失败').getByText('待核实', { exact: true }).waitFor()
+  await section('同步失败').getByText('已核实', { exact: true }).waitFor()
   await section('备份过期').getByText('待首备').waitFor()
   await section('备份过期')
     .getByText(/25 小时/)
