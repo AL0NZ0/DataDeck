@@ -33,6 +33,7 @@ type alertService struct {
 	bot        *dingTalkNotifier
 	status     dingTalkStatus
 	issue      string
+	retrySave  time.Time
 	ctx        context.Context
 	cancel     context.CancelFunc
 	wg         sync.WaitGroup
@@ -102,10 +103,16 @@ func (s *alertService) saveReplacing(b alertBook, replaced string) error {
 	b.Open = s.checkpoints(b, replaced)
 	s.pruneHandling(&b)
 	if savePrivateJSON(s.path, b) != nil {
+		// Retain only a deadline. b may contain a staged rule change or
+		// incident edit that must remain rejected if this write fails.
+		if s.retrySave.IsZero() {
+			s.retrySave = time.Now().Add(alertPeriod)
+		}
 		s.issue = "告警记录写入失败，请检查存储空间和权限"
 		return errors.New(s.issue)
 	}
 	s.issue = ""
+	s.retrySave = time.Time{}
 	s.book = b
 	return nil
 }
@@ -147,6 +154,13 @@ func (s *alertService) loop() {
 func (s *alertService) schedule(now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// A disconnect or recovery can be the last event for a long time.
+	// Flush current state even without active rules. This never schedules
+	// a notification or replays the operation that failed.
+	if !s.retrySave.IsZero() && !now.Before(s.retrySave) {
+		s.retrySave = now.Add(alertPeriod)
+		_ = s.save(s.book)
+	}
 	groups := map[string]map[string]*alertRuntime{}
 	for id, run := range s.runs {
 		if s.busy[run.Source] || now.Before(s.next[run.Source]) {

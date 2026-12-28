@@ -11,13 +11,17 @@ import (
 )
 
 func checkpointFixture(t *testing.T, delivered bool) (*alertService, *source, alertRule) {
+	return checkpointFixtureWithRepeat(t, delivered, 0)
+}
+
+func checkpointFixtureWithRepeat(t *testing.T, delivered bool, repeat int) (*alertService, *source, alertRule) {
 	t.Helper()
 	h, _ := testSync(t, "")
 	src := h.get("ops_demo")
 	src.Info.ProfileID = rand.Text()
 	r := testAlertRule()
 	r.ID, r.ResumeProfile, r.Identity = rand.Text(), src.Info.ProfileID, inspectionKey(src)
-	r.RepeatMinutes = 0
+	r.RepeatMinutes = repeat
 	since := time.Now().UTC().Add(-2 * time.Minute)
 	at := since.Add(20 * time.Second)
 	old := &alertRuntime{Source: "old-session", Since: &since, Fired: &at, lastNotice: at}
@@ -50,6 +54,72 @@ func checkpointFixture(t *testing.T, delivered bool) (*alertService, *source, al
 	s.stop() // drive readings deterministically; no delivery worker
 	s.bot = &dingTalkNotifier{}
 	return s, src, r
+}
+
+func TestAlertCheckpointMutedReminder(t *testing.T) {
+	s, src, r := checkpointFixtureWithRepeat(t, true, 1)
+	s.profileConnected(src, true)
+	run := s.runs[r.ID]
+	if run == nil || run.Since == nil || !run.delivered.Equal(*run.Since) {
+		t.Fatal("fixture did not restore the successful firing")
+	}
+	since := *run.Since
+	sample := newLiveSnapshot()
+	sample.Values["latency"] = 80
+	e := r.evaluate(run, sample)
+	if e == nil || e.Action != "reminder" || e.Delivery != "pending" {
+		t.Fatal("expected a pending reminder")
+	}
+	e.owner = run
+	e.recordDelivery(sample.At, &dingFailure{local: true, wait: time.Minute})
+	s.book.add(*e)
+	if _, err := s.update(r.ID, "mute", alertInput{}, 15); err != nil {
+		t.Fatal(err)
+	}
+	if batch := s.nextDelivery(time.Now()); len(batch) != 0 || s.book.Events[0].Delivery != "muted" {
+		t.Fatal("queued reminder was not cancelled")
+	}
+	c := s.book.Open[r.ID]
+	if !c.matches(s.book.Rules[0], time.Now()) || !c.Delivered || run.lastNotice.IsZero() {
+		t.Fatal("muting a reminder invalidated the acknowledged incident")
+	}
+
+	restarted, err := newAlertService(s.h, s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted.stop()
+	restarted.bot = &dingTalkNotifier{}
+	restarted.profileConnected(src, true)
+	if _, err := restarted.update(r.ID, "unmute", alertInput{}, 0); err != nil {
+		t.Fatal(err)
+	}
+	run = restarted.runs[r.ID]
+	if run == nil || run.Fired == nil || !run.delivered.Equal(since) {
+		t.Fatal("restart lost the original firing or receipt")
+	}
+	sample.At = sample.At.Add(alertPeriod)
+	if r.evaluate(run, sample) != nil {
+		t.Fatal("restart repeated the alert")
+	}
+	sample.At = sample.At.Add(alertPeriod)
+	sample.Values["latency"] = 0
+	e = r.evaluate(run, sample)
+	if e == nil || e.Action != "recovered" || !e.Since.Equal(since) {
+		t.Fatal("missing recovery for the original incident")
+	}
+	e.owner = run
+	restarted.book.add(*e)
+	batch := restarted.nextDelivery(sample.At)
+	if len(batch) != 1 || batch[0].ID != e.ID {
+		t.Fatal("recovery suppressed after muting a reminder")
+	}
+	restarted.completeDelivery(batch, sample.At, nil)
+	sample.At = sample.At.Add(alertPeriod)
+	if r.evaluate(run, sample) != nil || len(restarted.nextDelivery(sample.At)) != 0 ||
+		restarted.book.Events[0].Delivery != "sent" || len(restarted.book.Open) != 0 {
+		t.Fatal("recovery not delivered exactly once")
+	}
 }
 
 func TestAlertCheckpointRecovery(t *testing.T) {

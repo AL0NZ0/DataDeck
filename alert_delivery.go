@@ -51,7 +51,10 @@ func (s *alertService) checkDelivery(e *alertEvent, now time.Time) {
 	for _, rule := range s.book.Rules {
 		if rule.ID == e.RuleID && rule.muted(now) {
 			e.finishDelivery("muted", "")
-			if e.Action != "recovered" && run.Since != nil && run.Since.Equal(e.Since) && run.lastNotice.Equal(e.At) {
+			// Release the first unsent notification on unmute. Cancelling a
+			// reminder must preserve an earlier delivery and its recovery.
+			if e.Action != "recovered" && run.Since != nil && run.Since.Equal(e.Since) &&
+				run.lastNotice.Equal(e.At) && !run.delivered.Equal(e.Since) {
 				run.lastNotice = time.Time{}
 			}
 			return
