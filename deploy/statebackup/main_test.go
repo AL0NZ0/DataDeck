@@ -1,0 +1,276 @@
+//go:build linux || darwin
+
+package main
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+type mockService struct {
+	state string
+	fail  string
+	calls []string
+}
+
+func (s *mockService) control(action string) (string, error) {
+	s.calls = append(s.calls, action)
+	if action == s.fail {
+		return "", errors.New("simulated failure")
+	}
+	switch action {
+	case "start":
+		s.state = "active"
+	case "stop":
+		s.state = "inactive"
+	case "show":
+	default:
+		panic("unsupported operation")
+	}
+	return s.state, nil
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func fixture(t *testing.T) (job, *mockService) {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	must(t, err)
+	service := &mockService{state: "active"}
+	j := job{filepath.Join(base, "state"), filepath.Join(base, "vault"), filepath.Join(base, "run", "restart"), service.control}
+	for _, path := range []string{j.state, j.vault, filepath.Dir(j.marker), filepath.Join(j.state, "backups"), filepath.Join(j.state, "sync.json.inspection")} {
+		must(t, os.Mkdir(path, 0700))
+	}
+	put := func(name string, body []byte) {
+		must(t, os.WriteFile(filepath.Join(j.state, name), body, 0600))
+	}
+	put("sync.json", []byte("[]"))
+	for _, kind := range []string{"profiles", "automation"} {
+		key := make([]byte, 32)
+		_, err := rand.Read(key)
+		must(t, err)
+		block, err := aes.NewCipher(key)
+		must(t, err)
+		box, err := cipher.NewGCMWithRandomNonce(block)
+		must(t, err)
+		data := box.Seal(nil, nil, []byte("[]"), []byte("DataDeck "+kind+" v1"))
+		envelope, err := json.Marshal(map[string]any{"version": 1, "data": data})
+		must(t, err)
+		put("sync.json."+kind+".key", key)
+		put("sync.json."+kind+".json", envelope)
+	}
+	payload := []byte("synthetic archive")
+	id := strings.Repeat("A", 26)
+	put("backups/"+id+".ddbak", payload)
+	put(catalog, []byte(fmt.Sprintf(`{"backups":[{"id":%q,"local":true,"bytes":%d,"sha256":"%x"}]}`, id, len(payload), sha256.Sum256(payload))))
+	for name, schema := range map[string]string{
+		teamDB:        "CREATE TABLE members(role TEXT,disabled INTEGER); INSERT INTO members VALUES('admin',0); CREATE TABLE events(id INTEGER)",
+		performanceDB: "CREATE TABLE samples(at INTEGER); CREATE TABLE recording(source TEXT)",
+	} {
+		put(name, nil)
+		dsn := (&url.URL{Scheme: "file", Path: filepath.Join(j.state, name)}).String()
+		db, err := sql.Open("sqlite3", dsn)
+		must(t, err)
+		t.Cleanup(func() { db.Close() })
+		// Keep a quiescent handle open so all schemas remain in WAL. A copy
+		// of the base SQLite file alone cannot pass the table checks.
+		_, err = db.Exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; " + schema)
+		must(t, err)
+	}
+	return j, service
+}
+
+func snapshots(t *testing.T, j job) []string {
+	t.Helper()
+	var ids []string
+	entries, err := os.ReadDir(j.vault)
+	must(t, err)
+	for _, d := range entries {
+		if strings.HasPrefix(d.Name(), ".") {
+			t.Fatalf("orphaned work directory %q", d.Name())
+		}
+		if idPattern.MatchString(d.Name()) {
+			ids = append(ids, d.Name())
+		}
+	}
+	return ids
+}
+
+func TestSnapshotAndDrill(t *testing.T) {
+	j, svc := fixture(t)
+	must(t, j.run([]string{"backup", "7"}))
+	ids := snapshots(t, j)
+	if len(ids) != 1 || !slices.Equal(svc.calls, []string{"show", "stop", "show", "show", "start", "show"}) {
+		t.Fatalf("unexpected backup and service sequence: %d %v", len(ids), svc.calls)
+	}
+	id := ids[0]
+	path := filepath.Join(j.vault, id, "state")
+	for _, name := range []string{teamDB, teamDB + "-wal", performanceDB + "-wal", performanceDB + "-shm", "sync.json.profiles.key", catalog} {
+		info, err := os.Stat(filepath.Join(path, name))
+		if err != nil || info.Mode().Perm() != 0600 || info.Size() == 0 {
+			t.Fatalf("incomplete copy: %s", name)
+		}
+	}
+	if !privateDir(filepath.Join(path, "sync.json.inspection")) {
+		t.Fatal("empty directory missing")
+	}
+	svc.calls = nil
+	must(t, os.WriteFile(filepath.Join(j.state, "sync.json"), []byte("newer"), 0600))
+	must(t, j.run([]string{"drill", id}))
+	must(t, j.run([]string{"drill", id}))
+	original, err := os.ReadFile(filepath.Join(j.state, "sync.json"))
+	if err != nil || string(original) != "newer" || len(svc.calls) != 0 {
+		t.Fatal("drill touched original state or service")
+	}
+	must(t, os.WriteFile(filepath.Join(path, "sync.json"), []byte("{}"), 0600))
+	if j.run([]string{"drill", id}) == nil || j.run([]string{"drill", "../" + id}) == nil {
+		t.Fatal("accepted corruption or unsafe path")
+	}
+	snapshots(t, j)
+}
+
+func TestBackupFailure(t *testing.T) {
+	for _, reason := range []string{"inactive", "stop", "start", "symlink", "hardlink", "fifo", "perms", "missing key", "wrong key", "catalog", "sqlite"} {
+		t.Run(reason, func(t *testing.T) {
+			j, svc := fixture(t)
+			must(t, j.run([]string{"backup", "1"}))
+			prior := snapshots(t, j)
+			svc.calls = nil
+			path := func(name string) string { return filepath.Join(j.state, name) }
+			switch reason {
+			case "inactive":
+				svc.state = "inactive"
+			case "stop", "start":
+				svc.fail = reason
+			case "symlink":
+				must(t, os.Symlink("sync.json", path("extra")))
+			case "hardlink":
+				must(t, os.Link(path("sync.json"), path("extra")))
+			case "fifo":
+				must(t, syscall.Mkfifo(path("extra"), 0600))
+			case "perms":
+				must(t, os.Chmod(path("sync.json"), 0644))
+			case "missing key":
+				must(t, os.Remove(path("sync.json.automation.key")))
+			case "wrong key":
+				must(t, os.WriteFile(path("sync.json.profiles.key"), make([]byte, 32), 0600))
+			case "catalog":
+				must(t, os.WriteFile(path("backups/"+strings.Repeat("A", 26)+".ddbak"), []byte("modified"), 0600))
+			case "sqlite":
+				must(t, os.WriteFile(path("damaged.sqlite"), []byte("invalid"), 0600))
+			}
+			if j.run([]string{"backup", "1"}) == nil || !slices.Equal(prior, snapshots(t, j)) {
+				t.Fatal("failed backup published or removed a snapshot")
+			}
+			switch reason {
+			case "inactive":
+				if !slices.Equal(svc.calls, []string{"show"}) {
+					t.Fatal("started an inactive service")
+				}
+			case "start":
+				if svc.state != "inactive" {
+					t.Fatal("unexpected service state")
+				}
+				svc.fail = ""
+				must(t, j.run([]string{"recover"}))
+				if svc.state != "active" {
+					t.Fatal("recovery did not start service")
+				}
+			default:
+				if svc.state != "active" || !slices.Contains(svc.calls, "start") {
+					t.Fatal("no restart after failed backup")
+				}
+			}
+			before := len(svc.calls)
+			must(t, j.run([]string{"recover"}))
+			if len(svc.calls) != before {
+				t.Fatal("unexpected second restart")
+			}
+		})
+	}
+}
+
+func TestRetentionAndLock(t *testing.T) {
+	j, svc := fixture(t)
+	unrelated := filepath.Join(j.vault, "datadeck-unrelated")
+	must(t, os.Mkdir(unrelated, 0700))
+	for _, keep := range []string{"0", "-1", "366"} {
+		if j.run([]string{"backup", keep}) == nil || len(svc.calls) > 0 {
+			t.Fatal("invalid retention allowed")
+		}
+	}
+	base := j.control
+	j.control = func(action string) (string, error) {
+		if action == "stop" {
+			for _, args := range [][]string{{"backup", "1"}, {"recover"}, {"drill", "current"}} {
+				if err := j.run(args); err == nil || !strings.Contains(err.Error(), "互斥锁") {
+					t.Fatalf("lock failed: %v", err)
+				}
+			}
+		}
+		return base(action)
+	}
+	must(t, j.run([]string{"backup", "2"}))
+	first := snapshots(t, j)[0]
+	must(t, j.run([]string{"backup", "2"}))
+	must(t, j.run([]string{"backup", "2"}))
+	ids := snapshots(t, j)
+	if len(ids) != 2 || slices.Contains(ids, first) || !privateDir(unrelated) {
+		t.Fatal("incorrect retention")
+	}
+	must(t, os.WriteFile(filepath.Join(j.vault, ids[0], "manifest.json"), []byte("{}"), 0600))
+	if j.run([]string{"backup", "1"}) == nil || len(snapshots(t, j)) != 3 {
+		t.Fatal("pruned backups despite an invalid manifest")
+	}
+}
+
+func TestUnconfirmedStopAndRecovery(t *testing.T) {
+	j, svc := fixture(t)
+	j.control = func(action string) (string, error) {
+		if action == "stop" {
+			return "", nil
+		} // active despite a successful command
+		return svc.control(action)
+	}
+	if j.run([]string{"backup", "1"}) == nil || len(snapshots(t, j)) != 0 || !slices.Contains(svc.calls, "start") {
+		t.Fatal("copied without confirmed shutdown or skipped recovery")
+	}
+	// Simulate the main worker being killed, with the vault unavailable.
+	must(t, os.WriteFile(j.marker, nil, 0600))
+	must(t, os.Rename(j.vault, j.vault+"-offline"))
+	svc.state = "inactive"
+	must(t, j.run([]string{"recover"}))
+	if svc.state != "active" {
+		t.Fatal("recovery depended on backup storage")
+	}
+}
+
+func TestPrivateDestination(t *testing.T) {
+	j, svc := fixture(t)
+	must(t, os.Chmod(j.vault, 0755))
+	if j.run([]string{"backup", "1"}) == nil || len(svc.calls) > 0 {
+		t.Fatal("used unsafe vault permissions")
+	}
+	j.vault = filepath.Join(j.state, "backups")
+	if j.run([]string{"backup", "1"}) == nil || len(svc.calls) > 0 {
+		t.Fatal("backup into source was accepted")
+	}
+}

@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily DataDeck maintenance window for offline state backup
+
+[Timer]
+OnCalendar=*-*-* 03:35:00
+AccuracySec=1min
+Persistent=false
+Unit=datadeck-state-backup.service
+
+[Install]
+WantedBy=timers.target

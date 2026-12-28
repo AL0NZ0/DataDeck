@@ -60,6 +60,8 @@ docker compose -p datadeck exec -T datadeck datadeck -readycheck -container-netw
 
 ## Linux systemd
 
+可选的[定时状态备份与隔离演练](STATE_BACKUP.md)仅支持下述单机布局。定时器默认关闭，每次会停服复制。启用前须确认维护窗口和回退方式。
+
 适用于支持 DynamicUser 和 StateDirectory 的 systemd 主机。使用目标架构和兼容 glibc 的 Linux 构建机，准备 Go、GCC、make、Node 和 npm。macOS 二进制不可直接复制到 Linux。以下为未在目标机执行的首次安装示例。升级时先停止服务并保留旧二进制、单元、配置和状态目录。
 
 ```sh

@@ -1,0 +1,25 @@
+[Unit]
+Description=DataDeck offline state backup and isolated recovery drill
+After=local-fs.target
+RequiresMountsFor=/var/backups/datadeck
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/datadeck-state-backup backup 7
+ExecStopPost=/usr/local/libexec/datadeck-state-backup recover
+TimeoutStartSec=30min
+TimeoutStopSec=210s
+RuntimeDirectory=datadeck-state-backup
+RuntimeDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/backups/datadeck
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH

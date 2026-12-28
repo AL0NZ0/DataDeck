@@ -33,6 +33,7 @@ git log --graph --oneline --decorate --all -25
 - `web/src/main.tsx` 管理导航、连接和工作台状态，`model.ts` 是通用类型及 API 客户端。`web/src/capabilities.ts` 根据共享清单和连接属性筛选可用任务及目标。功能页按名称与后端对应。`web/src/commands.json` 同时被前端和 Go 测试读取。
 - `web/static/logo.svg` 是源码。Vite 输出到 `web/static/app/` 后由 Go 内嵌，修改前端后必须重建二进制。浏览器回归在 `web/tests/`。
 - 镜像依赖 Dockerfile 和 .dockerignore 的输入白名单。新增源码目录或构建输入时同步更新，并在干净检出上验证。
+- `deploy/statebackup/` 是单独构建的 systemd 离线备份工具。修改状态目录、SQLite 表、密钥封装或归档清单时同步检查 `deploy/statebackup/checks.go` 及 `deploy/STATE_BACKUP.md`，在隔离目录运行 `go test -race ./deploy/statebackup`。测试使用模拟服务控制器，不应启动实际备份单元。
 
 ## 测试与变更
 
