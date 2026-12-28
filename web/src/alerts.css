@@ -327,3 +327,34 @@
     grid-template-columns: 1fr;
   }
 }
+
+.incident-button {
+  color: var(--blue);
+  font-weight: 550;
+}
+.incident-form {
+  overflow-wrap: anywhere;
+  grid-template-columns: minmax(0, 1fr);
+  font-size: 14px;
+}
+.incident-form textarea {
+  width: 100%;
+  resize: vertical;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 10px;
+  font: inherit;
+}
+.incident-form ol {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.incident-form li {
+  padding: 9px 0;
+  border-top: 1px solid var(--line);
+}
+.incident-form li p {
+  white-space: pre-wrap;
+  color: var(--text);
+}

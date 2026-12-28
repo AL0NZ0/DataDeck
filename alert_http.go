@@ -22,6 +22,8 @@ type alertView struct {
 
 func (s *alertService) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/alerts", s.list)
+	mux.HandleFunc("GET /api/alerts/incidents/{id}", s.incidentHTTP)
+	mux.HandleFunc("POST /api/alerts/incidents/{id}", s.incidentHTTP)
 	for _, pattern := range []string{"POST /api/alerts", "PUT /api/alerts/{id}", "DELETE /api/alerts/{id}", "POST /api/alerts/{id}/{action}"} {
 		mux.HandleFunc(pattern, s.change)
 	}
@@ -49,7 +51,7 @@ func (s *alertService) list(w http.ResponseWriter, _ *http.Request) {
 		r.Identity = ""
 		rules = append(rules, alertView{r, run, active != nil})
 	}
-	data := map[string]any{"rules": rules, "metrics": metrics, "events": slices.Clone(s.book.Events), "warning": s.issue, "dingTalk": s.status, "serverTime": time.Now()}
+	data := map[string]any{"rules": rules, "metrics": metrics, "events": slices.Clone(s.book.Events), "incidents": s.incidentLinks(), "warning": s.issue, "dingTalk": s.status, "serverTime": time.Now()}
 	s.mu.Unlock()
 	respond(w, 200, data)
 }
@@ -92,7 +94,8 @@ func (s *alertService) change(w http.ResponseWriter, r *http.Request) {
 
 // Stage rule changes and any closing event together before replacing the active run.
 func (s *alertService) update(id, action string, in alertInput, minutes int) (string, error) {
-	b := alertBook{Rules: slices.Clone(s.book.Rules), Events: s.book.Events}
+	b := s.book
+	b.Rules = slices.Clone(s.book.Rules)
 	i := slices.IndexFunc(b.Rules, func(r alertRule) bool { return r.ID == id })
 	if action == "create" {
 		if len(b.Rules) >= maxAlertRules {

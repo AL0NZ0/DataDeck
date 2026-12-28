@@ -1,3 +1,4 @@
+import { AlertIncident, IncidentButton } from './AlertIncident'
 import { scopeLabel, ScopeTrend } from './AlertScope'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
@@ -55,11 +56,13 @@ function condition(data: Alerts, r: Rule | Incident) {
 
 export function AlertsPage({
   initialSource,
+  initialRule,
   sources,
   monitor,
   connect,
 }: {
   initialSource?: string
+  initialRule?: string
   sources: Source[]
   monitor: (id: string) => void
   connect: () => void
@@ -71,7 +74,14 @@ export function AlertsPage({
   const [deleting, remove] = useState<Rule>()
   const [events, history] = useState(false)
   const [filter, choose] = useState('全部规则')
-  const [query, search] = useState('')
+  const [query, search] = useState(initialRule ?? '')
+  const [incident, handle] = useState<{ id: string; name: string; since: string }>()
+  const handling = (item: Rule | Incident) => {
+    const link = data?.incidents?.[item.id]
+    return link && item.since ? (
+      <IncidentButton link={link} open={() => handle({ id: link.id, name: item.name, since: item.since! })} />
+    ) : null
+  }
   const [busy, block] = useState(false)
   const request = useRef<AbortController>()
   const refresh = useCallback(async () => {
@@ -276,6 +286,7 @@ export function AlertsPage({
                         {r.since && <span>异常始于 {formatTime(r.since)}</span>}
                       </small>
                       <div className="alert-actions">
+                        {handling(r)}
                         {r.source && <button onClick={() => monitor(r.source)}>实时监控</button>}
                         {quiet ? (
                           <button disabled={busy} onClick={() => change(r, 'unmute')}>
@@ -359,6 +370,7 @@ export function AlertsPage({
                       {e.batchSize && e.batchSize > 1 && <span>上次合并 {e.batchSize} 条</span>}
                       {e.retryAt && <span>下次尝试 {formatTime(e.retryAt)}</span>}
                       <small>规则 ID {e.ruleId}</small>
+                      {handling(e)}
                     </div>
                     {e.error && <p className={e.retryAt ? 'alert-line' : 'alert-error'}>{e.error}</p>}
                   </article>
@@ -386,6 +398,7 @@ export function AlertsPage({
                 )}
               </div>
             )}
+            {incident && <AlertIncident {...incident} close={() => handle(undefined)} refresh={refresh} />}
             {editing !== undefined && (
               <AlertForm
                 data={data}

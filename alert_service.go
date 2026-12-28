@@ -14,8 +14,9 @@ const maxAlertRules = 100
 const maxAlertEvents = 300
 
 type alertBook struct {
-	Rules  []alertRule  `json:"rules"`
-	Events []alertEvent `json:"events"`
+	Handling map[string]incidentHistory `json:"handling,omitempty"`
+	Rules    []alertRule                `json:"rules"`
+	Events   []alertEvent               `json:"events"`
 }
 
 type alertService struct {
@@ -59,7 +60,7 @@ func newAlertService(h *hub, path string) (*alertService, error) {
 		invalid := errors.New("数据库告警文件格式无效，请检查备份")
 		if err == nil {
 			var b alertBook
-			if json.Unmarshal(data, &b) != nil || b.Rules == nil || b.Events == nil || len(b.Rules) > maxAlertRules || len(b.Events) > maxAlertEvents {
+			if json.Unmarshal(data, &b) != nil || b.Rules == nil || b.Events == nil || len(b.Rules) > maxAlertRules || len(b.Events) > maxAlertEvents || !b.validHandling() {
 				return nil, invalid
 			}
 			seen := map[string]bool{}
@@ -93,6 +94,7 @@ func (b *alertBook) add(e alertEvent) {
 }
 
 func (s *alertService) save(b alertBook) error {
+	s.pruneHandling(&b)
 	if savePrivateJSON(s.path, b) != nil {
 		s.issue = "告警记录写入失败，请检查存储空间和权限"
 		return errors.New(s.issue)

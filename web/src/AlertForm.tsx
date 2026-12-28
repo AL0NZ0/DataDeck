@@ -1,3 +1,4 @@
+import type { IncidentLink } from './AlertIncident'
 import { Scope, ScopeFields, Trend, readScope } from './AlertScope'
 import { useState } from 'react'
 import { Kind, Source } from './model'
@@ -48,6 +49,7 @@ export type Incident = RecordBase & {
   unknown?: boolean
 }
 export type Alerts = {
+  incidents?: Record<string, IncidentLink>
   metrics: Record<Kind, Metric[]>
   rules: Rule[]
   events: Incident[]

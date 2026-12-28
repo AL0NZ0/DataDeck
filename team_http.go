@@ -217,6 +217,16 @@ func (w *auditWriter) Write(data []byte) (int, error) {
 	return w.ResponseWriter.Write(data)
 }
 
+// Keep detailed reads in the audit trail without recording routine polling.
+func auditRead(route string) bool {
+	switch route {
+	case "GET /api/sources/{id}/schema", "GET /api/diagnostics/{source}/{view}",
+		"GET /api/sync/{id}/reconcile", "GET /api/alerts/incidents/{id}":
+		return true
+	}
+	return strings.Contains(route, "download")
+}
+
 // Authorize by the standard mux's matched pattern, never by an untrusted
 // path prefix. Every new API is administrator-only unless explicitly listed.
 func (s *teamService) serve(mux *http.ServeMux, w http.ResponseWriter, r *http.Request) {
@@ -244,7 +254,7 @@ func (s *teamService) serve(mux *http.ServeMux, w http.ResponseWriter, r *http.R
 	}
 	r = r.WithContext(context.WithValue(r.Context(), teamContextKey{}, t))
 	// Avoid filling the audit log with the normal background refresh loop.
-	if code == 0 && (r.Method == "GET" || r.Method == "HEAD") && !strings.Contains(route, "download") && route != "GET /api/sources/{id}/schema" && route != "GET /api/diagnostics/{source}/{view}" && route != "GET /api/sync/{id}/reconcile" {
+	if code == 0 && (r.Method == "GET" || r.Method == "HEAD") && !auditRead(route) {
 		mux.ServeHTTP(w, r)
 		return
 	}
