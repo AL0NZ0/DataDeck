@@ -52,7 +52,7 @@ jobs:
         run: |
           # Only tests which provision their own local, loopback-only fixtures.
           # Emit outcomes without raw driver messages or generated credentials.
-          suites='TestAdapters|TestSyncAdapters|TestInspectionAdapters|TestAutomationPostgresStreaming|TestLiveMySQL|TestLivePostgres|TestLiveRedis|TestTeamProfileScope'
+          suites='TestAdapters|TestSyncAdapters|TestInspectionAdapters|TestAutomationPostgresStreaming|TestLiveMySQL|TestLivePostgres|TestLiveRedis|TestTeamProfileScope|TestSlowHistoryEngines'
           env -i HOME="$HOME" PATH="$PATH" GOPROXY="$GOPROXY" \
             DATADECK_TEST_DOCKER_CONTEXT="$DATADECK_TEST_DOCKER_CONTEXT" \
             DATADECK_TEST_DOCKER_RUN="$DATADECK_TEST_DOCKER_RUN" \
