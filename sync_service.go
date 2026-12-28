@@ -43,6 +43,8 @@ func (s schedule) next(now time.Time) (time.Time, error) {
 }
 
 type syncRecord struct {
+	Uncertain         bool             `json:"uncertain,omitempty"`
+	Review            *syncResolution  `json:"review,omitempty"`
 	Started           time.Time        `json:"started"`
 	Finished          time.Time        `json:"finished"`
 	Trigger           string           `json:"trigger"`
@@ -236,6 +238,11 @@ func (s *syncService) list() []jobView {
 		a, b := s.resolve(j)
 		v := jobView{jobData: j.jobData, Warning: j.warning, Connected: validSyncPair(a, b) == nil}
 		v.Runs = slices.Clone(j.Runs)
+		for i := range v.Runs {
+			if v.Runs[i].needsReview() {
+				v.Runs[i].Uncertain = true
+			}
+		}
 		if a != nil {
 			v.Source = a.Info.ID
 		}
@@ -301,6 +308,9 @@ func (s *syncService) put(ctx context.Context, id string, spec syncSpec) (string
 		if old == nil {
 			return "", errors.New("任务不存在")
 		}
+		if old.needsReview() {
+			return "", errSyncReview
+		}
 		if old.running != nil || !old.next.IsZero() {
 			return "", errors.New("请等待任务结束并暂停调度后再编辑")
 		}
@@ -326,6 +336,9 @@ func (s *syncService) remove(id string) error {
 	i, j := s.find(id)
 	if j == nil {
 		return errors.New("任务不存在")
+	}
+	if j.needsReview() {
+		return errSyncReview
 	}
 	if j.running != nil || !j.next.IsZero() {
 		return errors.New("请先停止执行并暂停定时同步")
@@ -380,6 +393,9 @@ func (s *syncService) action(id, action string, c syncConfirmation) (string, err
 	if j == nil {
 		return "", errors.New("任务不存在")
 	}
+	if (action == "run" || action == "enable") && j.needsReview() {
+		return "", errSyncReview
+	}
 	switch action {
 	case "pause":
 		j.approval = approval{}
@@ -433,6 +449,10 @@ func (s *syncService) tick(now time.Time) {
 		if j.next.IsZero() || now.Before(j.next) || j.running != nil {
 			continue
 		}
+		if j.needsReview() {
+			j.next = time.Time{}
+			continue
+		}
 		a, b := s.resolve(j)
 		if validSyncPair(a, b) != nil {
 			s.failSchedule(j, "连接不可用，调度已暂停")
@@ -468,6 +488,9 @@ func (s *syncService) targetBusy(b *source) bool {
 func (s *syncService) start(j *syncJob, a, b *source, trigger string) error {
 	if s.ctx.Err() != nil {
 		return errors.New("服务正在退出")
+	}
+	if j.needsReview() {
+		return errSyncReview
 	}
 	if s.targetBusy(b) {
 		return errBusy

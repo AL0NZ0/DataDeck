@@ -21,6 +21,7 @@ import {
 } from 'lucide-react'
 import { api, Source, Table } from './model'
 import type { CompareSelection } from './ComparePage'
+import { SyncReview, outcomes } from './SyncReview'
 import { SyncForm } from './SyncForm'
 import { SyncReconciliation } from './AutomationPage'
 import {
@@ -65,7 +66,13 @@ const status: Record<Run['status'], [string, string]> = {
   canceled: ['已停止', 'gray'],
 }
 function Status({ run, retrying }: { run?: Run; retrying?: boolean }) {
-  const [text, tone] = retrying ? ['等待重试', 'orange'] : run ? status[run.status] : ['待执行', 'gray']
+  const [text, tone] = run?.uncertain
+    ? ['待核实', 'orange']
+    : retrying
+      ? ['等待重试', 'orange']
+      : run
+        ? status[run.status]
+        : ['待执行', 'gray']
   return (
     <span className={'status ' + tone}>
       <i />
@@ -251,6 +258,14 @@ function Details({
             <RunMetrics run={r} />
             <Delivery run={r} />
           </div>
+          {r.review && (
+            <p>
+              已核实 · {outcomes[r.review.outcome]} · {r.review.actor} ·{' '}
+              {new Date(r.review.at).toLocaleString()}
+              <br />
+              {r.review.note}
+            </p>
+          )}
           <AttemptFailures run={r} />
           {r.error ? (
             <p className={r.status === 'canceled' ? '' : 'error'}>
@@ -293,6 +308,7 @@ export function SyncPage({
   const [expanded, setExpanded] = useState(initialJob)
   const [filter, setFilter] = useState<MonitorFilter>('all')
   const [query, setQuery] = useState(initialJob)
+  const [review, setReview] = useState<Job>()
   const [request, setRequest] = useState<Approval>()
   const [busy, setBusy] = useState(false)
   const seq = useRef(0)
@@ -443,7 +459,7 @@ export function SyncPage({
                       <button
                         className="icon"
                         title="编辑名称与计划"
-                        disabled={!j.connected || j.running || !!j.next}
+                        disabled={!j.connected || j.running || !!j.next || last?.uncertain}
                         onClick={() => setForm(j)}
                       >
                         <PenLine />
@@ -451,7 +467,7 @@ export function SyncPage({
                       <button
                         className="icon"
                         title="删除任务"
-                        disabled={busy || j.running || !!j.next}
+                        disabled={busy || j.running || !!j.next || last?.uncertain}
                         onClick={() => ask(j, 'delete')}
                       >
                         <Trash2 />
@@ -502,6 +518,16 @@ export function SyncPage({
                     {last?.error && (
                       <div className={last.status === 'canceled' ? 'hint' : 'query-error'}>{last.error}</div>
                     )}
+                    {last?.uncertain && (
+                      <div className="warning">
+                        请核对目标库写入结果。核实前已锁定执行、定时、编辑与删除。
+                      </div>
+                    )}
+                    {last?.review && (
+                      <p className="hint">
+                        已核实 · {outcomes[last.review.outcome]} · {last.review.actor} · 详见任务详情
+                      </p>
+                    )}
                     {last?.notification && <Delivery run={last} />}
                     {j.notifyFailure && !dingTalk.configured && !last?.notification && (
                       <div className="warning">钉钉服务端配置不可用，无法投递失败告警。</div>
@@ -518,10 +544,15 @@ export function SyncPage({
                       {last?.status === 'success' && <span>上次处理 {last.rows.toLocaleString()} 行</span>}
                       {last && <RunMetrics run={last} />}
                       <div className="grow" />
+                      {last?.uncertain && (
+                        <button className="primary" onClick={() => setReview(j)}>
+                          登记核实结果
+                        </button>
+                      )}
                       {j.schedule.type !== 'manual' && (
                         <button
                           className="outline"
-                          disabled={busy || (!j.next && (!j.connected || j.running))}
+                          disabled={busy || last?.uncertain || (!j.next && (!j.connected || j.running))}
                           onClick={() => ask(j, j.next ? 'pause' : 'enable')}
                         >
                           {j.next ? <Pause size={14} /> : <CalendarClock size={15} />}
@@ -536,7 +567,7 @@ export function SyncPage({
                       ) : (
                         <button
                           className="primary"
-                          disabled={!j.connected || busy}
+                          disabled={!j.connected || busy || last?.uncertain}
                           onClick={() => ask(j, 'run')}
                         >
                           <Play size={14} />
@@ -562,6 +593,17 @@ export function SyncPage({
               定时任务由本地服务执行。服务重启、连接断开或最终失败后，计划自动暂停，需重新确认启用。
             </p>
           </>
+        )}
+        {review && (
+          <SyncReview
+            job={review}
+            close={() => setReview(undefined)}
+            done={() => {
+              setReview(undefined)
+              void reload()
+              toast('已登记核实结果，任务仍暂停')
+            }}
+          />
         )}
         {request && (
           <ActionDialog

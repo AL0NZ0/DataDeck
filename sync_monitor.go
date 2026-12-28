@@ -196,8 +196,10 @@ func (s *syncService) finishSync(ctx context.Context, j *syncJob, details []tabl
 		j.next = time.Time{}
 		switch {
 		case unknownSyncRollback(err):
+			r.Uncertain = true
 			category = "回滚状态未知"
 		case unknownSyncCommit(err):
+			r.Uncertain = true
 			category = "提交状态未知"
 		case errors.Is(ctx.Err(), context.Canceled):
 			r.Status = "canceled"

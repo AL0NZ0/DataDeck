@@ -26,6 +26,8 @@ export interface Run {
   durationMs?: number
   rowsPerSecond?: number
   failures?: { attempt: number; at: string; error: string }[]
+  uncertain?: boolean
+  review?: { actor: string; at: string; outcome: 'consistent' | 'rolled_back' | 'reconciled'; note: string }
   notification?: 'pending' | 'sent' | 'failed' | 'unavailable' | 'interrupted'
   notificationError?: string
   details?: { table: string; rows: number; cursor?: string }[]

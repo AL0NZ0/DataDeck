@@ -8,6 +8,7 @@ import (
 
 func (s *syncService) routes(mux *http.ServeMux) {
 	s.compareRoutes(mux)
+	mux.HandleFunc("POST /api/sync/{id}/review", s.reviewHTTP)
 	mux.HandleFunc("POST /api/sync/ddl/preview", s.previewHTTP)
 	mux.HandleFunc("POST /api/sync/ddl/apply", s.applyHTTP)
 	mux.HandleFunc("GET /api/sync", func(w http.ResponseWriter, r *http.Request) {

@@ -41,7 +41,7 @@ overview-smoke: build
 	cd web && node tests/overview.mjs
 
 sync-smoke: build
-	cd web && node tests/sync.mjs
+	cd web && node tests/sync.mjs && node tests/sync-review.mjs
 
 compare-smoke: build
 	cd web && node tests/compare.mjs
