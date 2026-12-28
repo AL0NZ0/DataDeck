@@ -7,7 +7,7 @@ import { ArrowLeft, RefreshCw } from 'lucide-react'
 import { api, type Source, type Kind, type Value, type Result } from './model'
 import './engine.css'
 
-type View = { id: string; label: string; hint: string; command?: string; exchange?: string }
+type View = { id: string; label: string; hint: string; command?: string }
 const views: Partial<Record<Kind, View[]>> = {
   kafka: [
     {
@@ -40,7 +40,7 @@ const views: Partial<Record<Kind, View[]>> = {
       id: 'bindings',
       label: '绑定关系',
       command: 'LIST BINDINGS',
-      hint: '查看交换机、路由键和目标对象，空来源表示默认交换机。',
+      hint: '按 vhost 和源交换机精确查询，最多返回 500 条绑定。空来源表示默认交换机。',
     },
   ],
   rocketmq: [
@@ -97,6 +97,76 @@ const views: Partial<Record<Kind, View[]>> = {
     { id: 'documents', label: '集合与文档', hint: '选择集合后查看文档和索引。所有查询均为只读。' },
   ],
 }
+type RabbitScope = { vhost: string; exchange?: string }
+
+function rabbitCommand(command: string, { vhost, exchange }: RabbitScope) {
+  if (!vhost && exchange === undefined) return command
+  return (
+    command + ' ' + JSON.stringify(vhost) + (exchange === undefined ? '' : ' ' + JSON.stringify(exchange))
+  )
+}
+
+function RabbitFilter({
+  bindings,
+  scope,
+  apply,
+}: {
+  bindings: boolean
+  scope: RabbitScope
+  apply: (next: RabbitScope) => void
+}) {
+  const [mode, select] = useState(
+    !bindings || scope.exchange === undefined ? 'all' : scope.exchange === '' ? 'default' : 'named',
+  )
+  return (
+    <form
+      className="engine-actions"
+      onSubmit={(e) => {
+        e.preventDefault()
+        const fields = new FormData(e.currentTarget)
+        apply({
+          vhost: String(fields.get('vhost')),
+          exchange: mode === 'named' ? String(fields.get('exchange')) : mode === 'default' ? '' : undefined,
+        })
+      }}
+    >
+      <input
+        aria-label="限定 vhost"
+        name="vhost"
+        defaultValue={scope.vhost}
+        maxLength={255}
+        required={mode !== 'all'}
+        placeholder={mode === 'all' ? '全部可见 vhost' : '输入 vhost，如 /'}
+      />
+      {bindings && (
+        <select aria-label="源交换机范围" value={mode} onChange={(e) => select(e.target.value)}>
+          <option value="all">全部交换机</option>
+          <option value="named">指定交换机</option>
+          <option value="default">默认交换机</option>
+        </select>
+      )}
+      {mode === 'named' && (
+        <input
+          aria-label="源交换机名称"
+          name="exchange"
+          required
+          defaultValue={scope.exchange}
+          maxLength={255}
+          placeholder="输入完整交换机名"
+        />
+      )}
+      <button className="outline" type="submit">
+        {bindings ? '查询绑定' : '按 vhost 查询'}
+      </button>
+      {scope.vhost && (
+        <button className="outline" type="button" onClick={() => apply({ vhost: '' })}>
+          清除范围
+        </button>
+      )}
+    </form>
+  )
+}
+
 type Props = { src: Source; openCommand: (src: Source, command: string) => void }
 export default function EnginePanel({ src, openCommand }: Props) {
   const tabs = views[src.kind] ?? []
@@ -105,12 +175,17 @@ export default function EnginePanel({ src, openCommand }: Props) {
   const [reload, refresh] = useState(0)
   const [draft, manage] = useState<TopicDraft>()
   const [message, notify] = useState('')
-  const [vhost, scope] = useState('')
+  const [scope, setScope] = useState<RabbitScope>({ vhost: '' })
   const writable = src.kind === 'kafka' && src.writable && src.environment !== 'prod'
   if (!tab) return null
   const view =
     detail ??
-    (src.kind === 'rabbitmq' && vhost ? { ...tab, command: tab.command + ' ' + JSON.stringify(vhost) } : tab)
+    (src.kind === 'rabbitmq' && tab.command
+      ? {
+          ...tab,
+          command: rabbitCommand(tab.command, tab.id === 'bindings' ? scope : { vhost: scope.vhost }),
+        }
+      : tab)
   const objectTable =
     ['topics', 'groups', 'queues', 'exchanges'].includes(view.id) ||
     (src.kind === 'elasticsearch' && view.id === 'capacity')
@@ -142,10 +217,9 @@ export default function EnginePanel({ src, openCommand }: Props) {
           onClick={() =>
             show({
               id: 'bindings',
-              exchange: name,
-              label: name || '默认交换机',
-              command: 'LIST BINDINGS ' + JSON.stringify(row[1]),
-              hint: '只显示该 vhost 下从此交换机发出的绑定。',
+              label: row[1] + ' · ' + (name || '默认交换机'),
+              command: rabbitCommand('LIST BINDINGS', { vhost: String(row[1]), exchange: name }),
+              hint: '只显示该 vhost 下从此交换机发出的绑定，最多返回 500 条。',
             })
           }
         >
@@ -290,31 +364,15 @@ export default function EnginePanel({ src, openCommand }: Props) {
         />
       )}
       {src.kind === 'rabbitmq' && !detail && (
-        <form
-          className="engine-actions"
-          key={vhost}
-          onSubmit={(e) => {
-            e.preventDefault()
-            scope(String(new FormData(e.currentTarget).get('vhost')))
+        <RabbitFilter
+          key={JSON.stringify([tab.id, scope])}
+          bindings={tab.id === 'bindings'}
+          scope={scope}
+          apply={(next) => {
+            setScope(next)
             refresh((v) => v + 1)
           }}
-        >
-          <input
-            aria-label="限定 vhost"
-            name="vhost"
-            defaultValue={vhost}
-            maxLength={255}
-            placeholder="全部可见 vhost"
-          />
-          <button className="outline" type="submit">
-            按 vhost 查询
-          </button>
-          {vhost && (
-            <button className="outline" type="button" onClick={() => scope('')}>
-              清除范围
-            </button>
-          )}
-        </form>
+        />
       )}
       {detail && (
         <div className="engine-selection">
@@ -331,13 +389,7 @@ export default function EnginePanel({ src, openCommand }: Props) {
       ) : view.id === 'logs' ? (
         <ESLogs key={tableKey} src={src} index={view.label} />
       ) : (
-        <EngineResult
-          key={tableKey}
-          src={src}
-          view={view}
-          actions={objectTable ? actions : undefined}
-          exchange={detail?.exchange}
-        />
+        <EngineResult key={tableKey} src={src} view={view} actions={objectTable ? actions : undefined} />
       )}
     </section>
   )
@@ -347,9 +399,7 @@ export function EngineResult({
   src,
   view,
   actions,
-  exchange,
 }: {
-  exchange?: string
   src: Source
   view: View
   actions?: (row: Value[]) => ReactNode
@@ -382,7 +432,5 @@ export function EngineResult({
         正在读取{view.label}…
       </div>
     )
-  const table =
-    exchange === undefined ? data : { ...data, rows: (data.rows ?? []).filter((row) => row[0] === exchange) }
-  return <EngineTable data={table} actions={actions} />
+  return <EngineTable data={data} actions={actions} />
 }

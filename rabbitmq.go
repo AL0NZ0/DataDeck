@@ -35,10 +35,11 @@ const (
 )
 
 type rabbitCommand struct {
-	action string // help, list, queue, overview, alarms
-	kind   string // QUEUES, CONNECTIONS, ... for action=list
-	vhost  string // "" means all vhosts (or the default vhost for action=queue)
-	name   string // queue name for action=queue
+	action   string  // help, list, queue, overview, alarms
+	kind     string  // QUEUES, CONNECTIONS, ... for action=list
+	vhost    string  // "" means all vhosts (or the default vhost for action=queue)
+	name     string  // queue name for action=queue
+	exchange *string // BINDINGS: nil means all, "" means the default exchange
 }
 
 type rabbitConn struct {
@@ -290,7 +291,7 @@ type rabbitExchange struct {
 }
 
 type rabbitBinding struct {
-	Source          string          `json:"source"`
+	Source          *string         `json:"source"`
 	VHost           string          `json:"vhost"`
 	Destination     string          `json:"destination"`
 	DestinationType string          `json:"destination_type"`
@@ -497,14 +498,22 @@ func parseRabbit(text string) (rabbitCommand, error) {
 		switch kind {
 		case "QUEUES", "EXCHANGES", "BINDINGS", "POLICIES", "PERMISSIONS":
 			cmd := rabbitCommand{action: "list", kind: kind}
-			if len(tokens) > 3 {
+			if len(tokens) > 3 && kind != "BINDINGS" {
 				return rabbitCommand{}, rabbitReadOnlyError("LIST " + kind + " 最多接受一个 vhost 参数")
 			}
-			if len(tokens) == 3 {
+			if len(tokens) >= 3 {
 				if err := rabbitCheckName("vhost", tokens[2]); err != nil {
 					return rabbitCommand{}, rabbitReadOnlyError(err.Error())
 				}
 				cmd.vhost = tokens[2]
+			}
+			if len(tokens) == 4 {
+				if tokens[3] != "" {
+					if err := rabbitCheckName("交换机名", tokens[3]); err != nil {
+						return rabbitCommand{}, rabbitReadOnlyError(err.Error())
+					}
+				}
+				cmd.exchange = &tokens[3]
 			}
 			return cmd, nil
 		case "CONNECTIONS", "CHANNELS", "VHOSTS", "NODES", "USERS":
@@ -610,10 +619,25 @@ func (r *rabbitConn) listExchanges(ctx context.Context, vhost string) ([]rabbitE
 	return out, err
 }
 
-func (r *rabbitConn) listBindings(ctx context.Context, vhost string) ([]rabbitBinding, error) {
+func (r *rabbitConn) listBindings(ctx context.Context, vhost string, exchange *string) ([]rabbitBinding, error) {
 	path := "/api/bindings"
 	var out []rabbitBinding
-	if vhost != "" {
+	if exchange != nil {
+		// Request only outgoing bindings. The HTTP path uses amq.default
+		// for the unnamed exchange, while binding.source is still "".
+		p, err := rabbitVHostPath("/api/exchanges", vhost)
+		if err != nil {
+			return nil, err
+		}
+		name := *exchange
+		if name == "" {
+			name = "amq.default"
+		}
+		if err := rabbitCheckName("交换机名", name); err != nil {
+			return nil, err
+		}
+		path = p + "/" + url.PathEscape(name) + "/bindings/source"
+	} else if vhost != "" {
 		p, err := rabbitVHostPath("/api/bindings", vhost)
 		if err != nil {
 			return nil, err
@@ -865,6 +889,7 @@ var rabbitHelps = []rabbitHelpEntry{
 	{"LIST CHANNELS", "列出通道（name、vhost、user、number、connection_state、state、consumer_count、prefetch_count、messages_unacknowledged）"},
 	{"LIST EXCHANGES [vhost]", "列出交换机（name、vhost、type、durable、auto_delete、internal），包含 amq.* 系统交换机"},
 	{"LIST BINDINGS [vhost]", "列出绑定（source、vhost、destination、destination_type、routing_key、arguments）；arguments 为 JSON 字符串"},
+	{"LIST BINDINGS <vhost> <exchange>", `先按 vhost 和源交换机精确筛选，再限制返回行数。名称含特殊字符时加引号，如 LIST BINDINGS "my/vhost" "orders a"；默认交换机用 LIST BINDINGS / ""`},
 	{"LIST VHOSTS", "列出 vhost 及消息统计（name、messages、messages_ready、messages_unacknowledged、tracing）"},
 	{"LIST NODES", "列出集群节点（name、type、running、uptime、mem_used、disk_free、processors、proc_used、proc_total）；uptime 单位为毫秒"},
 	{"LIST POLICIES [vhost]", "列出策略（vhost、name、pattern、apply_to、priority、definition）；definition 为 JSON 字符串"},
@@ -1051,8 +1076,11 @@ func (s *source) rabbitList(ctx context.Context, c *rabbitConn, cmd rabbitComman
 		}
 		return nil
 	case "BINDINGS":
-		items, err := c.listBindings(ctx, cmd.vhost)
+		items, err := c.listBindings(ctx, cmd.vhost, cmd.exchange)
 		if err != nil {
+			if cmd.exchange != nil {
+				vhostNote = "RabbitMQ vhost 或交换机不存在，或当前账号无权访问"
+			}
 			return rabbitExplainError(err, vhostNote)
 		}
 		out.Columns = []field{
@@ -1060,7 +1088,13 @@ func (s *source) rabbitList(ctx context.Context, c *rabbitConn, cmd rabbitComman
 			{Name: "destination_type", Type: "String"}, {Name: "routing_key", Type: "String"}, {Name: "arguments", Type: "String"},
 		}
 		for _, b := range items {
-			if !out.add([]any{b.Source, b.VHost, b.Destination, b.DestinationType, b.RoutingKey, rabbitJSONText(b.Arguments)}, limit) {
+			if b.Source == nil || b.VHost == "" {
+				return errors.New("RabbitMQ 绑定缺少源交换机或 vhost，无法确认绑定范围")
+			}
+			if (cmd.vhost != "" && b.VHost != cmd.vhost) || (cmd.exchange != nil && *b.Source != *cmd.exchange) {
+				continue
+			}
+			if !out.add([]any{*b.Source, b.VHost, b.Destination, b.DestinationType, b.RoutingKey, rabbitJSONText(b.Arguments)}, limit) {
 				break
 			}
 		}

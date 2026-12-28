@@ -277,6 +277,12 @@ func TestRabbitParse(t *testing.T) {
 		{"LIST", "缺少对象类型"},
 		{"LIST FOO", "不支持的 LIST 对象"},
 		{"LIST QUEUES a b", "最多接受一个 vhost"},
+		{"LIST BINDINGS \"\" orders", "vhost 不能为空"},
+		{"LIST BINDINGS / ..", "路径段"},
+		{"LIST BINDINGS / \"a\nb\"", "控制字符"},
+		{"LIST BINDINGS / " + strings.Repeat("x", 256), "过长"},
+		{"LIST BINDINGS / orders extra", "参数过多"},
+		{"LIST BINDINGS / orders; DELETE queue /orders", "一次只支持一条"},
 		{"LIST CONNECTIONS /", "不接受额外参数"},
 		{"LIST VHOSTS x", "不接受额外参数"},
 		{"LIST USERS x", "不接受额外参数"},
@@ -321,6 +327,71 @@ func TestRabbitParse(t *testing.T) {
 		if tc.contains != "" && !strings.Contains(msg, tc.contains) {
 			t.Errorf("parseRabbit(%q) error %q should contain %q", tc.in, msg, tc.contains)
 		}
+	}
+}
+
+func TestRabbitBindingScopeBeforeLimit(t *testing.T) {
+	const vhost = "team /\"+?#%"
+	const exchange = "订单 /+\"\\?#; Events"
+	vpath := url.PathEscape(vhost)
+	exPath := "/api/exchanges/" + vpath + "/"
+	binding := func(v, source, dest string) map[string]string {
+		return map[string]string{"vhost": v, "source": source, "destination": dest, "destination_type": "queue"}
+	}
+	// Even if a management gateway returns extra rows, only exact matches
+	// can count towards the limit, including the one-row truncation probe.
+	var rows []map[string]string
+	for i := 0; i < 501; i++ {
+		rows = append(rows, binding(vhost, strings.ToLower(exchange), fmt.Sprint(i)))
+	}
+	rows = append(rows, binding("/", exchange, "wrong-vhost"), binding(vhost, "", "implicit"),
+		binding(vhost, exchange, "one"), binding(vhost, exchange, "two"), binding(vhost, "other", "last"))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("binding lookup sent %s", r.Method)
+		}
+		switch r.RequestURI {
+		case "/api/bindings/" + vpath,
+			exPath + url.PathEscape(exchange) + "/bindings/source",
+			exPath + "amq.default/bindings/source":
+			rabbitWriteJSON(w, http.StatusOK, rows)
+		case "/api/exchanges/%2F/amq.default/bindings/source":
+			rabbitWriteJSON(w, http.StatusOK, []map[string]string{{"vhost": "/", "destination": "unknown"}})
+		case "/api/exchanges/%2F/private/bindings/source":
+			http.Error(w, "hidden", http.StatusForbidden)
+		default:
+			t.Errorf("unexpected request %q", r.RequestURI)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	src := rabbitNewTestSource(t, srv.URL)
+	cmd := "LIST BINDINGS " + strconv.Quote(vhost)
+	legacy := rabbitMustRun(t, src, cmd, 500)
+	if !legacy.Truncated || len(legacy.Rows) != 500 || legacy.Rows[0][0] != strings.ToLower(exchange) {
+		t.Fatalf("legacy binding query returned %d rows, truncated=%v", len(legacy.Rows), legacy.Truncated)
+	}
+	named := cmd + " " + strconv.Quote(exchange)
+	for _, limit := range []int{1, 2, 500} {
+		got := rabbitMustRun(t, src, named, limit)
+		if len(got.Rows) != min(limit, 2) || got.Truncated != (limit == 1) {
+			t.Fatalf("limit %d: got %d rows, truncated=%v", limit, len(got.Rows), got.Truncated)
+		}
+		for i, row := range got.Rows {
+			if row[0] != exchange || row[1] != vhost || row[2] != []string{"one", "two"}[i] {
+				t.Fatalf("wrong binding %v", row)
+			}
+		}
+	}
+	def := rabbitMustRun(t, src, cmd+" \"\"", 1)
+	if def.Truncated || len(def.Rows) != 1 || def.Rows[0][0] != "" || def.Rows[0][2] != "implicit" {
+		t.Fatalf("default exchange = %+v", def)
+	}
+	if _, err := rabbitRunCmd(t, src, "LIST BINDINGS / \"\"", 1); err == nil || !strings.Contains(err.Error(), "缺少") {
+		t.Errorf("missing source treated as default exchange: %v", err)
+	}
+	if _, err := rabbitRunCmd(t, src, "LIST BINDINGS / private", 1); err == nil || !strings.Contains(err.Error(), "权限") || strings.Contains(err.Error(), "hidden") {
+		t.Errorf("broker permission error = %v", err)
 	}
 }
 
@@ -1879,6 +1950,14 @@ func TestRabbitIntegration(t *testing.T) {
 	}
 	if !foundDefaultBinding {
 		t.Errorf("LIST BINDINGS %q missing default-exchange binding for %q: %v", vhost, queue, bindings.Rows)
+	}
+	implicit := rabbitMustRun(t, s, "LIST BINDINGS "+strconv.Quote(vhost)+" \"\"", 1)
+	if implicit.Truncated || len(implicit.Rows) != 1 || implicit.Rows[0][0] != "" || implicit.Rows[0][2] != queue {
+		t.Errorf("default exchange lookup mismatch: %+v", implicit)
+	}
+	direct := rabbitMustRun(t, s, "LIST BINDINGS "+strconv.Quote(vhost)+" amq.direct", 1)
+	if direct.Truncated || len(direct.Rows) != 0 {
+		t.Errorf("unbound exchange returned bindings: %+v", direct)
 	}
 	bindDefault := rabbitMustRun(t, s, "LIST BINDINGS /", 0)
 	rabbitWantColumns(t, bindDefault, bindCols...)

@@ -47,6 +47,9 @@ try {
   const original = await (await page.request.get(origin + '/api/alerts', { headers })).json()
   const queries = []
   const routeLog = []
+  const vhost = 'team /"\\;?#'
+  const exchange = '订单 /"\\;?#'
+  const scopedBindings = 'LIST BINDINGS ' + JSON.stringify(vhost) + ' ' + JSON.stringify(exchange)
   await page.route('**/api/**', async (route) => {
     const r = route.request()
     const path = new URL(r.url()).pathname.slice(5)
@@ -93,17 +96,26 @@ try {
         assert.equal(q.confirm, 'Test kafka')
         return done(result([['已回读']], ['结果']))
       }
-      if (q.text === 'LIST EXCHANGES') return done(result([['orders', 'v host']], ['name', 'vhost']))
-      if (q.text === 'LIST BINDINGS "v host"')
+      if (q.text === 'LIST EXCHANGES')
         return done(
           result(
             [
-              ['orders', 'v host', 'target-q'],
-              ['other', 'v host', 'unrelated'],
+              ['orders', 'v host'],
+              ['', 'v host'],
             ],
-            ['source', 'vhost', 'destination'],
+            ['name', 'vhost'],
           ),
         )
+      const bindingColumns = ['source', 'vhost', 'destination']
+      if (q.text === 'LIST BINDINGS') return done(result([['other', 'v host', 'unrelated']], bindingColumns))
+      if (q.text === 'LIST BINDINGS "v host" "orders"') {
+        assert.equal(q.limit, 500)
+        const rows = Array.from({ length: q.limit }, (_, i) => ['orders', 'v host', 'target-q-' + i])
+        return done({ ...result(rows, bindingColumns), truncated: true })
+      }
+      if (q.text === 'LIST BINDINGS "v host" ""')
+        return done(result([['', 'v host', 'implicit-q']], bindingColumns))
+      if (q.text === scopedBindings) return done(result([[exchange, vhost, 'scoped-q']], bindingColumns))
       if (q.text === 'GROUPS') return done(result([['consumer-a', 1]]))
       return done(result([[q.text, 2]]))
     }
@@ -210,10 +222,33 @@ try {
   await button('队列详情').click()
   await text('SHOW QUEUE "v host" "queue/a"').waitFor()
   await button('交换机').click()
-  await button('查看绑定').click()
-  await text('target-q').waitFor()
+  await button('查看绑定').first().click()
+  await text('target-q-0').waitFor()
+  await page.getByText(/500 条 · 已达返回上限/).waitFor()
+  await button('下一页').click()
+  await text('target-q-25').waitFor()
   assert.equal(await text('unrelated').count(), 0)
+  await button('返回交换机').click()
+  await button('查看绑定').last().click()
+  await text('implicit-q').waitFor()
+  assert.equal(await page.getByText(/已达返回上限/).count(), 0)
+  await button('绑定关系').click()
+  await text('unrelated').waitFor()
   await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByLabel('源交换机范围').selectOption('named')
+  await page.getByLabel('源交换机名称').fill(exchange)
+  assert.equal(await page.getByLabel('限定 vhost').evaluate((el) => el.checkValidity()), false)
+  await page.getByLabel('限定 vhost').fill(vhost)
+  await button('查询绑定').click()
+  await text('scoped-q').waitFor()
+  await fits()
+  await page.getByLabel('源交换机范围').selectOption('default')
+  await page.getByLabel('限定 vhost').fill('v host')
+  await button('查询绑定').click()
+  await text('implicit-q').waitFor()
+  await button('清除范围').click()
+  await text('unrelated').waitFor()
+  assert.equal(await page.getByLabel('源交换机范围').inputValue(), 'all')
   await fits()
   await button('告警中心').click()
   const form = page.locator('.alert-form')
