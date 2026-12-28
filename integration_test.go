@@ -44,6 +44,9 @@ func startMappedDatabase(t *testing.T, image string, ports []int, bindings map[i
 		t.Fatal("integration tests require a local Docker context")
 	}
 	run := []string{"run", "--detach", "--rm", "--pull=never"}
+	if runID := os.Getenv("DATADECK_TEST_DOCKER_RUN"); runID != "" {
+		run = append(run, "--label", "datadeck.integration="+runID)
+	}
 	for _, port := range ports {
 		hostPort := ""
 		if bindings[port] > 0 {

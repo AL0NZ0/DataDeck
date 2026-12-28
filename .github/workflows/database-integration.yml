@@ -1,0 +1,80 @@
+name: Database integration
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 19 * * 6'
+  pull_request:
+    paths:
+      - '*.go'
+      - go.mod
+      - go.sum
+      - .github/workflows/database-integration.yml
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/database-integration.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: database-integration-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  databases:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DATADECK_TEST_DOCKER_CONTEXT: default
+      DATADECK_TEST_DOCKER_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+      GOPROXY: https://proxy.golang.org,direct
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - name: Prepare local fixtures
+        timeout-minutes: 5
+        run: |
+          endpoint=$(docker --context default context inspect default --format '{{.Endpoints.docker.Host}}')
+          [[ "$endpoint" == unix://* && -S "${endpoint#unix://}" ]] || exit 1
+          for image in mysql:8.4 postgres:16-alpine redis:7-alpine; do
+            docker --context default pull --quiet "$image"
+          done
+      - name: Run isolated database tests with the race detector
+        timeout-minutes: 12
+        run: |
+          # Only tests which provision their own local, loopback-only fixtures.
+          # Emit outcomes without raw driver messages or generated credentials.
+          suites='TestAdapters|TestSyncAdapters|TestInspectionAdapters|TestAutomationPostgresStreaming|TestLiveMySQL|TestLivePostgres|TestLiveRedis|TestTeamProfileScope'
+          env -i HOME="$HOME" PATH="$PATH" GOPROXY="$GOPROXY" \
+            DATADECK_TEST_DOCKER_CONTEXT="$DATADECK_TEST_DOCKER_CONTEXT" \
+            DATADECK_TEST_DOCKER_RUN="$DATADECK_TEST_DOCKER_RUN" \
+            go test -tags=integration -race -count=1 -timeout=8m -json -run "^($suites)$" . |
+            python3 -c '
+          import json, sys
+          missing = set(sys.argv[1].split("|"))
+          for line in sys.stdin:
+              event = json.loads(line)
+              test, action = event.get("Test"), event["Action"]
+              if test in missing and action in ("pass", "fail", "skip"):
+                  print(test, action, flush=True)
+                  if action == "pass":
+                      missing.remove(test)
+          if missing:
+              sys.exit("Missing successful runs: " + ", ".join(sorted(missing)))
+          ' "$suites"
+      - name: Clean up interrupted fixtures
+        if: always()
+        timeout-minutes: 1
+        run: |
+          endpoint=$(docker --context default context inspect default --format '{{.Endpoints.docker.Host}}')
+          [[ "$endpoint" == unix://* && -S "${endpoint#unix://}" && -n "$DATADECK_TEST_DOCKER_RUN" ]] || exit 1
+          docker --context default ps --all --quiet --filter "label=datadeck.integration=$DATADECK_TEST_DOCKER_RUN" |
+            xargs -r docker --context default rm --force --volumes

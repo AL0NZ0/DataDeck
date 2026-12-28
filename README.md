@@ -306,6 +306,7 @@ Elasticsearch 工作台仅接受受控的只读命令，查看完整范围和解
 
 - `make test` 构建前端并运行 Go 竞态测试和 vet；`access_test.go` 使用旧版遗留的团队账号库验证个人模式只允许 `admin` 登录、成员接口关闭、工单复核需当前密码/审批口令，以及绑定 IP、证书生成/复用/过期/权限校验和 TLS 健康检查。
 - `make team-smoke` 单独以 `DATADECK_TEAM_REQUIRED=true` 启动临时实例，通过两个独立浏览器上下文验证管理员授权、只读查询、降级、改密、退出、审计及移动端布局。团队策略测试覆盖接口越权和工单署名，集成测试另覆盖 PostgreSQL 断开重连、修改环境后的失效授权。
+- [Database integration](.github/workflows/database-integration.yml) 在涉及根目录 Go 文件、依赖或该工作流的 PR、工作流推入 main、每周日北京时间 03:23 和手动触发时运行。GitHub 托管 Linux runner 使用本地 Docker 执行 8 组隔离回归，缺项、跳过或失败均报错，按本次任务标签清理临时容器。
 - `make integration` 仅使用本地 Docker unix socket。默认使用 OrbStack 和已缓存的 mysql:8.4、postgres:16-alpine、redis:7-alpine。临时容器随机生成测试凭据、仅发布回环端口，验证结束后自动清理。可以用 DATADECK_TEST_DOCKER_CONTEXT 指定其他本地 context。
 - `make adapters-integration` 通过本地 Docker 临时启动 ClickHouse、Kafka、Elasticsearch、MongoDB、RabbitMQ，并回归 ClickHouse 到 MySQL 和 PostgreSQL 的预览建表、确认、全量写入和回读。仅用本机缓存的 `clickhouse/clickhouse-server:25.3-alpine`、`apache/kafka:3.9.0`、`docker.elastic.co/elasticsearch/elasticsearch:8.17.3`、`mongo:7`、`rabbitmq:3.13-management-alpine` 和上述 MySQL、PostgreSQL 镜像。每次使用随机回环端口，测试结束后清理。
 - `make smoke` 启动临时实例（随机引导密码、独立状态目录），使用无头 Edge 通过登录接口验证个人模式工作台，并用模拟连接检查 10 种外部引擎在各页面的可选范围。其余浏览器冒烟测试同样只操作示例库或隔离临时数据。可设置 `BROWSER_PATH` 指向其他 Chromium 可执行文件，截图留在 `web/test-results/`。
