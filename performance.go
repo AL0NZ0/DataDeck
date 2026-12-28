@@ -227,7 +227,14 @@ func (s *performanceService) collect(ctx context.Context, src *source, run *hist
 	}
 	m := difference(run.previous, snap)
 	run.last = m.At
-	if err := s.insert(historyKey(src), m); err != nil {
+	key := historyKey(src)
+	if !s.enabled[key] {
+		// A one-off permission check does not opt in to fingerprint history.
+		for i := range m.Costs {
+			m.Costs[i].Fingerprint = ""
+		}
+	}
+	if err := s.insert(key, m); err != nil {
 		run.issue = historyFailure.Error()
 		run.previous = liveSnapshot{}
 		return historyFailure
@@ -248,6 +255,7 @@ func (s *performanceService) insert(key string, m measurement) error {
 
 func (s *performanceService) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/performance/{id}", s.history)
+	mux.HandleFunc("GET /api/performance/{id}/slow", s.slowHistory)
 	mux.HandleFunc("POST /api/performance/{id}", func(w http.ResponseWriter, r *http.Request) {
 		src := s.h.get(r.PathValue("id"))
 		if src == nil {

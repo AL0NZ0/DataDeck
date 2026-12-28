@@ -71,7 +71,7 @@ func TestPerformanceHistory(t *testing.T) {
 	put := func(key string, ago time.Duration, size float64) {
 		at := now.Add(-ago)
 		m := measurement{Since: at.Add(-historyPeriod), At: at, Values: map[string]float64{"latency": size, "capacity": size, "deadlockDelta": 2},
-			Costs: []statementCost{{"SELECT ?", 1, 3}, {"SELECT ?", 2, 2}}}
+			Costs: []statementCost{{Shape: "SELECT ?", Calls: 1, MS: 3}, {Shape: "SELECT ?", Calls: 2, MS: 2}}}
 		if err := s.insert(key, m); err != nil {
 			t.Fatal(err)
 		}

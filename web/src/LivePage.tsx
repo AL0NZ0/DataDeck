@@ -30,6 +30,7 @@ import './live.css'
 import './performance.css'
 
 const EnginePanel = lazy(() => import('./EnginePanel'))
+const SlowHistory = lazy(() => import('./SlowHistory'))
 
 const notes: Record<Kind, string> = {
   mysql:
@@ -187,7 +188,10 @@ function LiveMonitor({
   setIntervalSec,
 }: Props & { interval: number; setIntervalSec: (n: number) => void }) {
   const { kind, id } = source
-  const [mode, choose] = useState(initialMode ? 'history' : 'live')
+  const fingerprints = kind === 'mysql' || kind === 'postgres'
+  const [mode, choose] = useState(
+    initialMode === 'slow' && !fingerprints ? 'history' : (initialMode ?? 'live'),
+  )
   const current = mode === 'live' || mode === 'tx'
   const [data, setData] = useState<Snapshot>()
   const [loading, setLoading] = useState(false)
@@ -314,6 +318,7 @@ function LiveMonitor({
             kind === 'kafka' || kind === 'rabbitmq' || kind === 'rocketmq' ? '历史趋势' : '历史与容量',
           ],
           ...(['postgres', 'mysql'].includes(kind) ? [['tx', '锁与事务']] : []),
+          ...(fingerprints ? [['slow', '慢 SQL 分析']] : []),
           ...(supports(kind, 'diagnostics') ? [['engine', '引擎诊断']] : []),
           ...(supports(kind, 'plan') ? [['plan', '执行计划']] : []),
         ].map(([key, title]) => (
@@ -365,6 +370,11 @@ function LiveMonitor({
         </Suspense>
       )}
       {mode === 'history' && <PerformanceHistory src={source} />}
+      {mode === 'slow' && (
+        <Suspense fallback={<p role="status">正在加载慢 SQL 分析…</p>}>
+          <SlowHistory source={source} configure={() => choose('history')} />
+        </Suspense>
+      )}
       {mode === 'plan' && (
         <div className="perf-block sync-card">
           <QueryPlan source={source} />

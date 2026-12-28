@@ -11,9 +11,10 @@ import (
 const historyPeriod = 5 * time.Minute
 
 type statementCost struct {
-	Shape string  `json:"shape"`
-	Calls uint64  `json:"calls"`
-	MS    float64 `json:"ms"`
+	Shape       string  `json:"shape"`
+	Calls       uint64  `json:"calls"`
+	MS          float64 `json:"ms"`
+	Fingerprint string  `json:"fingerprint,omitempty"`
 }
 
 type measurement struct {
@@ -57,7 +58,10 @@ func difference(prev liveSnapshot, now liveSnapshot) measurement {
 		if !ok || row.Calls <= old.Calls || row.TotalMs < old.TotalMs || row.SQL != old.SQL {
 			continue
 		}
-		m.Costs = append(m.Costs, statementCost{row.SQL, row.Calls - old.Calls, row.TotalMs - old.TotalMs})
+		m.Costs = append(m.Costs, statementCost{
+			Shape: row.SQL, Calls: row.Calls - old.Calls, MS: row.TotalMs - old.TotalMs,
+			Fingerprint: slowFingerprint(row.key),
+		})
 	}
 	return m
 }

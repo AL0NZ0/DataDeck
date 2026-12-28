@@ -221,7 +221,7 @@ func (w *auditWriter) Write(data []byte) (int, error) {
 func auditRead(route string) bool {
 	switch route {
 	case "GET /api/sources/{id}/schema", "GET /api/diagnostics/{source}/{view}",
-		"GET /api/sync/{id}/reconcile", "GET /api/alerts/incidents/{id}":
+		"GET /api/sync/{id}/reconcile", "GET /api/alerts/incidents/{id}", "GET /api/performance/{id}/slow":
 		return true
 	}
 	return strings.Contains(route, "download")

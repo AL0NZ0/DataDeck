@@ -68,7 +68,7 @@ changes-smoke: build
 	cd web && node tests/changes.mjs
 
 performance-smoke: build
-	cd web && node tests/performance.mjs
+	cd web && node tests/performance.mjs && node tests/slow-history.mjs
 
 live-postgres-smoke: build
 	cd web && node tests/live-postgres.mjs

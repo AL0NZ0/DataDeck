@@ -1,21 +1,19 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { GitBranch, LoaderCircle } from 'lucide-react'
 import { api, engines, Source } from './model'
 import { number } from './live'
+import type { PlanNode as Node } from './SlowHistoryPlan'
 
-type Node = {
-  depth: number
-  operation: string
-  relation?: string
-  index?: string
-  rows?: number
-  cost?: number
-  notes?: string[]
-}
+const PlanDiff = lazy(() => import('./SlowHistoryPlan'))
 
 export function QueryPlan({ source, initial = '' }: { source: Source; initial?: string }) {
+  return <PlanEditor key={source.id} source={source} initial={initial} />
+}
+
+function PlanEditor({ source, initial }: { source: Source; initial: string }) {
   const [sql, change] = useState(initial)
   const [nodes, set] = useState<Node[]>([])
+  const [baseline, pin] = useState<Node[]>()
   const [error, fail] = useState('')
   const [busy, block] = useState(false)
   const ctrl = useRef<AbortController>()
@@ -67,16 +65,43 @@ export function QueryPlan({ source, initial = '' }: { source: Source; initial?: 
           {source.kind === 'sqlite' ? 'SQLite 不返回行数和成本估算。' : '行数和成本为优化器估算值。'}
         </small>
         <span className="grow" />
+        {nodes.length > 0 && (
+          <button
+            className="outline"
+            onClick={() => {
+              pin(nodes)
+              set([])
+            }}
+          >
+            {baseline ? '更新基线' : '设为对比基线'}
+          </button>
+        )}
         <button disabled={!sql.trim() || busy} onClick={explain} className="primary">
-          {busy ? <LoaderCircle className="spin" size={14} /> : <GitBranch size={15} />}解析计划
+          {busy ? <LoaderCircle className="spin" size={14} /> : <GitBranch size={15} />}
+          {baseline ? '解析并对比' : '解析计划'}
         </button>
       </div>
+      {baseline && (
+        <div className="perf-line perf-summary">
+          <small>
+            已固定 {baseline.length} 个节点作为基线，仅保留在当前页面。可修改 SQL 或重新解析同一条语句。
+          </small>
+          <button className="outline" disabled={busy} onClick={() => pin(undefined)}>
+            清除基线
+          </button>
+        </div>
+      )}
       {error && (
         <div role="alert" className="live-message">
           {error}
         </div>
       )}
-      {nodes.length > 0 && (
+      {nodes.length > 0 && baseline && (
+        <Suspense fallback={<p role="status">正在加载计划对比…</p>}>
+          <PlanDiff before={baseline} after={nodes} cost={source.kind === 'postgres'} />
+        </Suspense>
+      )}
+      {nodes.length > 0 && !baseline && (
         <>
           <div className="perf-line perf-summary">
             <strong>{nodes.length} 个节点</strong>
