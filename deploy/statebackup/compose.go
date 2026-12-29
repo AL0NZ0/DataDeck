@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -164,16 +163,11 @@ func (j job) offlineCompose(dest string) (files manifest, err error) {
 	if initial.Status != "running" || initial.Health != "healthy" {
 		return nil, errors.New("原 Compose 容器未运行或不健康，已取消备份")
 	}
-	f, err := os.OpenFile(j.marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return nil, errors.New("不能记录容器身份，请检查是否仍需恢复容器")
-	}
-	if err := errors.Join(json.NewEncoder(f).Encode(id), f.Sync(), f.Close()); err != nil {
-		os.Remove(j.marker)
-		return nil, errors.New("无法写入容器恢复标记")
+	if err := j.recordRestart(&id); err != nil {
+		return nil, err
 	}
 	defer func() {
-		if restartErr := j.resume(); restartErr != nil {
+		if restartErr := j.resume(true); restartErr != nil {
 			err = restartErr
 		}
 	}()
@@ -191,18 +185,9 @@ func (j job) offlineCompose(dest string) (files manifest, err error) {
 	return files, nil
 }
 
-func (j job) resumeCompose(info os.FileInfo) error {
-	if info.Size() > 512 {
-		return errComposeRestart
-	}
-	data, err := os.ReadFile(j.marker)
-	var expected composeIdentity
-	if err != nil || json.Unmarshal(data, &expected) != nil || !fullID.MatchString(expected.ID) {
-		return errComposeRestart
-	}
-	canonical, _ := json.Marshal(expected)
-	if !bytes.Equal(data, append(canonical, '\n')) {
-		return errComposeRestart
+func (j job) resumeCompose(info os.FileInfo, expected composeIdentity) error {
+	if !fullID.MatchString(expected.ID) {
+		return errMarker
 	}
 	deadline := time.Now().Add(90 * time.Second)
 	started := false

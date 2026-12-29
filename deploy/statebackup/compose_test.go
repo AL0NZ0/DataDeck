@@ -192,7 +192,25 @@ func TestComposeRecoveryPinned(t *testing.T) {
 		t.Fatal("original container not restarted")
 	}
 	must(t, os.WriteFile(j.marker, []byte("{}"), 0600))
-	if !errors.Is(j.run([]string{"recover"}), errComposeRestart) || len(d.writes) != 3 {
+	if !errors.Is(j.run([]string{"recover"}), errMarker) || len(d.writes) != 3 {
 		t.Fatal("accepted corrupt recovery marker")
+	}
+}
+
+func TestComposeStaleRecovery(t *testing.T) {
+	j, d := composeFixture(t)
+	d.failStart = true
+	verifyStaleRecovery(t, j, func() { d.failStart = false }, func() int { return len(d.writes) })
+}
+
+func TestComposeMissingMarkerAfterStop(t *testing.T) {
+	j, d := composeFixture(t)
+	d.onStop = func() { must(t, os.Remove(j.marker)) }
+	if !errors.Is(j.run([]string{"backup", "1"}), errMarker) || len(snapshots(t, j)) != 0 {
+		t.Fatal("published without confirming container recovery")
+	}
+	must(t, j.run([]string{"recover"}))
+	if !slices.Equal(d.writes, []string{"stop"}) {
+		t.Fatal("restarted without a marker")
 	}
 }

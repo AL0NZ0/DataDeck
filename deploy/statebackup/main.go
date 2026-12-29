@@ -5,7 +5,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -28,14 +30,17 @@ const (
 
 type job struct {
 	state, vault, marker string
+	invocation           string
 	control              func(string) (string, error)
 	docker               *dockerHost
 }
 
 var (
-	idPattern  = regexp.MustCompile(`^datadeck-[0-9]{8}T[0-9]{6}\.[0-9]{9}Z-[a-f0-9]{64}$`)
-	errRestart = errors.New("原服务恢复失败，请立即核对 datadeck.service")
-	errUsage   = errors.New("用法：datadeck-state-backup [compose] backup <保留份数 1–365> | drill <快照名> | recover")
+	invocationPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	errMarker         = errors.New("恢复标记缺失、无效或不属于本次备份，请立即核对原服务")
+	idPattern         = regexp.MustCompile(`^datadeck-[0-9]{8}T[0-9]{6}\.[0-9]{9}Z-[a-f0-9]{64}$`)
+	errRestart        = errors.New("原服务恢复失败，请立即核对 datadeck.service")
+	errUsage          = errors.New("用法：datadeck-state-backup [compose] backup <保留份数 1–365> | drill <快照名> | recover")
 )
 
 func main() {
@@ -50,6 +55,7 @@ func main() {
 		j = composeJob()
 		args = args[1:]
 	}
+	j.invocation = os.Getenv("INVOCATION_ID")
 	if err := j.run(args); err != nil {
 		// Only run's fixed diagnostics are safe for the journal.
 		fmt.Fprintln(os.Stderr, err)
@@ -87,6 +93,9 @@ func (j job) run(args []string) error {
 		return errUsage
 	}
 	if recovering || args[0] == "backup" {
+		if !invocationPattern.MatchString(j.invocation) {
+			return errors.New("缺少有效的 systemd INVOCATION_ID，请通过备份单元执行")
+		}
 		dir := filepath.Dir(j.marker)
 		if !privateDir(dir) {
 			return errors.New("请使用备份单元提供的私有运行目录")
@@ -100,7 +109,12 @@ func (j job) run(args []string) error {
 			return errors.New("备份互斥锁不可用，禁止并发操作原服务")
 		}
 		if recovering {
-			return j.resume()
+			return j.resume(false)
+		}
+		// A previous invocation may have failed its final recovery attempt.
+		// Never let a later ExecStopPost take over that maintenance decision.
+		if _, err := os.Lstat(j.marker); !os.IsNotExist(err) {
+			return errMarker
 		}
 	}
 	if !privateDir(j.vault) {
@@ -140,17 +154,47 @@ func (j job) active(want string) bool {
 	return err == nil && got == want
 }
 
-func (j job) resume() error {
+type restartRequest struct {
+	Invocation string
+	Container  *composeIdentity `json:",omitempty"`
+}
+
+func (j job) recordRestart(container *composeIdentity) error {
+	f, err := os.OpenFile(j.marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return errors.New("无法创建恢复标记，请核对原服务和运行目录")
+	}
+	request := restartRequest{Invocation: j.invocation, Container: container}
+	if err := errors.Join(json.NewEncoder(f).Encode(request), f.Sync(), f.Close()); err != nil {
+		os.Remove(j.marker)
+		return errors.New("无法写入恢复标记")
+	}
+	return nil
+}
+
+// A worker which recorded a stop must prove recovery before publishing.
+// ExecStopPost also runs after successful backups and preflight failures,
+// so only that hook can safely treat an absent marker as a no-op.
+func (j job) resume(required bool) error {
 	info, err := os.Lstat(j.marker)
-	if os.IsNotExist(err) {
+	if !required && os.IsNotExist(err) {
 		return nil
 	}
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || !privateDir(filepath.Dir(j.marker)) ||
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() > 512 || !privateDir(filepath.Dir(j.marker)) ||
 		info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) || info.Sys().(*syscall.Stat_t).Nlink != 1 {
-		return errors.New("恢复标记无效，请立即核对原服务")
+		return errMarker
+	}
+	data, err := os.ReadFile(j.marker)
+	var request restartRequest
+	if err != nil || json.Unmarshal(data, &request) != nil || request.Invocation != j.invocation || (request.Container == nil) != (j.docker == nil) {
+		return errMarker
+	}
+	canonical, _ := json.Marshal(request)
+	if !bytes.Equal(data, append(canonical, '\n')) {
+		return errMarker
 	}
 	if j.docker != nil {
-		return j.resumeCompose(info)
+		return j.resumeCompose(info, *request.Container)
 	}
 	if _, err := j.control("start"); err != nil || !j.active("active") || os.Remove(j.marker) != nil {
 		return errRestart
@@ -176,18 +220,14 @@ func (j job) offline(dest string) (files manifest, err error) {
 	if !j.active("active") {
 		return nil, errors.New("原服务未在运行，已取消备份")
 	}
-	f, err := os.OpenFile(j.marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return nil, errors.New("不能记录原服务状态，请检查是否仍需恢复服务")
+	if err := j.recordRestart(nil); err != nil {
+		return nil, err
 	}
 	defer func() {
-		if restartErr := j.resume(); restartErr != nil {
+		if restartErr := j.resume(true); restartErr != nil {
 			err = restartErr
 		}
 	}()
-	if f.Close() != nil {
-		return nil, errors.New("无法写入恢复标记")
-	}
 	if _, err = j.control("stop"); err != nil || !j.active("inactive") {
 		return nil, errors.New("未能确认原服务停止，备份已取消")
 	}

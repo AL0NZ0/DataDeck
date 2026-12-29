@@ -55,7 +55,7 @@ func fixture(t *testing.T) (job, *mockService) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	must(t, err)
 	service := &mockService{state: "active"}
-	j := job{state: filepath.Join(base, "state"), vault: filepath.Join(base, "vault"), marker: filepath.Join(base, "run", "restart"), control: service.control}
+	j := job{invocation: strings.Repeat("a", 32), state: filepath.Join(base, "state"), vault: filepath.Join(base, "vault"), marker: filepath.Join(base, "run", "restart"), control: service.control}
 	for _, path := range []string{j.state, j.vault, filepath.Dir(j.marker), filepath.Join(j.state, "backups"), filepath.Join(j.state, "sync.json.inspection")} {
 		must(t, os.Mkdir(path, 0700))
 	}
@@ -254,7 +254,7 @@ func TestUnconfirmedStopAndRecovery(t *testing.T) {
 		t.Fatal("copied without confirmed shutdown or skipped recovery")
 	}
 	// Simulate the main worker being killed, with the vault unavailable.
-	must(t, os.WriteFile(j.marker, nil, 0600))
+	must(t, j.recordRestart(nil))
 	must(t, os.Rename(j.vault, j.vault+"-offline"))
 	svc.state = "inactive"
 	must(t, j.run([]string{"recover"}))
@@ -272,5 +272,72 @@ func TestPrivateDestination(t *testing.T) {
 	j.vault = filepath.Join(j.state, "backups")
 	if j.run([]string{"backup", "1"}) == nil || len(svc.calls) > 0 {
 		t.Fatal("backup into source was accepted")
+	}
+}
+
+// Simulate both the deferred restart and ExecStopPost failing. A later
+// invocation must not start the service or remove evidence of the failure.
+func verifyStaleRecovery(t *testing.T, j job, allowStart func(), writes func() int) {
+	t.Helper()
+	if j.run([]string{"backup", "1"}) == nil || j.run([]string{"recover"}) == nil || writes() != 3 {
+		t.Fatal("expected stop followed by two failed restart attempts")
+	}
+	first, err := os.ReadFile(j.marker)
+	must(t, err)
+	allowStart()
+	j.invocation = strings.Repeat("b", 32)
+	if !errors.Is(j.run([]string{"backup", "1"}), errMarker) || !errors.Is(j.run([]string{"recover"}), errMarker) {
+		t.Fatal("accepted restart marker from a previous invocation")
+	}
+	second, err := os.ReadFile(j.marker)
+	must(t, err)
+	if writes() != 3 || !slices.Equal(first, second) || len(snapshots(t, j)) != 0 {
+		t.Fatal("changed stale marker, started service or published a failed backup")
+	}
+}
+
+func TestSystemdStaleRecovery(t *testing.T) {
+	j, svc := fixture(t)
+	svc.fail = "start"
+	verifyStaleRecovery(t, j, func() { svc.fail = "" }, func() int {
+		n := 0
+		for _, v := range svc.calls {
+			if v == "start" || v == "stop" {
+				n++
+			}
+		}
+		return n
+	})
+}
+
+func TestSystemdMissingMarkerAfterStop(t *testing.T) {
+	j, svc := fixture(t)
+	j.control = func(action string) (string, error) {
+		if action == "stop" {
+			must(t, os.Remove(j.marker))
+		}
+		return svc.control(action)
+	}
+	if !errors.Is(j.run([]string{"backup", "1"}), errMarker) || len(snapshots(t, j)) != 0 {
+		t.Fatal("published without confirming service recovery")
+	}
+	must(t, j.run([]string{"recover"}))
+	if slices.Contains(svc.calls, "start") {
+		t.Fatal("restarted without a marker")
+	}
+}
+
+func TestInvalidInvocationAndLegacyMarker(t *testing.T) {
+	j, svc := fixture(t)
+	for _, id := range []string{"", strings.Repeat("x", 32), strings.Repeat("a", 31)} {
+		bad := j
+		bad.invocation = id
+		if bad.run([]string{"backup", "1"}) == nil || bad.run([]string{"recover"}) == nil {
+			t.Fatal("accepted malformed invocation ID")
+		}
+	}
+	must(t, os.WriteFile(j.marker, nil, 0600))
+	if !errors.Is(j.run([]string{"recover"}), errMarker) || len(svc.calls) != 0 {
+		t.Fatal("accepted unbound legacy marker")
 	}
 }
