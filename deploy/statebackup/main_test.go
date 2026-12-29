@@ -80,6 +80,7 @@ func fixture(t *testing.T) (job, *mockService) {
 	payload := []byte("synthetic archive")
 	id := strings.Repeat("A", 26)
 	put("backups/"+id+".ddbak", payload)
+	put("backups/restores.json", []byte("[]"))
 	put(catalog, []byte(fmt.Sprintf(`{"backups":[{"id":%q,"local":true,"bytes":%d,"sha256":"%x"}]}`, id, len(payload), sha256.Sum256(payload))))
 	for name, schema := range map[string]string{
 		teamDB:        "CREATE TABLE members(role TEXT,disabled INTEGER); INSERT INTO members VALUES('admin',0); CREATE TABLE events(id INTEGER)",
@@ -123,7 +124,7 @@ func TestSnapshotAndDrill(t *testing.T) {
 	}
 	id := ids[0]
 	path := filepath.Join(j.vault, id, "state")
-	for _, name := range []string{teamDB, teamDB + "-wal", performanceDB + "-wal", performanceDB + "-shm", "sync.json.profiles.key", catalog} {
+	for _, name := range []string{teamDB, teamDB + "-wal", performanceDB + "-wal", performanceDB + "-shm", "sync.json.profiles.key", catalog, "backups/restores.json"} {
 		info, err := os.Stat(filepath.Join(path, name))
 		if err != nil || info.Mode().Perm() != 0600 || info.Size() == 0 {
 			t.Fatalf("incomplete copy: %s", name)

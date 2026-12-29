@@ -53,7 +53,7 @@ monitor-smoke: build
 	cd web && node tests/monitor.mjs
 
 backup-smoke: build
-	cd web && node tests/backup.mjs
+	cd web && node tests/backup.mjs && node tests/restore-history.mjs
 
 team-smoke: build
 	cd web && node tests/team.mjs

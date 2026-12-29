@@ -63,6 +63,7 @@ type backupService struct {
 	store      backupStore
 	storeIssue string
 	backupCatalog
+	restores        []restoreRecord
 	checkIndex      int
 	checkSaveFailed bool
 	active          *backupOperation
@@ -108,6 +109,9 @@ func newBackupService(h *hub, dir string) (*backupService, error) {
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, errBackupState
+	}
+	if err := b.loadRestores(); err != nil {
+		return nil, err
 	}
 	b.ctx, b.cancel = context.WithCancel(context.Background())
 	h.backups = b
@@ -207,6 +211,7 @@ func (b *backupService) snapshot() any {
 		a := *b.active
 		active = &a
 	}
+	restores := b.restoreViews()
 	configured, issue, failed := b.store != nil, b.storeIssue, b.checkSaveFailed
 	b.mu.Unlock()
 	now := time.Now()
@@ -223,11 +228,12 @@ func (b *backupService) snapshot() any {
 	}
 	return struct {
 		backupCatalog
+		Restores        []restoreView    `json:"restores"`
 		CheckSaveFailed bool             `json:"checkSaveFailed,omitempty"`
 		Active          *backupOperation `json:"active,omitempty"`
 		Store           map[string]any   `json:"store"`
 		ServerTime      time.Time        `json:"serverTime"`
-	}{catalog, failed, active, map[string]any{"configured": configured, "error": issue}, now}
+	}{catalog, restores, failed, active, map[string]any{"configured": configured, "error": issue}, now}
 }
 
 func (b *backupService) reserve(op backupOperation) error {
@@ -323,7 +329,7 @@ func (b *backupService) runBackup(ctx context.Context, src *source, req backupRe
 			if e.PlanID == planID && e.Local {
 				if keep > 0 {
 					keep--
-				} else {
+				} else if !b.restorePinned(e.ID) {
 					prune = append(prune, e.ID)
 				}
 			}
@@ -341,6 +347,9 @@ func (b *backupService) runBackup(ctx context.Context, src *source, req backupRe
 // The catalog change is durable before removing a local file. Remote objects
 // are never removed by retention or the local delete action.
 func (b *backupService) eraseLocal(id string) error {
+	if b.restorePinned(id) || b.h.changes.changePinned(id) {
+		return errors.New("归档关联进行中或待核实的恢复或工单，暂不能清理")
+	}
 	i, e := b.entry(id)
 	if i < 0 || !e.Local {
 		return errors.New("未找到本地备份")

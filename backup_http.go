@@ -169,10 +169,20 @@ func (b *backupService) routes(mux *http.ServeMux) {
 		}
 		respond(w, 200, preview)
 	})
+	mux.HandleFunc("POST /api/backups/restores/{id}/review", b.reviewRestoreHTTP)
 	mux.HandleFunc("POST /api/backups/restore", func(w http.ResponseWriter, r *http.Request) {
+		u := teamIdentity(r)
+		if u.Name == "" || u.Role != "admin" {
+			fail(w, 403, teamDenied)
+			return
+		}
 		var req syncConfirmation
 		if decode(w, r, &req) {
-			ok(w, 202, b.startRestore(req))
+			id, err := b.startRestoreAs(req, u.Name)
+			if err == nil {
+				teamTarget(r, "restore · "+id)
+			}
+			ok(w, 202, err)
 		}
 	})
 }

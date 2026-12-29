@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-var errRestoreUnknown = errors.New("恢复提交状态未知，请先核对目标数据")
+var errRestoreUnknown = errors.New("恢复结果待核实，请先核对目标数据")
 
 type restoreRequest struct {
 	Target string      `json:"target"`
@@ -231,6 +231,11 @@ func planRestore(ctx context.Context, dst *source, e backupEntry, m archiveManif
 }
 
 func (b *backupService) startRestore(c syncConfirmation) error {
+	_, err := b.startRestoreAs(c, "internal")
+	return err
+}
+
+func (b *backupService) startRestoreAs(c syncConfirmation, actor string) (string, error) {
 	b.mu.Lock()
 	t, ok := b.tickets[c.Token]
 	delete(b.tickets, c.Token)
@@ -238,14 +243,16 @@ func (b *backupService) startRestore(c syncConfirmation) error {
 	b.mu.Unlock()
 	dst := b.h.get(t.req.Target)
 	if !ok || !t.expires.After(time.Now()) || dst == nil || dst.Info.Name != c.Confirm {
-		return errors.New("目标名不匹配、确认失效或已使用，请重新预览")
+		return "", errors.New("目标名不匹配、确认失效或已使用，请重新预览")
 	}
 	if err := validRestore(e, dst); err != nil {
-		return err
+		return "", err
 	}
-	if err := b.h.jobs.reserveWrite(dst); err != nil {
-		return err
+	tables := restoreSelections(e, t.req)
+	if err := b.h.jobs.reserveWrite(dst, tables...); err != nil {
+		return "", err
 	}
+	id := rand.Text()
 	b.mu.Lock()
 	i, e := b.entry(t.id)
 	var err error
@@ -254,17 +261,28 @@ func (b *backupService) startRestore(c syncConfirmation) error {
 	} else {
 		err = b.launchLocked(backupOperation{Kind: "restore", SourceName: dst.Info.Name, sourceID: dst.Info.ID}, func(ctx context.Context) (string, error) {
 			defer b.h.jobs.releaseChange()
-			return b.restore(ctx, dst, e, t)
+			r := restoreRecord{
+				restoreView: restoreView{ID: id, Version: rand.Text(), ArchiveID: e.ID, SourceName: e.SourceName,
+					TargetName: dst.Info.Name, Actor: actor, Tables: tables, Started: time.Now(), Status: "running"},
+				Endpoint: scheduleEndpoint(dst),
+			}
+			msg, err := b.restoreArchive(ctx, dst, e, t, &r)
+			return b.finishRestore(r, msg, err)
 		})
 	}
 	b.mu.Unlock()
 	if err != nil {
 		b.h.jobs.releaseChange()
+		return "", err
 	}
-	return err
+	return id, nil
 }
 
 func (b *backupService) restore(ctx context.Context, dst *source, e backupEntry, ticket restoreTicket) (string, error) {
+	return b.restoreArchive(ctx, dst, e, ticket, nil)
+}
+
+func (b *backupService) restoreArchive(ctx context.Context, dst *source, e backupEntry, ticket restoreTicket, run *restoreRecord) (string, error) {
 	f, z, m, err := openArchive(ctx, b.path(e.ID), e)
 	if err != nil {
 		return "", err
@@ -286,29 +304,42 @@ func (b *backupService) restore(ctx context.Context, dst *source, e backupEntry,
 	if ticket.digest != digest || !ticket.expires.After(time.Now()) {
 		return "", errors.New("目标内容、结构或预览已变化，未执行恢复，请重新预览")
 	}
-	var existing []selection
+	var selected, existing []selection
 	for _, item := range plan.Tables {
+		table := selection{Namespace: item.Namespace, Name: item.Name}
+		selected = append(selected, table)
 		if item.Existing {
-			existing = append(existing, selection{Namespace: item.Namespace, Name: item.Name})
+			existing = append(existing, table)
+		} else if e.Kind == "mysql" && len(item.ddl) != 1 {
+			return "", errArchive
 		}
 	}
+	if err := b.h.jobs.guardWrite(dst, selected); err != nil {
+		return "", err
+	}
+	var safety backupEntry
 	if len(existing) > 0 {
-		if _, err := b.capture(ctx, dst, backupRequest{Source: dst.Info.ID, Scope: "selected", Tables: existing}, "safety", ""); err != nil {
+		safety, err = b.capture(ctx, dst, backupRequest{Source: dst.Info.ID, Scope: "selected", Tables: existing}, "safety", "")
+		if err != nil {
 			return "", fmt.Errorf("保护备份失败，未执行恢复：%w", err)
 		}
 	}
-	// MySQL DDL is never executed inside the data transaction.
+	if run != nil {
+		run.SafetyID, run.Tables = safety.ID, selected
+		if err := b.beginRestore(*run); err != nil {
+			return "", err
+		}
+	}
+	// MySQL DDL is never executed inside the data transaction. Even the
+	// first failed call can leave a table behind if the reply was lost.
 	newTables := false
 	if e.Kind == "mysql" {
 		for _, item := range plan.Tables {
 			if item.Existing {
 				continue
 			}
-			if len(item.ddl) != 1 {
-				return "", errArchive
-			}
 			if _, err = conn.ExecContext(ctx, item.ddl[0]); err != nil {
-				return "", fmt.Errorf("%s 建表未获确认%s，请检查目标库，之前的新表可能已保留", item.Name, ddlErrorCode(err))
+				return "", fmt.Errorf("%w，MySQL 建表未获确认%s，可能已保留新表", errRestoreUnknown, ddlErrorCode(err))
 			}
 			newTables = true
 		}
@@ -319,16 +350,21 @@ func (b *backupService) restore(ctx context.Context, dst *source, e backupEntry,
 	}
 	tx, err := conn.BeginTx(ctx, opts)
 	if err != nil {
-		return "", errors.New("无法启动恢复事务，请核对已建表")
+		if newTables {
+			return "", fmt.Errorf("%w，无法启动恢复事务，请核对 MySQL 已建表", errRestoreUnknown)
+		}
+		return "", errors.New("无法启动恢复事务")
 	}
 	defer tx.Rollback()
 	n, err := b.restoreTables(ctx, tx, z, m, plan)
 	if err != nil {
-		suffix := ""
-		if newTables {
-			suffix = "，MySQL 新建空表可能保留"
+		if tx.Rollback() != nil {
+			return "", fmt.Errorf("%w，恢复事务回滚未获确认", errRestoreUnknown)
 		}
-		return "", fmt.Errorf("%w，已请求回滚%s", err, suffix)
+		if newTables {
+			return "", fmt.Errorf("%w，数据已回滚，MySQL 新建空表可能保留", errRestoreUnknown)
+		}
+		return "", fmt.Errorf("%w，恢复事务已回滚", err)
 	}
 	if err = tx.Commit(); err != nil {
 		return "", errRestoreUnknown

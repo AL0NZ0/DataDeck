@@ -79,6 +79,7 @@ func (s *syncService) review(id, actor string, in syncReviewInput) error {
 	if j == nil || j.running != nil || !j.next.IsZero() || !j.needsReview() || !j.Runs[0].Started.Equal(in.Started) || in.Confirm != j.TargetName {
 		return errors.New("待核实记录已变化或目标连接名不匹配，请刷新后重试")
 	}
+	s.pauseConflicts()
 	r := &j.Runs[0]
 	old := *r
 	r.Uncertain = false

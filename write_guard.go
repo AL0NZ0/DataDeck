@@ -2,9 +2,11 @@ package main
 
 import (
 	"errors"
+	"maps"
 	"strings"
 )
 
+var errPendingRestore = errors.New("目标表有恢复任务进行中或待核实，请检查备份恢复记录")
 var errPendingChange = errors.New("目标表有工单结果待核实，请先在变更工单中登记结论")
 var errPendingSync = errors.New("目标表有同步结果待核实，请先在数据同步中登记结论")
 
@@ -64,6 +66,9 @@ func (s *syncService) pendingWrite(dst *source, tables []selection) error {
 			return errPendingSync
 		}
 	}
+	if s.h.backups.restorePending(dst, tables) {
+		return errPendingRestore
+	}
 	if s.h.changes.changePending(dst, tables) {
 		return errPendingChange
 	}
@@ -97,6 +102,21 @@ func (s *syncService) pauseConflicts() {
 	for token, t := range s.changeTickets {
 		if dst := s.h.get(t.request.Target); dst != nil && s.pendingWrite(dst, t.request.Tables) != nil {
 			delete(s.changeTickets, token)
+		}
+	}
+	if b := s.h.backups; b != nil {
+		// Copy tickets before checking the journal. pendingWrite takes
+		// backups.mu itself. Whole-archive requests have an empty scope.
+		b.mu.Lock()
+		tickets := maps.Clone(b.tickets)
+		b.mu.Unlock()
+		for token, t := range tickets {
+			dst := s.h.get(t.req.Target)
+			if dst == nil || s.pendingWrite(dst, t.req.Tables) != nil {
+				b.mu.Lock()
+				delete(b.tickets, token)
+				b.mu.Unlock()
+			}
 		}
 	}
 }

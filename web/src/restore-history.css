@@ -1,0 +1,67 @@
+.restore-history {
+  margin-bottom: 14px;
+  font-size: 13px;
+  color: var(--secondary);
+}
+.restore-history .restore-heading,
+.restore-title,
+.restore-link {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.restore-history .restore-heading {
+  width: 100%;
+  height: auto;
+  padding: 15px 20px;
+  justify-content: flex-start;
+  color: var(--ink);
+}
+.restore-heading > svg:last-child {
+  margin-left: auto;
+}
+.restore-heading[aria-expanded='true'] > svg:last-child {
+  transform: rotate(180deg);
+}
+.restore-list {
+  max-height: min(460px, 60vh);
+  overflow: auto;
+}
+.restore-list article {
+  padding: 14px 20px;
+  border-top: 1px solid var(--line);
+}
+.restore-list article,
+.restore-review {
+  overflow-wrap: anywhere;
+}
+.restore-title strong {
+  color: var(--ink);
+  font-size: 14px;
+}
+.restore-title button {
+  margin-left: auto;
+}
+.restore-list summary {
+  margin-top: 10px;
+  cursor: pointer;
+}
+.restore-list button {
+  height: 30px;
+  font-size: 13px;
+}
+.restore-link code {
+  font: 12px var(--mono);
+}
+@media (max-width: 640px) {
+  .restore-history .restore-heading,
+  .restore-list article {
+    padding: 12px;
+  }
+  .restore-title,
+  .restore-link {
+    font-size: 12px;
+    gap: 6px;
+  }
+}

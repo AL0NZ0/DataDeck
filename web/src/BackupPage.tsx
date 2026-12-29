@@ -22,6 +22,7 @@ import { formatTime, key, label, Selection } from './sync'
 import { DbIcon, Modal, SearchBox, Toggle } from './ui'
 import { BackupForm } from './BackupForm'
 import { BackupRestore } from './BackupRestore'
+import { RestoreHistory, pinnedArchives, type RestoreRun } from './RestoreHistory'
 import './backup.css'
 
 interface Scope {
@@ -93,6 +94,7 @@ const activities = {
 }
 export interface BackupState {
   backups: Backup[]
+  restores: RestoreRun[]
   plans: Plan[]
   store: { configured: boolean; error?: string }
   active?: { kind: keyof typeof activities; sourceName: string; table?: string; rows: number }
@@ -150,12 +152,13 @@ interface RowActions {
 }
 function FileRow({
   item: b,
+  pinned,
   busy,
   store,
   act,
   restore,
   download,
-}: RowActions & { item: Backup; restore: () => void; download: () => void }) {
+}: RowActions & { item: Backup; pinned: boolean; restore: () => void; download: () => void }) {
   const path = 'backups/' + b.id
   const missing = b.localCheck?.status === 'missing'
   const unavailable = busy || checkFailed(b.localCheck)
@@ -244,8 +247,8 @@ function FileRow({
               )}
               <button
                 className="icon"
-                title="删除本地备份"
-                disabled={busy}
+                title={pinned ? '恢复未完成或待核实，暂不能清理' : '删除本地备份'}
+                disabled={busy || pinned}
                 onClick={() =>
                   act({
                     path,
@@ -429,6 +432,7 @@ export function BackupPage({
   const [error, setError] = useState('')
   const [loadError, setLoadError] = useState('')
   const seq = useRef(0)
+  const archiveSearch = useRef<HTMLInputElement>(null)
   const refreshTarget = useRef('')
   const refresh = useRef(refreshSchema)
   useEffect(() => {
@@ -460,6 +464,7 @@ export function BackupPage({
   }, [!!active, reload])
   const busy = sending || !!active
   const files = state?.backups || []
+  const pinned = pinnedArchives(state?.restores || [])
   const schedules = state?.plans || []
   const local = files.filter((f) => f.local && f.localCheck?.status === 'verified')
   const damaged = files.filter((f) => checkFailed(f.localCheck) || checkFailed(f.remoteCheck)).length
@@ -645,6 +650,16 @@ export function BackupPage({
                 {pending} 份归档有未核验的副本。后台按批检查，未取得完整 SHA-256 的远端副本不计入可用归档。
               </div>
             )}
+            <RestoreHistory
+              runs={state.restores || []}
+              files={files}
+              refresh={reload}
+              locate={(id) => {
+                setPlans(false)
+                setQuery(id)
+                archiveSearch.current?.focus()
+              }}
+            />
             <div className="sync-card backup-index">
               <div className="backup-tabs">
                 <div className="result-tabs">
@@ -668,7 +683,12 @@ export function BackupPage({
                   </button>
                 </div>
                 <div className="grow" />
-                <SearchBox label="搜索连接、表名或 ID" value={query} change={setQuery} />
+                <SearchBox
+                  label="搜索连接、表名或 ID"
+                  value={query}
+                  change={setQuery}
+                  inputRef={archiveSearch}
+                />
               </div>
               {plans
                 ? showPlans.map((p) => (
@@ -678,6 +698,7 @@ export function BackupPage({
                     <FileRow
                       key={b.id}
                       item={b}
+                      pinned={pinned.has(b.id)}
                       busy={busy}
                       store={state.store.configured}
                       act={act}
