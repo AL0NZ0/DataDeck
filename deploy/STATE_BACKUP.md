@@ -2,7 +2,7 @@
 
 这是可选的 Linux 单机离线备份。支持仓库 [datadeck.service](systemd/datadeck.service) 和[默认 Compose](../compose.yaml) 的单实例布局，二选一，默认不安装、不启用。每次备份会中断访问，**从停止服务到完整状态目录复制落盘后重新启动**。归档越大，停机越长。不能接受定期停机、存在跨窗口写入、使用 Kubernetes、自定义路径或共享卷时，请勿启用此定时器。
 
-本地已用合成状态目录、真实 SQLite 和模拟的 systemctl 与 Docker CLI 测试复制、校验、失败保护与清理。没有在真实 Docker 或 Linux systemd 主机上执行安装、定时停机、自动拉起或生产恢复。下列主机命令均未在目标机验证，写入前须确认变更窗口、影响及回退并获得批准。
+本地已用合成状态目录、真实 SQLite 和模拟的 systemctl 与 Docker CLI 测试复制、校验、失败保护与清理。另用本机 Docker CLI、未启动的临时容器和空卷验证了 inspect 模板，覆盖容器缺少 Health 字段的情况。没有在真实 Docker 或 Linux systemd 主机上执行安装、定时停机、自动拉起或生产恢复。下列主机命令均未在目标机验证，写入前须确认变更窗口、影响及回退并获得批准。
 
 ## 覆盖范围与前提
 

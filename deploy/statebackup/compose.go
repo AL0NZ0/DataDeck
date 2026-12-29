@@ -28,7 +28,7 @@ const (
 	"User":{{json .Config.User}}, "Path":{{json .Path}}, "Args":{{json .Args}},
 	"Status":{{json .State.Status}}, "StartedAt":{{json .State.StartedAt}},
 	"ExitCode":{{json .State.ExitCode}}, "Mounts":{{json .Mounts}},
-	"Health":{{if .State.Health}}{{json .State.Health.Status}}{{else}}""{{end}}
+	"Health":{{with index .State "Health"}}{{json .Status}}{{else}}""{{end}}
 }`
 	volumeFormat = `{
 	"Name":{{json .Name}}, "Driver":{{json .Driver}}, "Scope":{{json .Scope}},

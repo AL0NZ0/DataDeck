@@ -76,6 +76,8 @@ func (d *mockDocker) command(args ...string) ([]byte, error) {
 	case slices.Equal(args, []string{"container", "stop", "-t", "45", d.id}):
 		d.writes = append(d.writes, "stop")
 		d.state["Status"] = "exited"
+		// Docker may omit State.Health entirely when the check is inactive.
+		delete(d.state, "Health")
 		if d.onStop != nil {
 			d.onStop()
 		}
@@ -88,6 +90,7 @@ func (d *mockDocker) command(args ...string) ([]byte, error) {
 			return nil, errors.New("mock startup failed")
 		}
 		d.state["Status"] = "running"
+		d.state["Health"] = map[string]any{"Status": "healthy"}
 		d.state["StartedAt"] = "resumed"
 	default:
 		d.t.Fatal("unexpected Docker invocation")
@@ -118,6 +121,7 @@ func TestComposePreflight(t *testing.T) {
 		"truncated ID":        func(d *mockDocker) { d.id = d.id[:12] },
 		"multiple":            func(d *mockDocker) { d.extraService = strings.Repeat("b", 64) },
 		"shared volume":       func(d *mockDocker) { d.extraUser = strings.Repeat("b", 64) },
+		"missing health":      func(d *mockDocker) { delete(d.state, "Health") },
 		"unhealthy":           func(d *mockDocker) { d.state["Health"] = nil },
 		"already stopped":     func(d *mockDocker) { d.state["Status"] = "exited" },
 		"command":             func(d *mockDocker) { d.container["Args"] = []string{"other"} },
