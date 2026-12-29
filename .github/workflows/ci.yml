@@ -11,7 +11,7 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       GOPROXY: https://proxy.golang.org,direct
       NPM_REGISTRY: https://registry.npmjs.org
@@ -37,3 +37,16 @@ jobs:
         run: |
           docker compose --env-file .env.example config --quiet
           kubectl --context datadeck-offline --kubeconfig /dev/null kustomize deploy/kubernetes > /dev/null
+
+      - name: Browser regressions on isolated demo data
+        timeout-minutes: 7
+        run: |
+          set -euo pipefail
+          if ! BROWSER_PATH="$(command -v google-chrome || command -v chromium)"; then
+            (cd web && ./node_modules/.bin/playwright-core install chromium)
+            BROWSER_PATH="$(cd web && node -p "require('playwright-core').chromium.executablePath()")"
+          fi
+          export BROWSER_PATH
+          test -x "$BROWSER_PATH"
+          "$BROWSER_PATH" --version
+          make -o build browser-ci

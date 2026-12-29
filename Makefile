@@ -1,4 +1,4 @@
-.PHONY: build run test integration adapters-integration minio-integration smoke overview-smoke schedules-smoke sync-smoke compare-smoke monitor-smoke backup-smoke inspection-smoke automation-smoke team-smoke live-smoke performance-smoke changes-smoke profiles-smoke alerts-smoke engines-smoke live-postgres-smoke frontend
+.PHONY: browser-ci build run test integration adapters-integration minio-integration smoke overview-smoke schedules-smoke sync-smoke compare-smoke monitor-smoke backup-smoke inspection-smoke automation-smoke team-smoke live-smoke performance-smoke changes-smoke profiles-smoke alerts-smoke engines-smoke live-postgres-smoke frontend
 PORT ?= 7788
 NPM_REGISTRY ?= https://registry.npmmirror.com
 GOPROXY ?= https://mirrors.aliyun.com/goproxy/,https://goproxy.cn
@@ -84,3 +84,11 @@ profiles-smoke: build
 
 engines-smoke: build
 	cd web && node tests/engines.mjs && node tests/mongo-browser.mjs
+
+# These fixtures use ephemeral state and synthetic data. Keep Docker-backed
+# browser tests in their dedicated targets.
+browser-ci: build
+	cd web && set -e && for suite in sync-review backup restore-history changes schedules overview metrics alerts engines; do \
+		echo "Browser test $$suite"; \
+		node "tests/$$suite.mjs"; \
+	done
