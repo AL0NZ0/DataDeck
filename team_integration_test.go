@@ -34,7 +34,7 @@ func TestTeamProfileScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = h.team.edit("admin", teamEdit{Name: "reader", Role: "analyst", Grants: []string{grant}, Password: secret}, true, h.teamAssets()); err != nil {
+	if err = h.team.edit("admin", teamEdit{Name: "reader", Role: "analyst", Grants: []string{grant}, Password: secret}, true, h); err != nil {
 		t.Fatal(err)
 	}
 	app := handler(h)
@@ -61,7 +61,16 @@ func TestTeamProfileScope(t *testing.T) {
 		}
 	}
 	p.Environment = "prod"
-	if _, err = h.profiles.edit(p.ID, profileEdit{profile: p.profile}); err != nil {
+	in := profileEdit{profile: p.profile}
+	if _, err = h.profiles.edit(p.ID, in); err != errProfileReview {
+		t.Fatal("grant invalidation requires review")
+	}
+	var preview profileImpact
+	if _, err = h.profiles.saveProfile(p.ID, in, &preview); err != nil || len(preview.Items) != 1 || preview.Items[0].Kind != "成员授权" {
+		t.Fatal("missing impact on team member")
+	}
+	in.Token = preview.Token
+	if _, err = h.profiles.edit(p.ID, in); err != nil {
 		t.Fatal(err)
 	}
 	src := connect()

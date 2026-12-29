@@ -268,7 +268,7 @@ type teamEdit struct {
 	Password string   `json:"password"`
 }
 
-func (s *teamService) edit(actor string, in teamEdit, create bool, assets []teamAsset) error {
+func (s *teamService) edit(actor string, in teamEdit, create bool, h *hub) error {
 	if s.personal {
 		return teamDenied
 	}
@@ -284,13 +284,6 @@ func (s *teamService) edit(actor string, in teamEdit, create bool, assets []team
 	if in.Role == "admin" {
 		in.Grants = []string{}
 	}
-	seen := map[string]bool{}
-	for _, g := range in.Grants {
-		if seen[g] || !slices.ContainsFunc(assets, func(a teamAsset) bool { return a.Key == g }) {
-			return errors.New("授权资产已变化或重复，请刷新")
-		}
-		seen[g] = true
-	}
 	s.credentials.Lock()
 	defer s.credentials.Unlock()
 	s.mu.Lock()
@@ -303,6 +296,26 @@ func (s *teamService) edit(actor string, in teamEdit, create bool, assets []team
 	u := teamUser{Name: in.Name, Role: in.Role, Disabled: in.Disabled, Grants: in.Grants, Salt: old.Salt, Hash: old.Hash}
 	if in.Password != "" {
 		u.setPassword(in.Password)
+	}
+	// Password hashing can outlive the asset shown by the form. Validate
+	// grants at commit time under the same profiles -> team lock order as
+	// impact review. Keep the profile registry stable through s.save.
+	if len(in.Grants) > 0 {
+		if h == nil {
+			return teamDenied
+		}
+		if h.profiles != nil {
+			h.profiles.mu.Lock()
+			defer h.profiles.mu.Unlock()
+		}
+		assets := h.teamAssetsLocked()
+		seen := map[string]bool{}
+		for _, g := range in.Grants {
+			if seen[g] || !slices.ContainsFunc(assets, func(a teamAsset) bool { return a.Key == g }) {
+				return errors.New("授权资产已变化或重复，请刷新")
+			}
+			seen[g] = true
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -354,6 +367,15 @@ func grantKey(src *source) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(historyKey(src)+"\x00"+src.Info.Environment)))
 }
 func (h *hub) teamAssets() []teamAsset {
+	if h.profiles != nil {
+		h.profiles.mu.Lock()
+		defer h.profiles.mu.Unlock()
+	}
+	return h.teamAssetsLocked()
+}
+
+// Caller holds profiles.mu when the registry is configured.
+func (h *hub) teamAssetsLocked() []teamAsset {
 	out := []teamAsset{}
 	online := map[string]bool{}
 	for _, i := range h.list() {
@@ -368,11 +390,11 @@ func (h *hub) teamAssets() []teamAsset {
 		}
 	}
 	if h.profiles != nil {
-		for _, p := range h.profiles.list() {
+		for _, p := range h.profiles.records {
 			if p.Writable {
 				continue
 			}
-			key := grantKey(&source{Info: info{Kind: p.Kind, Name: p.Name, Environment: p.Environment, ProfileID: p.ID}, identity: connectionIdentity(p.config)})
+			key := bindingForProfile(p).grant
 			out = append(out, teamAsset{key, p.Name, p.Kind, p.Environment, online[key]})
 		}
 	}

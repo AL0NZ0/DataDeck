@@ -15,6 +15,7 @@ import {
 import { supports } from './capabilities'
 import { api, Config, defaults, duration, engines, Prefs, RecordItem, Source } from './model'
 import { attributes, credentialMode, environments, parameters, Profile, Environment } from './profile'
+import { ProfileImpact, ProfileReview } from './ProfileImpact'
 import { DbIcon, Modal, SearchBox, Toggle } from './ui'
 
 type Close = { close: () => void }
@@ -68,6 +69,7 @@ export function Connection({
   const [cfg, setCfg] = useState(() => (profile ? parameters(profile) : newConnection('mysql')))
   const [fields, setFields] = useState(attributes(profile))
   const [keep, setKeep] = useState(!!profile?.hasPassword)
+  const [review, setReview] = useState<{ body: object; preview: ProfileImpact }>()
   const readOnly = !supports(cfg.kind, 'change') && !supports(cfg.kind, 'commandWrite')
   const production = fields.environment === 'prod'
   const persist = !!saved
@@ -95,13 +97,27 @@ export function Connection({
         const body = {
           ...cfg,
           ...fields,
+          version: profile?.version,
           password: keep ? cfg.password : '',
           forget: !keep,
           startup: fields.startup && keep && hasSecret,
         }
+        let token: string | undefined
+        if (profile) {
+          const preview = await api<ProfileImpact>(
+            'profiles/' + profile.id + '/impact',
+            { action: 'edit', ...body },
+            request.current.signal,
+          )
+          if (preview.items.length) {
+            setReview({ body, preview })
+            return
+          }
+          token = preview.token
+        }
         const record = await api<Profile>(
           profile ? 'profiles/' + profile.id : 'profiles',
-          body,
+          { ...body, token },
           request.current.signal,
           profile ? 'PUT' : 'POST',
         )
@@ -116,6 +132,9 @@ export function Connection({
     } finally {
       setBusy('')
     }
+  }
+  if (review && profile && saved) {
+    return <ProfileReview profile={profile} edit={review} close={() => setReview(undefined)} done={saved} />
   }
   const redis = cfg.kind === 'redis'
   const clickhouse = cfg.kind === 'clickhouse'

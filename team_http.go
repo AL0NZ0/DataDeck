@@ -131,7 +131,7 @@ func (s *teamService) routes(h *hub, mux *http.ServeMux) {
 				fail(w, 400, teamDenied)
 				return
 			}
-			if err := s.edit(teamIdentity(r).Name, in, r.Method == "POST", h.teamAssets()); err != nil {
+			if err := s.edit(teamIdentity(r).Name, in, r.Method == "POST", h); err != nil {
 				fail(w, 400, err)
 				return
 			}

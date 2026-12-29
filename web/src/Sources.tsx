@@ -17,6 +17,7 @@ import { DbIcon, Modal, SearchBox } from './ui'
 import { Confirm, Connection } from './Dialogs'
 import { assetScope, credentialMode, Destination, environments, Profile } from './profile'
 import { ProfileImport } from './ProfileImport'
+import { ProfileReview } from './ProfileImpact'
 import { formatTime } from './sync'
 import './profiles.css'
 
@@ -418,7 +419,10 @@ export function Sources({ sources, connect, connected, remove, open, go, toast }
       {editing !== undefined && (
         <Connection
           profile={editing ?? undefined}
-          close={() => edit(undefined)}
+          close={() => {
+            edit(undefined)
+            refresh()
+          }}
           saved={() => {
             edit(undefined)
             clear()
@@ -466,19 +470,16 @@ export function Sources({ sources, connect, connected, remove, open, go, toast }
         />
       )}
       {deleting && (
-        <Confirm
-          title="删除资产"
-          text={'确认删除 ' + deleting.name + ' 的配置和已存密码？数据库和历史记录不受影响。'}
-          close={() => discard(undefined)}
-          proceed={async () => {
-            try {
-              await api('profiles/' + deleting.id, undefined, undefined, 'DELETE')
-              refresh()
-              toast('资产已删除')
-            } catch (e) {
-              toast((e as Error).message)
-            }
+        <ProfileReview
+          profile={deleting}
+          close={() => {
             discard(undefined)
+            refresh()
+          }}
+          done={() => {
+            discard(undefined)
+            refresh()
+            toast('资产已删除')
           }}
         />
       )}

@@ -15,6 +15,7 @@ export type Attributes = {
 export type Profile = Omit<Config, 'password'> &
   Attributes & {
     id: string
+    version: string
     hasPassword: boolean
     busy: boolean
     check?: { at: string; ms: number; error?: string; version?: string }

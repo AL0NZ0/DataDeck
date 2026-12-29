@@ -29,6 +29,9 @@ type profileEdit struct {
 	profile
 	Forget  bool   `json:"forget"`
 	Confirm string `json:"confirm"`
+	Token   string `json:"token,omitempty"`
+	Version string `json:"version,omitempty"`
+	session string
 }
 type probeResult struct {
 	At      time.Time `json:"at"`
@@ -38,21 +41,24 @@ type probeResult struct {
 }
 type profileSummary struct {
 	profile
+	Version     string       `json:"version"`
 	HasPassword bool         `json:"hasPassword"`
 	Check       *probeResult `json:"check,omitempty"`
 	Busy        bool         `json:"busy"`
 }
 type profileRegistry struct {
-	mu      sync.Mutex
-	disk    profileDisk
-	records []profile
-	h       *hub
-	checks  map[string]*probeResult
-	running map[string]bool
-	slots   chan struct{}
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
-	open    func(context.Context, config) (*source, error)
+	mu       sync.Mutex
+	versions map[string]string
+	reviews  map[string]profileReview
+	disk     profileDisk
+	records  []profile
+	h        *hub
+	checks   map[string]*probeResult
+	running  map[string]bool
+	slots    chan struct{}
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
+	open     func(context.Context, config) (*source, error)
 }
 
 func (p *profile) validate() error {
@@ -84,6 +90,8 @@ func duplicateProfile(records []profile, name, except string) bool {
 
 func startProfiles(h *hub, state string) error {
 	r := &profileRegistry{h: h, checks: map[string]*probeResult{}, running: map[string]bool{}, slots: make(chan struct{}, 4), open: openSource}
+	r.versions = make(map[string]string)
+	r.reviews = make(map[string]profileReview)
 	if state != "" {
 		r.disk = profileDisk{path: state + ".profiles.json", keyPath: state + ".profiles.key"}
 	}
@@ -92,6 +100,7 @@ func startProfiles(h *hub, state string) error {
 		return err
 	}
 	for i, p := range records {
+		r.versions[p.ID] = rand.Text()
 		if protectedEndpoint(records, endpointKey(p.config)) {
 			records[i].Writable = false
 		}
@@ -129,7 +138,7 @@ func (r *profileRegistry) active(id string) *source {
 }
 
 func (r *profileRegistry) summary(p profile) profileSummary {
-	v := profileSummary{profile: p, HasPassword: p.Password != "", Busy: r.running[p.ID], Check: r.checks[p.ID]}
+	v := profileSummary{profile: p, Version: r.versions[p.ID], HasPassword: p.Password != "", Busy: r.running[p.ID], Check: r.checks[p.ID]}
 	v.Password = ""
 	return v
 }
@@ -188,7 +197,15 @@ func (r *profileRegistry) commit(next []profile) error {
 	if err := r.disk.write(next); err != nil {
 		return err
 	}
-	r.records = next
+	versions := make(map[string]string, len(next))
+	for _, p := range next {
+		if i := r.index(p.ID); i >= 0 && r.records[i] == p {
+			versions[p.ID] = r.versions[p.ID]
+		} else {
+			versions[p.ID] = rand.Text()
+		}
+	}
+	r.records, r.versions = next, versions
 	return nil
 }
 
@@ -201,6 +218,10 @@ func (p profile) endpoint() config {
 // An edit never swaps an in-use handle. Disconnecting through the normal
 // source route first preserves sync/backup guards and closes affected tabs.
 func (r *profileRegistry) edit(id string, in profileEdit) (profileSummary, error) {
+	return r.saveProfile(id, in, nil)
+}
+
+func (r *profileRegistry) saveProfile(id string, in profileEdit, preview *profileImpact) (profileSummary, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var empty profileSummary
@@ -248,7 +269,7 @@ func (r *profileRegistry) edit(id string, in profileEdit) (profileSummary, error
 		return empty, errors.New("修改连接参数或环境前请先断开该连接")
 	}
 	next[i] = p
-	if err := r.commit(next); err != nil {
+	if err := r.reviewAndCommit(old, p, next, in, preview); err != nil || preview != nil {
 		return empty, err
 	}
 	if changed {
@@ -258,6 +279,10 @@ func (r *profileRegistry) edit(id string, in profileEdit) (profileSummary, error
 }
 
 func (r *profileRegistry) remove(id string) error {
+	return r.removeProfile(id, profileEdit{}, nil)
+}
+
+func (r *profileRegistry) removeProfile(id string, in profileEdit, preview *profileImpact) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	i := r.index(id)
@@ -267,7 +292,7 @@ func (r *profileRegistry) remove(id string) error {
 	if r.running[id] || r.active(id) != nil {
 		return errors.New("请等待检测完成并断开连接后再删除")
 	}
-	if err := r.commit(slices.Delete(slices.Clone(r.records), i, i+1)); err != nil {
+	if err := r.reviewAndCommit(r.records[i], profile{}, slices.Delete(slices.Clone(r.records), i, i+1), in, preview); err != nil || preview != nil {
 		return err
 	}
 	delete(r.checks, id)
