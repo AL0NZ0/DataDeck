@@ -21,10 +21,11 @@ var errChangeState = errors.New("工单审计文件不可用，请检查状态�
 var errChangeStatus = errors.New("工单已过期、状态已变化或无法执行此操作，请刷新")
 
 type changeEvent struct {
-	At     time.Time `json:"at"`
-	Status string    `json:"status"`
-	Actor  string    `json:"actor"`
-	Note   string    `json:"note"`
+	At      time.Time `json:"at"`
+	Status  string    `json:"status"`
+	Actor   string    `json:"actor"`
+	Note    string    `json:"note"`
+	Outcome string    `json:"outcome,omitempty"`
 }
 type changeOrder struct {
 	RunAt *time.Time `json:"runAt,omitempty"`
@@ -41,9 +42,11 @@ type changeOrder struct {
 }
 type changeRecord struct {
 	changeOrder
-	Identity string
-	After    [32]byte
-	Source   string
+	Identity       string
+	After          [32]byte
+	Source         string
+	TargetEndpoint string    `json:"targetEndpoint,omitempty"`
+	Target         selection `json:"writeTarget,omitzero"`
 	// Approval and execution are confined to the original live connection.
 	// SQL and rollback authorizations never persist across a restart.
 	statement, digest, token string
@@ -72,7 +75,7 @@ type changeRequest struct {
 
 func (r *changeRecord) mark(status, actor, note string) {
 	r.Status = status
-	r.Events = append(slices.Clone(r.Events), changeEvent{time.Now(), status, actor, note})
+	r.Events = append(slices.Clone(r.Events), changeEvent{At: time.Now(), Status: status, Actor: actor, Note: note})
 	if status != "pending" && status != "approved" && status != "scheduled" && status != "running" {
 		r.statement, r.digest = "", ""
 	}
@@ -123,7 +126,7 @@ func (s *changeService) save(r changeRecord) error {
 	if i < 0 {
 		if len(next) >= 500 {
 			last := len(next) - 1
-			for last >= 0 && slices.Contains([]string{"pending", "approved", "scheduled", "running", "restoring"}, next[last].Status) {
+			for last >= 0 && slices.Contains([]string{"pending", "approved", "scheduled", "running", "restoring", "unknown"}, next[last].Status) {
 				last--
 			}
 			if last < 0 {
@@ -176,6 +179,7 @@ func (s *changeService) submit(ctx context.Context, in changeRequest) (any, erro
 		return nil, errors.New("请填写变更原因")
 	}
 	r := changeRecord{changeOrder: changeOrder{changeRisk: a.changeRisk, ID: rand.Text(), Kind: src.Info.Kind, Name: src.Info.Name, Environment: src.Info.Environment, Expires: time.Now().Add(30 * time.Minute)}, Identity: historyKey(src), Source: src.Info.ID, digest: a.digest, statement: in.SQL}
+	r.TargetEndpoint, r.Target = scheduleEndpoint(src), a.plan.target
 	r.mark("pending", in.Actor, in.Note)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -344,7 +348,15 @@ func (s *changeService) execute(ctx context.Context, id string, in changeRequest
 	if in.Action == "rollback" && direct {
 		return nil, errChangeStatus
 	}
-	if err := s.h.jobs.reserveWrite(src); err != nil {
+	// Read the immutable scope before taking the shared write lock. claim()
+	// rechecks the current state and authorization under the order lock.
+	s.mu.Lock()
+	order, err := s.find(id)
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if err := s.h.jobs.reserveWrite(src, order.writeTargets()...); err != nil {
 		return nil, err
 	}
 	defer s.h.jobs.releaseChange()
@@ -400,9 +412,7 @@ func (s *changeService) execute(ctx context.Context, id string, in changeRequest
 			r.mark("success", in.Actor, fmt.Sprintf("事务已提交，实际影响 %d 行", r.Affected))
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if failure := s.save(r); failure != nil {
+	if failure := s.finishOrder(r); failure != nil {
 		return nil, failure
 	}
 	return r.changeOrder, err
@@ -444,6 +454,7 @@ func (s *changeService) apply(ctx context.Context, r *changeRecord, src *source)
 }
 
 func (s *changeService) routes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/changes/{id}/review", s.reviewResultHTTP)
 	mux.HandleFunc("GET /api/changes", func(w http.ResponseWriter, req *http.Request) {
 		s.mu.Lock()
 		err := s.expire()

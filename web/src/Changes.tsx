@@ -1,5 +1,6 @@
 import { supports, canWrite } from './capabilities'
 import { useActor } from './Team'
+import { outcomes } from './SyncReview'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ClipboardCheck, History, Plus, RefreshCw, ShieldCheck, Undo2 } from 'lucide-react'
 import { api, engines, Source } from './model'
@@ -19,6 +20,7 @@ const labels: Record<string, string> = {
   restoring: '回滚中',
   rolledback: '已回滚',
   unknown: '结果待核实',
+  reviewed: '已核实',
 }
 const date = (v: string) => new Date(v).toLocaleString('zh-CN', { hour12: false })
 const sample = 'UPDATE products SET price = 199 WHERE id = 2;'
@@ -38,7 +40,7 @@ export type Order = Risk & {
   status: string
   expires: string
   runAt?: string
-  events: { at: string; status: string; actor: string; note: string }[]
+  events: { at: string; status: string; actor: string; note: string; outcome?: keyof typeof outcomes }[]
   backup?: string
   affected: number
 }
@@ -229,6 +231,7 @@ function Detail({
   const account = useActor()
   const [actor, sign] = useState(account)
   const [note, comment] = useState('')
+  const [outcome, choose] = useState('')
   const [key, credential] = useState('')
   const [confirm, type] = useState('')
   const [sql, show] = useState('')
@@ -258,6 +261,16 @@ function Detail({
     block(true)
     fail('')
     try {
+      if (action === 'review') {
+        await api(path + '/review', {
+          at: v.events[v.events.length - 1].at,
+          confirm,
+          note: note.trim(),
+          outcome,
+        })
+        reload()
+        return
+      }
       const body = {
         actor,
         note,
@@ -314,11 +327,48 @@ function Detail({
         </p>
       )}
       {v.status === 'unknown' && (
-        <div role="alert" className="query-error">
-          {direct
-            ? '写入可能已生效，请核对目标数据与实际执行结果，切勿直接重试。'
-            : '请先核对目标数据和备份，切勿直接重试。'}
-        </div>
+        <fieldset className="cr-form" disabled={busy}>
+          <div role="alert" className="query-error">
+            {direct ? '直写可能已生效，请核对目标数据与执行结果。' : '请先核对目标数据和保护备份。'}
+            核实前暂停对同一目标表的写入。登记仅记录结论，不会重试或回滚工单。
+          </div>
+          <label>
+            核实结论
+            <select aria-label="核实结论" value={outcome} onChange={(e) => choose(e.target.value)}>
+              <option value="">选择已确认的结果</option>
+              {Object.entries(outcomes).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            核实依据（请勿填写 SQL、凭据或业务数据）
+            <input
+              aria-label="核实依据"
+              maxLength={200}
+              value={note}
+              onChange={(e) => comment(e.target.value)}
+            />
+          </label>
+          <label>
+            输入目标连接名 {v.name} 确认
+            <input
+              aria-label="核实目标连接名"
+              autoComplete="off"
+              value={confirm}
+              onChange={(e) => type(e.target.value)}
+            />
+          </label>
+          <button
+            className="primary"
+            disabled={submit || !outcome || !note.trim() || confirm !== v.name}
+            onClick={() => act('review')}
+          >
+            登记核实结果
+          </button>
+        </fieldset>
       )}
       <h3>
         <History size={15} /> 审计记录
@@ -330,7 +380,10 @@ function Detail({
             <strong>
               {event.actor} · {labels[event.status]}
             </strong>
-            <span>{event.note}</span>
+            <span>
+              {event.outcome && outcomes[event.outcome] + ' · '}
+              {event.note}
+            </span>
           </li>
         ))}
       </ol>

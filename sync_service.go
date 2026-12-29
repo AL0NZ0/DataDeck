@@ -69,6 +69,7 @@ type jobData struct {
 type syncJob struct {
 	jobData
 	SourceIdentity string            `json:"sourceIdentity"`
+	TargetEndpoint string            `json:"targetEndpoint,omitempty"`
 	TargetIdentity string            `json:"targetIdentity"`
 	Signature      string            `json:"signature"`
 	Positions      map[string]string `json:"positions"`
@@ -90,6 +91,7 @@ type jobView struct {
 	Running   bool       `json:"running"`
 	Current   string     `json:"current,omitempty"`
 	Processed int64      `json:"processed"`
+	Blocked   string     `json:"blocked,omitempty"`
 	Warning   string     `json:"warning,omitempty"`
 	Cursors   []string   `json:"cursors"`
 }
@@ -248,6 +250,11 @@ func (s *syncService) list() []jobView {
 		}
 		if b != nil {
 			v.Target = b.Info.ID
+			if !j.needsReview() {
+				if err := s.pendingWrite(b, j.Tables); err != nil {
+					v.Blocked = err.Error()
+				}
+			}
 		}
 		if !j.next.IsZero() {
 			n := j.next
@@ -301,7 +308,7 @@ func (s *syncService) put(ctx context.Context, id string, spec syncSpec) (string
 			return "", errors.New("任务名重复")
 		}
 	}
-	j := &syncJob{jobData: jobData{ID: id, syncSpec: spec, SourceName: a.Info.Name, TargetName: b.Info.Name, Runs: []syncRecord{}}, SourceIdentity: a.identity, TargetIdentity: b.identity, Signature: signature}
+	j := &syncJob{jobData: jobData{ID: id, syncSpec: spec, SourceName: a.Info.Name, TargetName: b.Info.Name, Runs: []syncRecord{}}, SourceIdentity: a.identity, TargetIdentity: b.identity, TargetEndpoint: scheduleEndpoint(b), Signature: signature}
 	before := slices.Clone(s.jobs)
 	if id != "" {
 		i, old := s.find(id)
@@ -424,6 +431,10 @@ func (s *syncService) action(id, action string, c syncConfirmation) (string, err
 	if err := validSyncPair(a, b); err != nil {
 		return "", err
 	}
+	if err := s.pendingWrite(b, j.Tables); err != nil {
+		j.approval = approval{}
+		return "", err
+	}
 	if c.Token == "" {
 		j.approval = approval{token: rand.Text(), action: action, src: a.Info.ID, dst: b.Info.ID, until: time.Now().Add(time.Minute)}
 		return j.approval.token, nil
@@ -495,6 +506,10 @@ func (s *syncService) start(j *syncJob, a, b *source, trigger string) error {
 	if s.targetBusy(b) {
 		return errBusy
 	}
+	if err := s.pendingWrite(b, j.Tables); err != nil {
+		return err
+	}
+	j.TargetEndpoint = scheduleEndpoint(b)
 	old := j.Runs
 	j.Runs = append([]syncRecord{{Started: time.Now(), Trigger: trigger, Status: "running", Attempts: 1}}, old[:min(len(old), 29)]...)
 	if s.save() != nil {

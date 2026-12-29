@@ -230,24 +230,6 @@ func planRestore(ctx context.Context, dst *source, e backupEntry, m archiveManif
 	return out, [32]byte(sum.Sum(nil)), nil
 }
 
-// Share the target reservation with sync, schema creation and comparison repair.
-func (s *syncService) reserveWrite(dst *source) error {
-	if dst.Info.Environment == "prod" {
-		return readOnlyChange
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.ctx.Err() != nil || s.h.get(dst.Info.ID) != dst {
-		return errors.New("目标连接已变化")
-	}
-	if s.creating != nil || s.targetBusy(dst) {
-		return errBusy
-	}
-	s.creating = &ddlRequest{Target: dst.Info.ID}
-	s.wg.Add(1)
-	return nil
-}
-
 func (b *backupService) startRestore(c syncConfirmation) error {
 	b.mu.Lock()
 	t, ok := b.tickets[c.Token]

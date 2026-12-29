@@ -514,6 +514,7 @@ export function SyncPage({
                         连接已断开或权限不符，请用相同名称、地址、账号和库名重新连接，目标连接需要可写。
                       </div>
                     )}
+                    {j.blocked && <div className="warning">{j.blocked}</div>}
                     {j.warning && <div className="warning">{j.warning}</div>}
                     {last?.error && (
                       <div className={last.status === 'canceled' ? 'hint' : 'query-error'}>{last.error}</div>
@@ -552,7 +553,9 @@ export function SyncPage({
                       {j.schedule.type !== 'manual' && (
                         <button
                           className="outline"
-                          disabled={busy || last?.uncertain || (!j.next && (!j.connected || j.running))}
+                          disabled={
+                            busy || last?.uncertain || (!j.next && (!j.connected || j.running || !!j.blocked))
+                          }
                           onClick={() => ask(j, j.next ? 'pause' : 'enable')}
                         >
                           {j.next ? <Pause size={14} /> : <CalendarClock size={15} />}
@@ -567,7 +570,7 @@ export function SyncPage({
                       ) : (
                         <button
                           className="primary"
-                          disabled={!j.connected || busy || last?.uncertain}
+                          disabled={!j.connected || busy || last?.uncertain || !!j.blocked}
                           onClick={() => ask(j, 'run')}
                         >
                           <Play size={14} />

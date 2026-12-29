@@ -56,6 +56,7 @@ export interface Job extends Spec {
   monitor?: Monitor
   runs: Run[]
   cursors: string[]
+  blocked?: string
   warning?: string
   next?: string
 }

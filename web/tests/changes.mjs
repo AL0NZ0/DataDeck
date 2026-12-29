@@ -2,7 +2,7 @@ import { adminEnv, authenticate } from './admin.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -11,18 +11,31 @@ import { chromium } from 'playwright-core'
 await mkdir('test-results', { recursive: true })
 const dir = await mkdtemp(join(tmpdir(), 'datadeck-changes-'))
 const key = randomUUID()
-const service = spawn('../datadeck', ['-port', '0', '-sync-state', join(dir, 'tasks.json')], {
-  stdio: ['ignore', 'pipe', 'inherit'],
-  env: {
-    DATADECK_CHANGE_APPROVAL_KEY: key,
-    ...adminEnv,
-  },
-})
+const start = () =>
+  spawn('../datadeck', ['-port', '0', '-sync-state', join(dir, 'tasks.json')], {
+    stdio: ['ignore', 'pipe', 'inherit'],
+    env: {
+      DATADECK_CHANGE_APPROVAL_KEY: key,
+      ...adminEnv,
+    },
+  })
+let service = start()
+async function stop() {
+  if (service.exitCode === null && service.signalCode === null) {
+    const exited = once(service, 'exit')
+    service.kill('SIGINT')
+    await exited
+  }
+}
 let browser
 try {
-  const line = String((await once(service.stdout, 'data', { signal: AbortSignal.timeout(10000) }))[0])
-  const origin = line.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0]
-  assert(origin)
+  const ready = async () => {
+    const line = String((await once(service.stdout, 'data', { signal: AbortSignal.timeout(10000) }))[0])
+    const origin = line.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0]
+    assert(origin)
+    return origin
+  }
+  let origin = await ready()
   browser = await chromium.launch({
     headless: true,
     executablePath:
@@ -31,7 +44,7 @@ try {
   const desktop = { width: 1440, height: 930 }
   const errors = []
   const context = await browser.newContext({ viewport: desktop })
-  const headers = await authenticate(context, origin)
+  let headers = await authenticate(context, origin)
   const open = async () => {
     const p = await context.newPage()
     p.setDefaultTimeout(8000)
@@ -153,16 +166,43 @@ try {
   assert.equal(await value(), '199')
   await btn('刷新').click()
   await btn('预览回滚').waitFor()
+  // Recreate the durable intent left behind by an interrupted execution.
+  await page.goto('about:blank')
+  await stop()
+  const state = join(dir, 'tasks.json.changes.json')
+  const records = JSON.parse(await readFile(state, 'utf8'))
+  assert.equal(records[0].status, 'success')
+  records[0].status = 'running'
+  records[0].events.pop()
+  await writeFile(state, JSON.stringify(records))
+  service = start()
+  origin = await ready()
+  headers = await authenticate(context, origin)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(origin + '/#changes')
+  await page.locator('.cr-detail .cr-tag.unknown').waitFor()
+  const saved = await value()
+  const review = btn('登记核实结果')
+  assert(await review.isDisabled())
+  await input('核实结论').selectOption('rolled_back')
+  await input('核实依据').fill('合成演练确认未写入')
+  await input('核实目标连接名').fill('wrong')
+  assert(await review.isDisabled())
+  await input('核实目标连接名').fill('sync_demo')
+  await fits()
+  await review.click()
+  await page.locator('.cr-detail .cr-tag.reviewed').waitFor()
+  await page.reload()
+  await page.getByText('已回滚或未写入 · 合成演练确认未写入').waitFor()
+  assert.equal(await value(), saved)
+  assert.equal(await btn('预览回滚').count(), 0)
+  await fits()
   assert.deepEqual(errors, [])
   console.log(
-    'OK: SQL blocking, preview, approval key, confirmation, backup, rollback, rejection, scheduled execution, filters and mobile',
+    'OK: SQL blocking, preview, approval key, confirmation, backup, rollback, rejection, scheduled execution, interrupted order review, filters and mobile',
   )
 } finally {
   await browser?.close()
-  if (service.exitCode === null && service.signalCode === null) {
-    const exited = once(service, 'exit')
-    service.kill('SIGINT')
-    await exited
-  }
+  await stop()
   await rm(dir, { recursive: true, force: true })
 }

@@ -220,4 +220,7 @@ func (s *syncService) finishSync(ctx context.Context, j *syncJob, details []tabl
 	r.setDuration()
 	j.running = nil
 	s.recordOutcome(j, category)
+	if r.needsReview() {
+		s.pauseConflicts()
+	}
 }

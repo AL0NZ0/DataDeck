@@ -45,7 +45,7 @@ export function SyncReview({ job, close, done }: { job: Job; close: () => void; 
           ))}
         </div>
         <div className="warning">
-          请先核对目标表、事务记录和备份。登记只解除该任务的限制，不写入目标、不推进游标、不自动重跑。执行或启用定时仍需重新确认。
+          请先核对目标表、事务记录和备份。登记只解除本次记录对相关目标表的限制，不写入目标、不推进游标、不自动重跑。执行或启用定时仍需重新确认。
         </div>
         <label>
           核实结论

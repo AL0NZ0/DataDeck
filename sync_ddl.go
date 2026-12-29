@@ -119,6 +119,9 @@ func (s *syncService) claimChange(c syncConfirmation, create bool) (changeTicket
 	if s.creating != nil || s.targetBusy(b) {
 		return t, nil, nil, errBusy
 	}
+	if err := s.pendingWrite(b, t.request.Tables); err != nil {
+		return t, nil, nil, err
+	}
 	s.creating = &t.request
 	s.wg.Add(1)
 	return t, a, b, nil
@@ -126,6 +129,7 @@ func (s *syncService) claimChange(c syncConfirmation, create bool) (changeTicket
 func (s *syncService) releaseChange() {
 	s.mu.Lock()
 	s.creating = nil
+	s.pauseConflicts()
 	s.mu.Unlock()
 	s.wg.Done()
 }
