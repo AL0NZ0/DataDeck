@@ -302,7 +302,7 @@ func (s *alertService) applyReadings(src *source, runs map[string]*alertRuntime,
 		// Only this sample's additions failed to persist. Preserve all
 		// previously accepted jobs, including an outstanding HTTP request.
 		for _, job := range s.book.queue[queued:] {
-			if e := s.findEvent(job.ID); e != nil {
+			if e := s.book.findEvent(job.ID); e != nil {
 				e.finishDelivery("failed", s.issue)
 			}
 		}
@@ -317,10 +317,10 @@ func (s *alertService) applyReadings(src *source, runs map[string]*alertRuntime,
 	}
 }
 
-func (s *alertService) findEvent(id string) *alertEvent {
-	for i, e := range s.book.Events {
+func (b *alertBook) findEvent(id string) *alertEvent {
+	for i, e := range b.Events {
 		if e.ID == id {
-			return &s.book.Events[i]
+			return &b.Events[i]
 		}
 	}
 	return nil

@@ -196,7 +196,17 @@ func (s *alertService) update(id, action string, in alertInput, minutes int) (st
 	if action != "mute" && action != "unmute" {
 		replaced = id
 	}
+	// Checkpoints read the live run under s.mu. Roll back its only change
+	// if the staged rule, queue and history cannot be persisted together.
+	var lastNotice time.Time
+	if action == "mute" && run != nil {
+		lastNotice = run.lastNotice
+		b.muteDeliveries(id, run)
+	}
 	if err := s.saveReplacing(b, replaced); err != nil {
+		if action == "mute" && run != nil {
+			run.lastNotice = lastNotice
+		}
 		return "", err
 	}
 	if run != nil {

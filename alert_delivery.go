@@ -63,6 +63,37 @@ func (s *alertService) deliver() {
 	}
 }
 
+func (e *alertEvent) muteDelivery() {
+	run := e.owner
+	// Release the first unsent notification on unmute. Cancelling a
+	// reminder must preserve an earlier delivery and its recovery.
+	if e.Action != "recovered" && run.Since != nil && run.Since.Equal(e.Since) &&
+		run.lastNotice.Equal(e.At) && !run.delivered.Equal(e.Since) {
+		run.lastNotice = time.Time{}
+	}
+	e.finishDelivery("muted", "")
+}
+
+// Stage the queue and the receipts with the rule. Even if unmuted before
+// the next worker tick, the old notification must never be sent again.
+func (b *alertBook) muteDeliveries(id string, run *alertRuntime) {
+	b.queue = slices.Clone(b.queue)
+	b.Events = slices.Clone(b.Events)
+	for i := range b.queue {
+		e := &b.queue[i]
+		if e.RuleID != id || e.owner != run {
+			continue
+		}
+		if e.inFlight {
+			e.muteRetry = true
+			continue
+		}
+		e.muteDelivery()
+		b.updateReceipt(*e)
+	}
+	b.queue = slices.DeleteFunc(b.queue, func(e alertEvent) bool { return e.Delivery != "pending" })
+}
+
 // Check invalidation before the retry deadline. A delivery queued during a
 // network failure can become stale well before the network recovers.
 func (s *alertService) checkDelivery(e *alertEvent, now time.Time) {
@@ -73,13 +104,7 @@ func (s *alertService) checkDelivery(e *alertEvent, now time.Time) {
 	}
 	for _, rule := range s.book.Rules {
 		if rule.ID == e.RuleID && rule.muted(now) {
-			e.finishDelivery("muted", "")
-			// Release the first unsent notification on unmute. Cancelling a
-			// reminder must preserve an earlier delivery and its recovery.
-			if e.Action != "recovered" && run.Since != nil && run.Since.Equal(e.Since) &&
-				run.lastNotice.Equal(e.At) && !run.delivered.Equal(e.Since) {
-				run.lastNotice = time.Time{}
-			}
+			e.muteDelivery()
 			return
 		}
 	}
@@ -110,7 +135,7 @@ func (s *alertService) nextDelivery(now time.Time) noticeBatch {
 		}
 		s.checkDelivery(e, now)
 		if e.Delivery != "pending" {
-			s.updateReceipt(*e)
+			s.book.updateReceipt(*e)
 			changed = true
 			continue
 		}
@@ -131,8 +156,8 @@ func (s *alertService) nextDelivery(now time.Time) noticeBatch {
 
 // An old event may already have rolled out of the audit history. Its
 // receipt must still update the incident and the next reminder deadline.
-func (s *alertService) updateReceipt(e alertEvent) {
-	if history := s.findEvent(e.ID); history != nil {
+func (b *alertBook) updateReceipt(e alertEvent) {
+	if history := b.findEvent(e.ID); history != nil {
 		e.owner = nil
 		*history = e
 	}
@@ -157,10 +182,15 @@ func (s *alertService) completeDelivery(batch noticeBatch, now time.Time, err er
 		e.inFlight = false
 		before := e.Attempts
 		e.recordDelivery(now, err)
+		// Keep confirmed successes and terminal errors, including unknown
+		// receipts. Only cancel a retry that would otherwise be enqueued.
+		if e.muteRetry && e.Delivery == "pending" {
+			e.muteDelivery()
+		}
 		if e.Attempts > before {
 			e.BatchSize = len(batch)
 		}
-		s.updateReceipt(*e)
+		s.book.updateReceipt(*e)
 	}
 	s.saveDeliveries()
 }
