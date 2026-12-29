@@ -1,7 +1,7 @@
 import { adminEnv, authenticate } from './admin.mjs'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
@@ -161,6 +161,71 @@ try {
     await button('引擎诊断').click()
   }
   const text = (s) => page.locator('.engine-scroll').getByText(s, { exact: true })
+  if (process.env.DATADECK_ICON_PREVIEW) await mkdir('test-results', { recursive: true })
+  await page.goto(origin + '/#sources')
+  const ports = {
+    mysql: 3306,
+    postgres: 5432,
+    redis: 6379,
+    clickhouse: 9000,
+    kafka: 9092,
+    doris: 9030,
+    elasticsearch: 9200,
+    mongodb: 27017,
+    rabbitmq: 15672,
+    rocketmq: 9876,
+  }
+  const picker = page.getByRole('group', { name: '数据库和中间件类型' })
+  const marks = picker.locator('svg[data-engine]')
+  const keys = await page
+    .locator('svg[data-engine="sqlite"]')
+    .first()
+    .evaluate((el) => el.innerHTML)
+  for (const [name, width] of [
+    ['新建资产', 1340],
+    ['新建连接', 390],
+  ]) {
+    await page.setViewportSize({ width, height: 844 })
+    await button(name).click()
+    await picker.waitFor()
+    const shapes = await marks.evaluateAll((icons) =>
+      icons.map((icon) => ({
+        kind: icon.dataset.engine,
+        art: icon.innerHTML,
+        drawn:
+          icon.getBBox().width > 0 && icon.getBBox().height > 0 && icon.getBoundingClientRect().width >= 18,
+      })),
+    )
+    assert.deepEqual(shapes.map((s) => s.kind).sort(), Object.keys(ports).sort())
+    assert.equal(new Set([keys, ...shapes.map((s) => s.art)]).size, 11)
+    assert(shapes.every((s) => s.drawn))
+    for (const [kind, port] of Object.entries(ports)) {
+      const option = picker
+        .getByRole('button')
+        .filter({ has: page.locator('svg[data-engine="' + kind + '"]') })
+      await option.press('Enter')
+      assert.equal(await option.getAttribute('aria-pressed'), 'true')
+      assert.equal(await picker.getByRole('button', { pressed: true }).count(), 1)
+      assert.equal(await page.getByLabel('端口', { exact: true }).inputValue(), String(port))
+    }
+    for (const w of [width, 390, 320]) {
+      await page.setViewportSize({ width: w, height: 844 })
+      assert(
+        await picker.evaluate((el) =>
+          [el, ...el.querySelectorAll('button')].every((item) => item.scrollWidth <= item.clientWidth + 1),
+        ),
+        name + ' at ' + w,
+      )
+      if (process.env.DATADECK_ICON_PREVIEW)
+        await picker.screenshot({ path: 'test-results/icons-' + name + '-' + w + '.png' })
+    }
+    await page.keyboard.press('Escape')
+    await picker.waitFor({ state: 'hidden' })
+  }
+  await page.setViewportSize({ width: 1340, height: 890 })
+  console.log(
+    'OK: 11 distinct engine marks, asset and connection pickers, keyboard, ports and narrow screens',
+  )
   await page.goto(origin + '/#live')
   for (const [kind, views] of Object.entries({
     clickhouse: { slow: '慢查询排行', merges: 'Merge 积压', mutations: 'Mutation 异常', capacity: '表容量' },

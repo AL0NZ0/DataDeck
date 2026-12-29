@@ -372,13 +372,6 @@ dialog.wide:has(.profile-editor) {
   .profile-info {
     gap: 12px;
   }
-  .profile-core .engine-options {
-    gap: 4px;
-  }
-  .profile-core .engine-options button {
-    font-size: 12px;
-    gap: 2px;
-  }
   .profile-editor.form-body {
     padding: 14px;
   }

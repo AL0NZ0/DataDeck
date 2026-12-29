@@ -428,43 +428,9 @@ kbd {
   margin-right: 2px;
 }
 .db-icon {
-  color: #2d73f0;
-  fill: #e9f2ff;
-  stroke-width: 1.9;
-}
-.db-icon.postgres {
-  color: #426d98;
-}
-.db-icon.mysql {
-  color: #0f8eaa;
-}
-.db-icon.clickhouse {
-  color: #c89000;
-  fill: #fff6d8;
-}
-.db-icon.doris {
-  color: #6f42c1;
-  fill: #f3edff;
-}
-.db-icon.kafka {
-  color: #4b5563;
-  fill: #eef2ff;
-}
-.db-icon.elasticsearch {
-  color: #0b8f87;
-  fill: #e3f9f6;
-}
-.db-icon.mongodb {
-  color: #169c5b;
-  fill: #e4f8ed;
-}
-.db-icon.rabbitmq {
-  color: #e5631b;
-  fill: #fff1e6;
-}
-.db-icon.rocketmq {
-  color: #5b4bd6;
-  fill: #ecebff;
+  display: block;
+  flex: none;
+  vertical-align: middle;
 }
 .dot {
   width: 8px;
@@ -1315,8 +1281,7 @@ dialog.wide {
   font-weight: 400;
   font-size: 14px;
 }
-.form-row,
-.engine-options {
+.form-row {
   display: grid;
   gap: 14px;
   grid-template-columns: 1fr 1fr;
@@ -1325,20 +1290,38 @@ dialog.wide {
   grid-template-columns: 1fr 120px;
 }
 .engine-options {
-  gap: 10px;
-  grid-template-columns: repeat(3, 1fr);
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .engine-options button {
+  justify-content: flex-start;
+  padding: 0 12px;
   border: 1px solid var(--line);
-  border-radius: 8px;
-  height: 47px;
-  gap: 6px;
+  border-radius: 9px;
+  min-height: 44px;
+  gap: 10px;
   font-size: 13.5px;
+  font-weight: 500;
 }
-.engine-options .selected {
-  background: #f5f9ff;
-  color: var(--blue);
+.engine-options button:not(:disabled):hover {
+  background: var(--soft);
+  border-color: #b8c8df;
+}
+.engine-options button[aria-pressed='true'],
+.engine-options button[aria-pressed='true']:not(:disabled):hover {
+  background: #f2f7ff;
+  color: #1a55c1;
   border-color: #75a3ff;
+  box-shadow: inset 0 0 0 0.5px #75a3ff;
+}
+.engine-selected {
+  margin-left: auto;
+  color: white;
+  background: var(--blue);
+  border-radius: 50%;
+  padding: 2px;
+  stroke-width: 3;
 }
 .password {
   position: relative;
@@ -1738,13 +1721,16 @@ dialog.wide {
     grid-template-columns: 1fr 86px;
   }
   .engine-options {
-    gap: 5px;
+    gap: 6px;
   }
   .engine-options button {
+    gap: 6px;
+    padding: 0 8px;
     font-size: 12px;
   }
-  .engine-options svg:last-child:not(:first-child) {
-    display: none;
+  .engine-options .db-icon {
+    width: 20px;
+    height: 20px;
   }
   .switches {
     gap: 17px;
@@ -1828,6 +1814,19 @@ dialog.wide {
   }
 }
 @media (max-width: 380px) {
+  .engine-options button {
+    padding: 0 6px;
+    gap: 4px;
+    font-size: 11.5px;
+  }
+  .engine-selected {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    width: 12px;
+    height: 12px;
+  }
+
   .toolbar .source-picker {
     max-width: 112px;
   }

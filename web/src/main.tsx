@@ -52,13 +52,12 @@ import { Editor, EditorHandle } from './Editor'
 import { Explorer } from './Explorer'
 import { SyncPage } from './SyncPage'
 import { InspectionPage } from './InspectionPage'
-import { AlertsPage } from './AlertsPage'
 import { Sources } from './Sources'
 import { LivePage } from './LivePage'
 import { ComparePage, CompareSelection } from './ComparePage'
 import { Results } from './Results'
 import { AutomationPage } from './AutomationPage'
-import { Changes, Draft } from './Changes'
+import type { Draft } from './Changes'
 import { QueryPlan } from './QueryPlan'
 import { DbIcon, Menu, Modal } from './ui'
 import {
@@ -83,6 +82,8 @@ import commands from './commands.json'
 import './style.css'
 import { LoginGate, TeamPage, Account, Identity } from './Team'
 
+const Changes = lazy(async () => ({ default: (await import('./Changes')).Changes }))
+const AlertsPage = lazy(async () => ({ default: (await import('./AlertsPage')).AlertsPage }))
 const BackupPage = lazy(async () => ({ default: (await import('./BackupPage')).BackupPage }))
 const OpsHome = lazy(async () => ({ default: (await import('./OpsHome')).OpsHome }))
 
@@ -845,12 +846,14 @@ function App({ identity }: { identity: Identity }) {
       )}
       {page === 'team' && <TeamPage user={identity} />}
       {page === 'changes' && (
-        <Changes
-          initialOrder={overviewItem}
-          sources={sources}
-          initial={draft}
-          clear={() => setDraft(undefined)}
-        />
+        <Suspense fallback={<p role="status">正在加载变更工单…</p>}>
+          <Changes
+            initialOrder={overviewItem}
+            sources={sources}
+            initial={draft}
+            clear={() => setDraft(undefined)}
+          />
+        </Suspense>
       )}
       {page === 'automation' && (
         <AutomationPage sources={sources} navigate={setPage} initialJob={automationJob} />
@@ -904,16 +907,18 @@ function App({ identity }: { identity: Identity }) {
         />
       )}
       {page === 'alerts' && (
-        <AlertsPage
-          initialRule={overviewItem}
-          initialSource={target}
-          sources={sources}
-          connect={() => setDialog('connect')}
-          monitor={(id) => {
-            setLiveSource(id)
-            setPage('live')
-          }}
-        />
+        <Suspense fallback={<p role="status">正在加载告警中心…</p>}>
+          <AlertsPage
+            initialRule={overviewItem}
+            initialSource={target}
+            sources={sources}
+            connect={() => setDialog('connect')}
+            monitor={(id) => {
+              setLiveSource(id)
+              setPage('live')
+            }}
+          />
+        </Suspense>
       )}
       {page === 'live' && (
         <LivePage

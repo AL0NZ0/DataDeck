@@ -1,11 +1,7 @@
 import { useEffect, useRef, useState, ReactNode } from 'react'
-import { Database, Layers, Search, X } from 'lucide-react'
-import { Kind } from './model'
+import { Search, X } from 'lucide-react'
+export { DbIcon } from './EngineMark'
 
-export function DbIcon({ kind, size = 17 }: { kind: Kind; size?: number }) {
-  if (kind === 'redis') return <Layers size={size} color="#E44545" />
-  return <Database size={size} className={'db-icon ' + kind} />
-}
 export function Modal({
   title,
   children,

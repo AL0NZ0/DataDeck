@@ -162,12 +162,12 @@ export function Connection({
       >
         <fieldset disabled={!!busy} className={'modal-body form-body ' + (persist ? 'profile-editor' : '')}>
           <div className="profile-core">
-            <div className="engine-options">
+            <div className="engine-options" role="group" aria-label="数据库和中间件类型">
               {(Object.keys(ports) as Config['kind'][]).map((kind) => (
                 <button
                   key={kind}
                   type="button"
-                  className={cfg.kind === kind ? 'selected' : ''}
+                  aria-pressed={cfg.kind === kind}
                   onClick={() => {
                     if (kind === cfg.kind) return
                     setKeep(false)
@@ -175,9 +175,9 @@ export function Connection({
                     update(newConnection(kind))
                   }}
                 >
-                  <DbIcon kind={kind} size={20} />
+                  <DbIcon kind={kind} size={23} />
                   {engines[kind]}
-                  {kind === cfg.kind && <Check size={15} />}
+                  {kind === cfg.kind && <Check className="engine-selected" size={15} aria-hidden="true" />}
                 </button>
               ))}
             </div>
