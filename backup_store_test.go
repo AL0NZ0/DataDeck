@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net/http"
@@ -56,6 +58,7 @@ func TestBackupStoreConfig(t *testing.T) {
 func TestBackupStoreSignedRoundTrip(t *testing.T) {
 	id := rand.Text()
 	payload := strings.Repeat("test\x00备份", 75000)
+	sum := sha256.Sum256([]byte(payload))
 	var writes, reads atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth := r.Header.Get("Authorization")
@@ -65,6 +68,9 @@ func TestBackupStoreSignedRoundTrip(t *testing.T) {
 		switch r.Method {
 		case "PUT":
 			writes.Add(1)
+			if r.Header.Get("X-Amz-Checksum-Sha256") != base64.StdEncoding.EncodeToString(sum[:]) {
+				t.Error("missing full archive checksum")
+			}
 			buf, err := io.ReadAll(r.Body)
 			if err != nil || r.Header.Get("If-None-Match") != "*" || r.ContentLength != int64(len(payload)) || string(buf) != payload {
 				t.Error("changed backup or missing upload condition")
@@ -94,10 +100,15 @@ func TestBackupStoreSignedRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if s.Put(ctx, "../unsafe", path) == nil || s.Get(ctx, "missing/bad.id", path) == nil {
+	if s.Put(ctx, backupEntry{ID: "../unsafe"}, nil) == nil || s.Get(ctx, "missing/bad.id", path) == nil {
 		t.Fatal("unsafe ID accepted")
 	}
-	if err := s.Put(ctx, id, path); err != nil {
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if err := s.Put(ctx, backupEntry{ID: id, SHA256: fmt.Sprintf("%x", sum)}, file); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, []byte("temp"), 0600); err != nil {
@@ -166,7 +177,12 @@ func TestBackupStoreSafeFailures(t *testing.T) {
 	if err := s.Get(canceled, rand.Text(), path); err == nil {
 		t.Fatal("canceled operation succeeded")
 	}
-	if err := s.Put(context.Background(), rand.Text(), dir); err == nil {
+	file, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if err := s.Put(context.Background(), backupEntry{ID: rand.Text(), SHA256: strings.Repeat("0", 64)}, file); err == nil {
 		t.Fatal("accepted non-regular file")
 	}
 }

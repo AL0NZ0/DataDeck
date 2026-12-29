@@ -5,6 +5,8 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -18,7 +20,7 @@ import (
 // Run with go test -tags=minio -race -count=1 -run '^TestBackupMinIO$' .
 // Use only a local, preloaded image. No existing bucket or credentials are used.
 func TestBackupMinIO(t *testing.T) {
-	const image = "quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z"
+	image := "quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z"
 	docker := func(args ...string) *exec.Cmd {
 		return exec.Command("docker", append([]string{"--context", "orbstack"}, args...)...)
 	}
@@ -27,7 +29,12 @@ func TestBackupMinIO(t *testing.T) {
 		t.Fatal("local OrbStack Unix socket required")
 	}
 	if err := docker("image", "inspect", image).Run(); err != nil {
-		t.Fatalf("preload %s on OrbStack before running the minio test", image)
+		// Same release, built locally from the pinned upstream Go module.
+		const sourceImage = "datadeck-test/minio:07c3a429bfed"
+		if docker("image", "inspect", sourceImage).Run() != nil {
+			t.Fatalf("preload %s or %s on OrbStack before running the minio test", image, sourceImage)
+		}
+		image = sourceImage
 	}
 	access, secret := rand.Text()[:16], rand.Text()
 	cmd := docker("run", "--detach", "--rm", "--pull=never", "--publish", "127.0.0.1::9000",
@@ -85,11 +92,21 @@ func TestBackupMinIO(t *testing.T) {
 		t.Fatal("missing local or remote copy")
 	}
 	entry := b.Backups[0]
+	if status := store.check(ctx, entry); status != checkVerified {
+		t.Fatalf("HEAD checksum verification: %s", status)
+	}
 	other := dir + "/different.ddbak"
 	if err := os.WriteFile(other, []byte("must never replace archive"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Put(ctx, entry.ID, other); err == nil || !strings.Contains(err.Error(), "HTTP 412") {
+	file, err := os.Open(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	conflict := entry
+	conflict.SHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte("must never replace archive")))
+	if err := store.Put(ctx, conflict, file); err == nil || !strings.Contains(err.Error(), "HTTP 412") {
 		t.Fatalf("expected conditional upload rejection, got %v", err)
 	}
 	if err := b.fileAction(entry.ID, "delete"); err != nil {

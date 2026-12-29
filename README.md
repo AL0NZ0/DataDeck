@@ -290,11 +290,11 @@ ClickHouse 与 SelectDB / Doris 不参与数据比对、修复和结构变更：
 
 默认目录为 `.datadeck/sync-7788.json.backups/`，随 `-sync-state` 路径变化，可用 `-backup-dir` 单独指定。新目录权限为 0700，文件为 0600，单目录只供一个服务实例使用。**归档压缩但未加密**，可包含业务数据、表结构和注释。使用受控加密存储，关注磁盘余量和目录访问权限。
 
-请将 `catalog.json` 与 `<ID>.ddbak` 成套保管，清单含校验值和远端副本记录。迁移时先停服务，在独立目录恢复可信清单和原名归档，再指定该目录启动。网页下载文件名多了 `datadeck-` 前缀，放回目录时去掉前缀。当前仅支持清单中已有的归档，不能从未知文件直接导入，也不会从桶里扫描并重建丢失的清单。
+请将 `catalog.json`、已有的 `restores.json` 与 `<ID>.ddbak` 成套保管，清单含校验值和远端副本记录。迁移时先停服务，在独立目录恢复可信清单和原名归档，再指定该目录启动。网页下载文件名多了 `datadeck-` 前缀，放回目录时去掉前缀。当前仅支持清单中已有的归档，不能从未知文件直接导入，也不会从桶里扫描并重建丢失的清单。
 
-对象存储默认关闭。需由服务进程环境提供 `DATADECK_S3_ENDPOINT`、`DATADECK_S3_BUCKET`、`DATADECK_S3_ACCESS_KEY`、`DATADECK_S3_SECRET_KEY`。可选 `DATADECK_S3_REGION`（默认 `us-east-1`）、`DATADECK_S3_PREFIX`（默认 `datadeck`）和 `DATADECK_S3_SESSION_TOKEN`。端点使用无路径的 HTTPS 根地址，仅回环允许 HTTP。使用路径式寻址，目标桶需支持条件写入，给指定前缀的读写权限即可。凭据不要写入仓库或命令历史。
+对象存储默认关闭。需由服务进程环境提供 `DATADECK_S3_ENDPOINT`、`DATADECK_S3_BUCKET`、`DATADECK_S3_ACCESS_KEY`、`DATADECK_S3_SECRET_KEY`。可选 `DATADECK_S3_REGION`（默认 `us-east-1`）、`DATADECK_S3_PREFIX`（默认 `datadeck`）和 `DATADECK_S3_SESSION_TOKEN`。端点使用无路径的 HTTPS 根地址，仅回环允许 HTTP。使用路径式寻址，目标桶需支持条件写入和 SHA-256 校验请求头。按指定前缀授予上传、读取与核验所需权限。凭据不要写入仓库或命令历史。
 
-勾选上传或手动上传前需核对数据外发授权。单个对象限 5 GiB，请求超时 30 分钟，键为 `<前缀>/<ID>.ddbak`，使用条件写入避免覆盖。上传失败保留本地文件。清理本地副本后可「取回本地」，校验通过再发布。远端对象不会由平台删除，需独立设置保留策略。变更桶或前缀前请先处理已有副本，取回使用当前服务配置。
+勾选上传或手动上传前需核对数据外发授权。单个对象限 5 GiB，请求超时 30 分钟，键为 `<前缀>/<ID>.ddbak`，使用条件写入避免覆盖。上传沿用核验过的文件句柄并携带完整 SHA-256，上传失败保留本地文件。清理本地副本后可「取回本地」，校验通过再发布。远端对象不会由平台删除，需独立设置保留策略。变更桶或前缀前请先处理已有副本，取回使用当前服务配置。
 
 ## DBA 巡检
 
@@ -376,7 +376,7 @@ Elasticsearch 工作台仅接受受控的只读命令，查看完整范围和解
 - `make compare-smoke` 使用独立临时服务验证数据和结构差异、取消和确认、保留目标独有行、明细与修复上限、任务跳转及移动端布局。集成测试覆盖 MySQL 8.4 和 PostgreSQL 16 同引擎与双向跨库修复。
 - `make monitor-smoke` 在独立实例中验证实际任务创建、运行、历史和筛选，再通过浏览器测试数据核对进度条、重试倒计时、告警回执和移动端布局。Go 测试还会用内存 SQLite 的实际写入批次与锁冲突验证实时进度、回滚、取消、重试及失败告警。
 - `make backup-smoke` 用独立示例库验证指定表归档、下载校验、恢复预览、取消、覆盖与建表、保护备份回滚和计划管理。`make integration` 验证 MySQL 与 PostgreSQL 同引擎恢复，包括时间、高精度数值、二进制、NULL、索引和注释。默认测试以本机模拟 S3 服务验证上传、取回和错误处理。
-- `make minio-integration` 是单独的兼容性测试，要求 OrbStack 已缓存 `quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z`。仅对回环地址上的临时桶执行上传、防覆盖和取回校验。当前环境缺少镜像，真实 MinIO 测试尚未跑通。
+- `make minio-integration` 在本机 OrbStack 用临时桶验证上传、HEAD 完整摘要、防覆盖和取回。优先使用已缓存的 `quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z`，也支持[从同一版本源码构建的本地镜像](deploy/MINIO_TEST.md)。测试不读取现有桶或外部凭据。
 - `make automation-smoke` 验证任务编辑、阈值、多表校验入口、移动端及关闭页面后的一分钟定时执行。`make changes-smoke` 覆盖预约执行。`make integration` 用临时实例验证 PostgreSQL 主备流复制及断链、MySQL 停止的复制通道。
 - `make inspection-smoke` 验证示例库只读巡检、筛选、报告导出、独立历史和计划启停。集成测试另覆盖多种外部引擎的临时实例。
 - [backup_archive.go](backup_archive.go) 管理快照和压缩文件，[backup_restore.go](backup_restore.go) 负责恢复确认与回读校验，[backup_service.go](backup_service.go) 管理计划和保留策略，[backup_store.go](backup_store.go) 处理对象存储副本。

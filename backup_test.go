@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -239,8 +240,8 @@ func TestFullSyncBackupGuard(t *testing.T) {
 
 type memoryBackupStore struct{ data []byte }
 
-func (s *memoryBackupStore) Put(ctx context.Context, id, path string) error {
-	data, err := os.ReadFile(path)
+func (s *memoryBackupStore) Put(ctx context.Context, e backupEntry, file *os.File) error {
+	data, err := io.ReadAll(file)
 	s.data = data
 	return err
 }

@@ -384,9 +384,11 @@ func (b *backupService) transfer(ctx context.Context, e backupEntry, kind string
 		if check != nil {
 			return check
 		}
+		// Send the same descriptor whose bytes passed the catalog check.
+		putErr := b.store.Put(ctx, e, f)
 		f.Close()
 		remote = pendingBackup(e.RemoteCheck)
-		if putErr := b.store.Put(ctx, e.ID, b.path(e.ID)); putErr != nil {
+		if putErr != nil {
 			err = fmt.Errorf("%w，已保留本地备份", putErr)
 		}
 	} else {

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -22,7 +24,7 @@ import (
 // Remote copies have an independent lifecycle. A local retention policy or
 // delete action must never turn into a DeleteObject call.
 type backupStore interface {
-	Put(ctx context.Context, id, path string) error
+	Put(ctx context.Context, entry backupEntry, file *os.File) error
 	Get(ctx context.Context, id, path string) error
 }
 
@@ -112,22 +114,21 @@ func storeError(op string, err error) error {
 	}
 }
 
-func (s *s3BackupStore) Put(ctx context.Context, id, path string) error {
-	key, err := s.key(id)
+func (s *s3BackupStore) Put(ctx context.Context, entry backupEntry, file *os.File) error {
+	key, err := s.key(entry.ID)
 	if err != nil {
 		return err
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return errors.New("无法读取本地备份")
+	digest, err := hex.DecodeString(entry.SHA256)
+	if err != nil || len(digest) != 32 {
+		return errArchive
 	}
-	defer f.Close()
-	info, err := f.Stat()
+	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxBackupObject {
 		return errors.New("S3 单次上传仅支持非空且不超过 5 GiB 的备份文件")
 	}
 	_, err = s.client.PutObject(ctx, &s3.PutObjectInput{
-		Bucket: &s.bucket, Key: key, Body: f, ContentLength: aws.Int64(info.Size()),
+		Bucket: &s.bucket, Key: key, Body: file, ChecksumSHA256: aws.String(base64.StdEncoding.EncodeToString(digest)), ContentLength: aws.Int64(info.Size()),
 		ContentType: aws.String("application/octet-stream"), IfNoneMatch: aws.String("*"),
 	})
 	if err != nil {
