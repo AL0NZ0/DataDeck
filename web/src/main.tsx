@@ -15,6 +15,7 @@ import {
   CircleAlert,
   ClipboardCheck,
   CalendarClock,
+  CalendarDays,
   Database,
   Eraser,
   FileCode2,
@@ -85,6 +86,8 @@ import { LoginGate, TeamPage, Account, Identity } from './Team'
 
 const OpsHome = lazy(async () => ({ default: (await import('./OpsHome')).OpsHome }))
 
+const ScheduleCenter = lazy(() => import('./ScheduleCenter'))
+
 const isCommandKind = (kind?: Source['kind']) => !!kind && !supports(kind, 'sql')
 
 const navigation = [
@@ -94,6 +97,7 @@ const navigation = [
   ['team', '团队权限', ShieldCheck],
   ['live', '实时监控', RadioTower],
   ['alerts', '告警中心', Bell],
+  ['schedules', '调度总览', CalendarDays],
   ['automation', '自动化', CalendarClock],
   ['changes', '变更工单', ClipboardCheck],
   ['sync', '数据同步', ArrowRightLeft],
@@ -108,6 +112,7 @@ type Dialog = 'settings' | 'keys' | 'connect' | 'rename' | 'favorite' | 'clear' 
 type Confirmation = { tab: Tab; src: Source; text: string; token: string }
 
 function hashPage(): Page {
+  if (location.hash === '#schedules') return 'schedules'
   if (location.hash === '#overview') return 'overview'
   if (location.hash === '#team') return 'team'
   if (location.hash === '#automation') return 'automation'
@@ -125,7 +130,7 @@ function App({ identity }: { identity: Identity }) {
   const [page, setPage] = useState<Page>(hashPage)
   const [focus, focusItem] = useState<{ page: Page; id?: string }>()
   const overviewItem = focus?.page === page ? focus.id : undefined
-  const [workStarted, startWork] = useState(page !== 'overview')
+  const [workStarted, startWork] = useState(page !== 'overview' && page !== 'schedules')
   const [draft, setDraft] = useState<Draft>()
   const [target, setTarget] = useState('')
   const [liveSource, setLiveSource] = useState('')
@@ -152,6 +157,7 @@ function App({ identity }: { identity: Identity }) {
     window.addEventListener('resize', showActive)
     if (
       page === 'overview' ||
+      page === 'schedules' ||
       page === 'team' ||
       page === 'sources' ||
       page === 'changes' ||
@@ -531,7 +537,9 @@ function App({ identity }: { identity: Identity }) {
         <nav>
           {navigation
             .filter(
-              ([k]) => (k !== 'team' || identity.enabled) && (k !== 'overview' || identity.role === 'admin'),
+              ([k]) =>
+                (k !== 'team' || identity.enabled) &&
+                (!['overview', 'schedules'].includes(k) || identity.role === 'admin'),
             )
             .map(([key, label, Icon]) => (
               <button
@@ -814,6 +822,22 @@ function App({ identity }: { identity: Identity }) {
               setTarget('')
               focusItem({ page: where, id })
               if (where === 'live') setLiveSource(id ?? '')
+              setPage(where)
+            }}
+          />
+        </Suspense>
+      )}
+      {page === 'schedules' && identity.role === 'admin' && (
+        <Suspense fallback={<p role="status">正在加载调度总览…</p>}>
+          <ScheduleCenter
+            open={(where, id) => {
+              if (where === 'inspection' && !sources.some((s) => s.id === id)) {
+                toast('巡检连接已变化，请刷新调度总览')
+                return
+              }
+              setTarget(where === 'inspection' ? id : '')
+              if (where === 'automation') setAutomationJob(id)
+              focusItem({ page: where, id })
               setPage(where)
             }}
           />

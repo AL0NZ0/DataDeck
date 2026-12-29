@@ -1,0 +1,108 @@
+.schedule-center .page-inner {
+  max-width: 1260px;
+}
+.schedule-summary,
+.schedule-summary > div,
+.schedule-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.schedule-summary {
+  background: white;
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font-size: 13px;
+}
+.schedule-summary > div {
+  gap: 6px;
+  color: var(--ink);
+}
+.schedule-summary svg {
+  color: var(--blue);
+}
+.schedule-summary span {
+  margin-left: auto;
+  color: var(--secondary);
+}
+.schedule-summary button[aria-pressed='true'],
+.schedule-status [data-state='review'] {
+  background: #fff1d8;
+  color: #91500d;
+}
+.schedule-filters {
+  margin: 22px 0 12px;
+}
+.schedule-filters .search {
+  flex: 1 1 250px;
+  min-width: 0;
+}
+.schedule-filters select {
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 8px;
+  color: var(--text);
+}
+.schedule-row {
+  display: grid;
+  gap: 20px;
+  align-items: center;
+  grid-template-columns: minmax(0, 1.2fr) 162px minmax(0, 1fr) auto;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.schedule-row > div {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  min-width: 0;
+}
+.schedule-row small {
+  font-size: 12px;
+  color: var(--secondary);
+}
+.schedule-time {
+  font-variant-numeric: tabular-nums;
+}
+.schedule-status span {
+  background: var(--soft);
+  border-radius: 5px;
+  font-size: 12px;
+  padding: 3px 8px;
+}
+.schedule-status [data-state='enabled'] {
+  background: var(--pale);
+  color: var(--blue);
+}
+.schedule-status [data-state='running'] {
+  color: var(--green);
+}
+.schedule-status button.plain {
+  min-width: 0;
+  white-space: normal;
+  text-align: left;
+  color: #98530b;
+  font-size: 12px;
+  padding: 0;
+}
+@media (max-width: 860px) {
+  .schedule-row {
+    grid-template-columns: minmax(0, 1fr) 162px;
+    padding: 16px;
+    gap: 14px;
+  }
+  .schedule-row > button {
+    justify-self: start;
+  }
+  .schedule-summary span {
+    margin-left: 0;
+  }
+}
+@media (max-width: 560px) {
+  .schedule-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

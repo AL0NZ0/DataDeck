@@ -172,6 +172,7 @@ func handler(h *hub) http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc("GET /api/schedules", h.schedulesHTTP)
 	mux.HandleFunc("GET /api/live/{source}", liveHandler(h))
 	mux.HandleFunc("GET /api/diagnostics/{source}/{view}", diagnosticHandler(h))
 	if h.automation != nil {
