@@ -75,6 +75,7 @@ async function dashboard(page, origin) {
   const { id: job } = await sync.json()
   const now = '2026-01-08T00:00:00Z'
   const rule = { source: 'shop_demo', sourceName: '合成实例', enabled: true, fired: now, last: now }
+  const verified = { status: 'verified', checkedAt: now, verifiedAt: now }
   const plan = { sourceName: '同名实例', enabled: true, at: '01:00' }
   const fixtures = {
     alerts: {
@@ -105,16 +106,21 @@ async function dashboard(page, origin) {
     },
     backups: {
       serverTime: now,
+      store: { configured: true },
       plans: [
         { ...plan, id: 'stale' },
         { ...plan, id: 'fresh' },
         { ...plan, id: 'new' },
         { ...plan, id: 'paused', enabled: false },
+        { ...plan, id: 'legacy' },
       ],
       backups: [
-        { planId: 'stale', local: true, created: '2026-01-06T23:00:00Z' },
-        { planId: 'fresh', remote: true, created: '2026-01-07T00:00:00Z' },
-        { planId: 'stale', local: false, remote: false, created: now },
+        { planId: 'stale', local: true, localCheck: verified, created: '2026-01-06T23:00:00Z' },
+        { planId: 'fresh', remote: true, remoteCheck: verified, created: '2026-01-07T00:00:00Z' },
+        { planId: 'stale', local: true, localCheck: { status: 'missing' }, created: now },
+        { planId: 'stale', local: true, localCheck: { status: 'corrupt' }, created: now },
+        { planId: 'stale', remote: true, remoteCheck: { status: 'unchecked' }, created: now },
+        { planId: 'legacy', local: true, created: now },
         { sourceName: '同名实例', local: true, created: now },
       ],
     },
@@ -159,6 +165,10 @@ async function dashboard(page, origin) {
   await section('同步失败').getByText('待核实', { exact: true }).waitFor()
   await section('同步失败').getByText('已核实', { exact: true }).waitFor()
   await section('备份过期').getByText('待首备').waitFor()
+  await section('备份过期').getByText('待核验').waitFor()
+  await section('备份过期')
+    .getByText(/2 个计划没有已核验的归档/)
+    .waitFor()
   await section('备份过期')
     .getByText(/25 小时/)
     .waitFor()

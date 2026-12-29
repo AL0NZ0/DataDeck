@@ -51,7 +51,6 @@ import {
 import { Editor, EditorHandle } from './Editor'
 import { Explorer } from './Explorer'
 import { SyncPage } from './SyncPage'
-import { BackupPage } from './BackupPage'
 import { InspectionPage } from './InspectionPage'
 import { AlertsPage } from './AlertsPage'
 import { Sources } from './Sources'
@@ -84,6 +83,7 @@ import commands from './commands.json'
 import './style.css'
 import { LoginGate, TeamPage, Account, Identity } from './Team'
 
+const BackupPage = lazy(async () => ({ default: (await import('./BackupPage')).BackupPage }))
 const OpsHome = lazy(async () => ({ default: (await import('./OpsHome')).OpsHome }))
 
 const ScheduleCenter = lazy(() => import('./ScheduleCenter'))
@@ -884,14 +884,16 @@ function App({ identity }: { identity: Identity }) {
         />
       )}
       {page === 'backup' && (
-        <BackupPage
-          initialPlan={overviewItem}
-          initialSource={target}
-          sources={sources}
-          refreshSchema={(id) => refresh(id, true)}
-          connect={() => setDialog('connect')}
-          toast={toast}
-        />
+        <Suspense fallback={<p role="status">正在加载备份与恢复…</p>}>
+          <BackupPage
+            initialPlan={overviewItem}
+            initialSource={target}
+            sources={sources}
+            refreshSchema={(id) => refresh(id, true)}
+            connect={() => setDialog('connect')}
+            toast={toast}
+          />
+        </Suspense>
       )}
       {page === 'inspection' && (
         <InspectionPage

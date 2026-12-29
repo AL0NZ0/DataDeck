@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"time"
 )
 
@@ -49,7 +50,8 @@ func (b *backupService) fileAction(id, action string) error {
 			return errors.New("文件已上传或本地备份缺失")
 		}
 	case "fetch":
-		if e.Local || !e.Remote {
+		_, err := os.Lstat(b.path(id))
+		if !errors.Is(err, os.ErrNotExist) || !e.Remote {
 			return errors.New("文件已在本地或远端副本缺失")
 		}
 		label = "下载"

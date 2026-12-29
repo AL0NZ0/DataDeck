@@ -34,6 +34,29 @@ export interface BackupSpec extends Scope {
   at?: string
   keep?: number
 }
+const checkLabels = {
+  verified: '已核验',
+  missing: '缺失',
+  corrupt: '损坏',
+  unknown: '状态未知',
+  unchecked: '未核验',
+}
+type BackupCheck = { status: keyof typeof checkLabels; checkedAt?: string; verifiedAt?: string }
+function checkFailed(check?: BackupCheck) {
+  return check?.status === 'missing' || check?.status === 'corrupt' || check?.status === 'unknown'
+}
+function checkClass(check?: BackupCheck) {
+  return checkFailed(check) ? 'error' : check?.status === 'verified' ? 'success' : ''
+}
+function CheckDetails({ name, check }: { name: string; check?: BackupCheck }) {
+  return (
+    <code>
+      {name} · 最近检查 {check?.checkedAt ? formatTime(check.checkedAt) : '待检查'} · 最近核验通过{' '}
+      {check?.verifiedAt ? formatTime(check.verifiedAt) : '暂无'}
+    </code>
+  )
+}
+
 export interface Backup extends Scope {
   id: string
   planId?: string
@@ -48,6 +71,8 @@ export interface Backup extends Scope {
   sha256: string
   local: boolean
   remote: boolean
+  localCheck?: BackupCheck
+  remoteCheck?: BackupCheck
   remoteError?: string
 }
 interface Plan extends BackupSpec {
@@ -74,6 +99,7 @@ export interface BackupState {
   last?: { kind: string; at: string; error?: string; message?: string }
   serverTime: string
   protectWrites: boolean
+  checkSaveFailed?: boolean
 }
 
 type Question = { title: string; text: string; action: string; danger?: boolean }
@@ -131,6 +157,8 @@ function FileRow({
   download,
 }: RowActions & { item: Backup; restore: () => void; download: () => void }) {
   const path = 'backups/' + b.id
+  const missing = b.localCheck?.status === 'missing'
+  const unavailable = busy || checkFailed(b.localCheck)
   const title = b.sourceName + ' · ' + formatTime(b.created) + ' · ' + b.id
   return (
     <article className="backup-file">
@@ -165,23 +193,32 @@ function FileRow({
           </span>
         </div>
         <div className="backup-placement">
-          <span>
+          <span className={checkClass(b.localCheck)}>
             <HardDrive size={14} />
-            {b.local ? '已保存在本机' : '本地已清理'}
+            {b.local ? '本地' + checkLabels[b.localCheck?.status ?? 'unchecked'] : '本地已清理'}
           </span>
-          <span className={b.remote ? 'success' : b.remoteError ? 'error' : ''}>
+          <span className={b.remote ? checkClass(b.remoteCheck) : b.remoteError ? 'error' : ''}>
             <CloudUpload size={14} />
-            {b.remote ? '已上传副本' : b.remoteError ? '上传失败' : '无远端副本'}
+            {b.remote
+              ? '远端' + checkLabels[b.remoteCheck?.status ?? 'unchecked']
+              : b.remoteError
+                ? '上传失败'
+                : '无远端副本'}
           </span>
         </div>
         <div className="backup-actions">
-          {b.local ? (
+          {b.local && !(missing && b.remote) ? (
             <>
-              <button className="outline" disabled={busy} onClick={restore}>
+              <button className="outline" disabled={unavailable} onClick={restore}>
                 <RotateCcw size={14} />
                 恢复
               </button>
-              <button className="plain" title="下载未加密的 .ddbak 归档" disabled={busy} onClick={download}>
+              <button
+                className="plain"
+                title="下载未加密的 .ddbak 归档"
+                disabled={unavailable}
+                onClick={download}
+              >
                 <Download size={14} />
                 下载
               </button>
@@ -189,7 +226,7 @@ function FileRow({
                 <button
                   className="icon"
                   title="上传到 S3 / MinIO"
-                  disabled={busy}
+                  disabled={unavailable}
                   onClick={() =>
                     act({
                       path: path + '/upload',
@@ -220,7 +257,9 @@ function FileRow({
                         title +
                         '。' +
                         (b.remote
-                          ? '仅删除本机归档，远端副本和清单保留。'
+                          ? b.remoteCheck?.status === 'verified'
+                            ? '仅删除本机归档，远端副本和清单保留。'
+                            : '远端副本未通过核验。删除本机归档后可能无法恢复，请确认已有其他可用副本。'
                           : '当前没有远端副本，删除本机归档后将无法从这里恢复。'),
                       action: '确认删除',
                       danger: true,
@@ -255,6 +294,11 @@ function FileRow({
         </div>
         <code>文件　{b.id}.ddbak</code>
         <code>SHA-256　{b.sha256}</code>
+        {b.local && <CheckDetails name="本地" check={b.localCheck} />}
+        {b.remote && <CheckDetails name="远端" check={b.remoteCheck} />}
+        {b.remote && b.remoteCheck?.status === 'unchecked' && b.remoteCheck.checkedAt && (
+          <p>对象存储未返回完整 SHA-256。取回时会校验归档内容。</p>
+        )}
       </details>
     </article>
   )
@@ -417,7 +461,13 @@ export function BackupPage({
   const busy = sending || !!active
   const files = state?.backups || []
   const schedules = state?.plans || []
-  const local = files.filter((f) => f.local)
+  const local = files.filter((f) => f.local && f.localCheck?.status === 'verified')
+  const damaged = files.filter((f) => checkFailed(f.localCheck) || checkFailed(f.remoteCheck)).length
+  const pending = files.filter(
+    (f) =>
+      (f.local && (!f.localCheck || f.localCheck.status === 'unchecked')) ||
+      (f.remote && (!f.remoteCheck || f.remoteCheck.status === 'unchecked')),
+  ).length
   const search = query.trim().toLowerCase()
   const matches = (f: Plan | Backup) =>
     !search ||
@@ -494,7 +544,7 @@ export function BackupPage({
             <h1>备份与恢复</h1>
             <p>
               {state
-                ? '本机 ' +
+                ? '本机已核验 ' +
                   local.length +
                   ' 份 · ' +
                   size(local.reduce((n, f) => n + f.bytes, 0)) +
@@ -578,6 +628,22 @@ export function BackupPage({
                   {formatTime(state.last.at)}　{state.last.error || state.last.message || '执行完成'}
                 </div>
               )
+            )}
+            {state.checkSaveFailed && (
+              <div className="query-error" role="alert">
+                核验结果未能落盘，请检查备份目录权限和可用空间。
+              </div>
+            )}
+            {damaged > 0 && (
+              <div className="query-error" role="alert">
+                {damaged}{' '}
+                份归档存在缺失、损坏或状态未知的副本。请核对存储位置与权限，确认可恢复后再清理其他副本。
+              </div>
+            )}
+            {pending > 0 && (
+              <div className="warning" role="status">
+                {pending} 份归档有未核验的副本。后台按批检查，未取得完整 SHA-256 的远端副本不计入可用归档。
+              </div>
             )}
             <div className="sync-card backup-index">
               <div className="backup-tabs">

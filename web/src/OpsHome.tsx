@@ -46,7 +46,7 @@ const panels = [
     title: '备份过期',
     unit: '个计划',
     icon: Archive,
-    hint: '每日计划的最新归档超过 24 小时',
+    hint: '每日计划的最新已核验归档超过 24 小时',
   },
   {
     page: 'changes',
@@ -157,7 +157,7 @@ export function OpsHome({ sources, open }: Props) {
         <p className="ops-help">
           慢查询统计 MySQL、PostgreSQL
           历史采样中符合阈值的全部指纹，平均耗时按调用次数加权。未连接这两类实例时单独展示 SQLite 示例。
-          备份仅核对启用计划的归档清单，未验证可恢复性。
+          备份按启用计划统计，仅计入本地或远端 SHA-256 核验通过的归档。文件核验不能代替恢复演练。
         </p>
       </div>
     </main>

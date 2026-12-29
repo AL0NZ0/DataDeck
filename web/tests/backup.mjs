@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
@@ -105,9 +105,13 @@ try {
   assert.equal(file.trigger, 'manual')
   assert.equal(file.scope, 'selected')
   assert.equal(file.remote, false)
+  assert.equal(file.localCheck.status, 'verified')
+  assert(Number.isFinite(Date.parse(file.localCheck.verifiedAt)))
+  await files.getByText('本地已核验', { exact: true }).waitFor()
   assert.equal(file.rows, sourceProducts.length + sourceInventory.length)
   assert.deepEqual(file.tables.map((t) => t.name).sort(), ['inventory', 'products'])
   await files.locator('summary').click()
+  await files.getByText(/最近核验通过 \d{4}/).waitFor()
   await shot('desktop')
   const [download] = await Promise.all([page.waitForEvent('download'), button('下载').click()])
   const blob = await readFile(await download.path())
@@ -164,6 +168,7 @@ try {
     assert.equal(state.backups.length, expected)
     assert(!state.active && !state.last.error)
     assert.equal(state.backups[0].trigger, 'safety')
+    assert.equal(state.backups[0].localCheck.status, 'verified')
     assert.deepEqual(
       state.backups[0].tables.map((t) => t.name),
       ['products'],
@@ -218,6 +223,18 @@ try {
   assert.equal(after.backups.length, 2)
   assert(!after.backups.some((b) => b.id === file.id))
   await assert.rejects(readFile(join(archives, file.id + '.ddbak')), { code: 'ENOENT' })
+  // External loss must invalidate the earlier successful capture on refresh.
+  await rm(join(archives, after.backups[0].id + '.ddbak'))
+  await writeFile(join(archives, after.backups[1].id + '.ddbak'), 'truncated')
+  await page.reload()
+  await page.getByRole('alert').filter({ hasText: '2 份归档存在缺失' }).waitFor()
+  await files.first().getByText('本地缺失', { exact: true }).waitFor()
+  await files.last().getByText('本地损坏', { exact: true }).waitFor()
+  for (const row of [files.first(), files.last()]) {
+    assert(await row.getByRole('button', { name: '恢复' }).isDisabled())
+    assert(await row.getByRole('button', { name: '下载' }).isDisabled())
+  }
+  await shot('integrity-mobile')
   assert.deepEqual(errors, [])
   console.log('OK: protection switch, scheduling, pause, resume, delete, desktop and mobile')
 } finally {

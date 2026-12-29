@@ -63,11 +63,13 @@ type backupService struct {
 	store      backupStore
 	storeIssue string
 	backupCatalog
-	active  *backupOperation
-	tickets map[string]restoreTicket
-	ctx     context.Context
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
+	checkIndex      int
+	checkSaveFailed bool
+	active          *backupOperation
+	tickets         map[string]restoreTicket
+	ctx             context.Context
+	cancel          context.CancelFunc
+	wg              sync.WaitGroup
 }
 
 var archiveID = regexp.MustCompile(`^[A-Z2-7]{26,64}$`)
@@ -88,9 +90,11 @@ func newBackupService(h *hub, dir string) (*backupService, error) {
 			if !archiveID.MatchString(e.ID) || len(e.SHA256) != 64 || e.Bytes < 1 {
 				return nil, errors.New("备份清单含无效文件记录")
 			}
-			_, err := os.Stat(b.path(e.ID))
-			if os.IsNotExist(err) && e.Remote {
-				b.Backups[i].Local = false
+			if e.Local {
+				b.Backups[i].LocalCheck = pendingBackup(e.LocalCheck)
+			}
+			if e.Remote {
+				b.Backups[i].RemoteCheck = pendingBackup(e.RemoteCheck)
 			}
 		}
 		for i := range b.Plans {
@@ -107,7 +111,8 @@ func newBackupService(h *hub, dir string) (*backupService, error) {
 	}
 	b.ctx, b.cancel = context.WithCancel(context.Background())
 	h.backups = b
-	b.wg.Add(1)
+	b.wg.Add(2)
+	go b.checkLoop()
 	go func() {
 		defer b.wg.Done()
 		t := time.NewTicker(5 * time.Second)
@@ -187,7 +192,6 @@ func (b *backupService) disconnect(id string) error {
 }
 func (b *backupService) snapshot() any {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	catalog := b.backupCatalog
 	catalog.Backups = slices.Clone(b.Backups)
 	catalog.Plans = slices.Clone(b.Plans)
@@ -203,12 +207,27 @@ func (b *backupService) snapshot() any {
 		a := *b.active
 		active = &a
 	}
+	configured, issue, failed := b.store != nil, b.storeIssue, b.checkSaveFailed
+	b.mu.Unlock()
+	now := time.Now()
+	for i, e := range catalog.Backups {
+		if e.Local {
+			catalog.Backups[i].LocalCheck = b.localCheck(e, now)
+		}
+		if e.Remote {
+			catalog.Backups[i].RemoteCheck = e.RemoteCheck.current(now)
+			if !configured {
+				catalog.Backups[i].RemoteCheck = checkedBackup(e.RemoteCheck, checkUnknown, nil)
+			}
+		}
+	}
 	return struct {
 		backupCatalog
-		Active     *backupOperation `json:"active,omitempty"`
-		Store      map[string]any   `json:"store"`
-		ServerTime time.Time        `json:"serverTime"`
-	}{catalog, active, map[string]any{"configured": b.store != nil, "error": b.storeIssue}, time.Now()}
+		CheckSaveFailed bool             `json:"checkSaveFailed,omitempty"`
+		Active          *backupOperation `json:"active,omitempty"`
+		Store           map[string]any   `json:"store"`
+		ServerTime      time.Time        `json:"serverTime"`
+	}{catalog, failed, active, map[string]any{"configured": configured, "error": issue}, now}
 }
 
 func (b *backupService) reserve(op backupOperation) error {
@@ -329,6 +348,7 @@ func (b *backupService) eraseLocal(id string) error {
 	old := slices.Clone(b.Backups)
 	if e.Remote {
 		b.Backups[i].Local = false
+		b.Backups[i].LocalCheck = nil
 	} else {
 		b.Backups = slices.Delete(b.Backups, i, i+1)
 	}
@@ -349,12 +369,14 @@ func (b *backupService) transfer(ctx context.Context, e backupEntry, kind string
 		return errors.New("对象存储未配置")
 	}
 	var err error
+	var local, remote *backupCheck
 	if kind == "upload" {
 		f, check := verifyBackup(ctx, b.path(e.ID), e)
 		if check != nil {
 			return check
 		}
 		f.Close()
+		remote = pendingBackup(e.RemoteCheck)
 		if putErr := b.store.Put(ctx, e.ID, b.path(e.ID)); putErr != nil {
 			err = fmt.Errorf("%w，已保留本地备份", putErr)
 		}
@@ -367,14 +389,18 @@ func (b *backupService) transfer(ctx context.Context, e backupEntry, kind string
 		defer os.Remove(temp.Name())
 		if getErr := b.store.Get(ctx, e.ID, temp.Name()); getErr != nil {
 			err = getErr
+			remote = checkedBackup(e.RemoteCheck, checkUnknown, nil)
 		} else {
-			f, check := verifyBackup(ctx, temp.Name(), e)
-			if check != nil {
-				err = check
-			} else {
+			var f *os.File
+			f, remote, err = inspectBackup(ctx, temp.Name(), e, e.RemoteCheck)
+			if err == nil {
 				f.Close()
-				if os.Chmod(temp.Name(), 0600) != nil || os.Rename(temp.Name(), b.path(e.ID)) != nil {
+				// The missing file may have been restored externally during
+				// the download. Publish without replacing an existing path.
+				if os.Chmod(temp.Name(), 0600) != nil || os.Link(temp.Name(), b.path(e.ID)) != nil {
 					err = errBackupDisk
+				} else {
+					local = remote
 				}
 			}
 		}
@@ -391,6 +417,12 @@ func (b *backupService) transfer(ctx context.Context, e backupEntry, kind string
 		b.Backups[i].Local = true
 		b.Backups[i].Remote = true
 		b.Backups[i].RemoteError = ""
+		if local != nil {
+			b.Backups[i].LocalCheck = local
+		}
+	}
+	if b.Backups[i].Remote {
+		b.Backups[i].RemoteCheck = remote
 	}
 	if b.save() != nil {
 		return errBackupState

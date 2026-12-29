@@ -40,6 +40,8 @@ type backupEntry struct {
 	SHA256      string        `json:"sha256"`
 	Local       bool          `json:"local"`
 	Remote      bool          `json:"remote"`
+	LocalCheck  *backupCheck  `json:"localCheck,omitempty"`
+	RemoteCheck *backupCheck  `json:"remoteCheck,omitempty"`
 	RemoteError string        `json:"remoteError,omitempty"`
 }
 type archiveTable struct {
@@ -344,10 +346,11 @@ func (b *backupService) archive(ctx context.Context, src *source, req backupRequ
 	if ctx.Err() != nil {
 		return empty, errors.New("备份已取消")
 	}
-	verified, err := verifyBackup(ctx, file.Name(), info)
+	verified, check, err := inspectBackup(ctx, file.Name(), info, nil)
 	if err != nil {
 		return empty, err
 	}
+	info.LocalCheck = check
 	verified.Close()
 	if os.Rename(file.Name(), b.path(info.ID)) != nil {
 		return empty, errBackupDisk
@@ -362,36 +365,55 @@ func sameShape(a, b ddlShape) bool {
 }
 
 func verifyBackup(ctx context.Context, path string, entry backupEntry) (*os.File, error) {
+	f, _, err := inspectBackup(ctx, path, entry, nil)
+	return f, err
+}
+
+// Check the same file descriptor we will serve or restore. Only a known
+// length or checksum mismatch is corruption. I/O errors remain unknown.
+func inspectBackup(ctx context.Context, path string, entry backupEntry, previous *backupCheck) (*os.File, *backupCheck, error) {
+	info, status := archiveMetadata(path, entry.Bytes)
+	if status != "" {
+		return nil, checkedBackup(previous, status, info), errArchive
+	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, errArchive
+		return nil, checkedBackup(previous, checkUnknown, info), errArchive
+	}
+	fail := func(status string) (*os.File, *backupCheck, error) {
+		f.Close()
+		if err := ctx.Err(); err != nil {
+			return nil, checkedBackup(previous, checkUnknown, info), err
+		}
+		return nil, checkedBackup(previous, status, info), errArchive
 	}
 	sum := sha256.New()
 	buf := make([]byte, 128<<10)
+	reader := io.LimitReader(f, entry.Bytes)
 	for {
 		if ctx.Err() != nil {
-			f.Close()
-			return nil, ctx.Err()
+			return fail(checkUnknown)
 		}
-		n, err := f.Read(buf)
+		n, err := reader.Read(buf)
 		sum.Write(buf[:n])
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			f.Close()
-			return nil, errArchive
+			return fail(checkUnknown)
 		}
 	}
+	after, err := f.Stat()
+	if err != nil || !sameArchiveFile(info, after) {
+		return fail(checkUnknown)
+	}
 	if fmt.Sprintf("%x", sum.Sum(nil)) != entry.SHA256 {
-		f.Close()
-		return nil, errArchive
+		return fail(checkCorrupt)
 	}
 	if _, err = f.Seek(0, 0); err != nil {
-		f.Close()
-		return nil, errArchive
+		return fail(checkUnknown)
 	}
-	return f, nil
+	return f, checkedBackup(previous, checkVerified, info), nil
 }
 
 func openArchive(ctx context.Context, path string, entry backupEntry) (*os.File, *zip.Reader, archiveManifest, error) {

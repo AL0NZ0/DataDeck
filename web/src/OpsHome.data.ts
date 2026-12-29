@@ -67,15 +67,24 @@ export function syncSummary({ jobs }: Snapshot): Summary {
   }
 }
 
-export function backupSummary({ plans, backups, serverTime }: BackupState): Summary {
+export function backupSummary({ plans, backups, serverTime, store, checkSaveFailed }: BackupState): Summary {
   const now = Date.parse(serverTime)
   if (!Number.isFinite(now)) throw new Error('无法判断备份时间')
   // Names are mutable and manual backups may cover a different set of tables.
   const latest = new Map<string, number>()
+  const pending = new Set<string>()
+  const damaged = new Set<string>()
   for (const b of backups) {
-    if (!b.planId || (!b.local && !b.remote)) continue
+    if (!b.planId) continue
     const created = Date.parse(b.created)
-    if (created <= now && created > (latest.get(b.planId) ?? 0)) latest.set(b.planId, created)
+    if (!(created > 0 && created <= now)) continue
+    const statuses = [
+      ...(b.local ? [b.localCheck?.status] : []),
+      ...(b.remote ? [store?.configured ? b.remoteCheck?.status : 'unknown'] : []),
+    ]
+    if (statuses.some((s) => s === 'missing' || s === 'corrupt' || s === 'unknown')) damaged.add(b.planId)
+    if (statuses.some((s) => !s || s === 'unchecked')) pending.add(b.planId)
+    if (statuses.includes('verified') && created > (latest.get(b.planId) ?? 0)) latest.set(b.planId, created)
   }
   const enabled = plans.filter((p) => p.enabled)
   const expired: OverviewItem[] = []
@@ -84,29 +93,31 @@ export function backupSummary({ plans, backups, serverTime }: BackupState): Summ
   for (const p of enabled) {
     const last = latest.get(p.id)
     const row = { id: p.id, name: p.sourceName, detail: '每天 ' + p.at }
+    const issue = damaged.has(p.id) ? '副本异常' : pending.has(p.id) ? '待核验' : undefined
     if (!last) {
       absent++
-      other.push({ ...row, status: p.error ? '执行失败' : p.last ? '无可用归档' : '待首备' })
+      other.push({ ...row, status: p.error ? '执行失败' : (issue ?? (p.last ? '无可用归档' : '待首备')) })
     } else if (now - last > 24 * 3600000) {
       expired.push({
         ...row,
         detail: '距上次归档 ' + Math.floor((now - last) / 3600000) + ' 小时',
         status: '过期',
       })
-    } else if (p.error) {
-      other.push({ ...row, status: '执行失败' })
+    } else if (p.error || issue) {
+      other.push({ ...row, status: p.error ? '执行失败' : issue! })
     }
   }
   return {
     count: enabled.length > absent ? expired.length : undefined,
     items: [...expired, ...other],
     note: [
-      absent && `${absent} 个计划没有可用归档`,
+      checkSaveFailed && '核验结果未能落盘',
+      absent && `${absent} 个计划没有已核验的归档`,
       plans.length > enabled.length && `${plans.length - enabled.length} 个已暂停`,
     ]
       .filter(Boolean)
       .join(' · '),
-    empty: enabled.length ? '已有归档均在 24 小时内' : '暂无启用的每日计划',
+    empty: enabled.length ? '各计划在 24 小时内均有已核验归档' : '暂无启用的每日计划',
   }
 }
 
