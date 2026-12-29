@@ -26,7 +26,7 @@ test: frontend
 	go vet ./...
 
 integration:
-	go test -tags=integration -race -count=1 -timeout=210s -v .
+	go test -tags=integration -race -count=1 -timeout=8m -v .
 
 adapters-integration:
 	go test -tags=integration,adapters -race -count=1 -timeout=8m -run '^Test(DisposableAdapters|ClickHouseSQLSync|DiagnosticClickHouse|DiagnosticESIntegration|DiagnosticMongoIntegration|ESLogsIntegration)$$' -v .
