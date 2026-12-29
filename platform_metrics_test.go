@@ -91,13 +91,13 @@ func TestPlatformMetricsAccess(t *testing.T) {
 }
 
 func TestPlatformMetricsAggregation(t *testing.T) {
-	p := &platformMonitor{h: &hub{alerts: &alertService{book: alertBook{queue: []alertEvent{{inFlight: true, Name: "fixture-private"}}, rejected: 9}}}}
+	p := &platformMonitor{h: &hub{alerts: &alertService{book: alertBook{queue: []alertEvent{{inFlight: true, Name: "fixture-private"}}, totals: deliveryTotals{Sent: 20, Failed: 9, Unknown: 3}, rejected: 9}}}}
 	report := poolReport{Pools: []poolSample{{Name: "fixture-private", Supported: true, Pressure: true, Sustained: true, WaitMS: 550}, {Supported: true, WaitMS: 950}, {}}}
 	body := platformMetrics(p.status(), report, true)
 	if strings.Contains(body, "fixture-private") {
 		t.Fatal("private details in metrics")
 	}
-	for _, want := range []string{"ready 0", "alert_queue_pending 1", "alert_queue_capacity 400", "alert_queue_inflight 1", "alert_queue_rejected_total 9", "pools_supported 2", "pools_unsupported 1", "pools_wait_seconds 1.5", "pools_sustained_pressure 1"} {
+	for _, want := range []string{"ready 0", "alert_queue_pending 1", "alert_queue_capacity 400", "alert_queue_inflight 1", "alert_queue_rejected_total 9", "alert_delivery_sent_total 20", "alert_delivery_failed_total 9", "alert_delivery_unknown_total 3", "alert_queue_oldest_seconds 0", "pools_supported 2", "pools_unsupported 1", "pools_wait_seconds 1.5", "pools_sustained_pressure 1"} {
 		if !strings.Contains(body, "datadeck_"+want+"\n") {
 			t.Fatalf("missing %s", want)
 		}

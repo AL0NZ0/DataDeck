@@ -1,3 +1,4 @@
+import { DeliveryHealth, type NoticeStats } from './DeliveryHealth'
 import { useEffect, useState } from 'react'
 import { Activity, ChevronDown } from 'lucide-react'
 import { api } from './model'
@@ -10,7 +11,7 @@ type Health = {
   issues: string[]
   checked: string
   uptimeSeconds: number
-  queue?: { inFlight: number; capacity: number; rejected: number }
+  queue?: NoticeStats
   pending: number | null
   retrying: number | null
   tasks: { name: string; enabled: number; active: number; unavailable?: boolean }[]
@@ -82,6 +83,7 @@ function PlatformStatus() {
           {data.queue.rejected} 条
         </p>
       )}
+      {data.queue && <DeliveryHealth queue={data.queue} />}
       <div className="platform-tasks">
         {data.tasks.map((t) => (
           <div key={t.name}>

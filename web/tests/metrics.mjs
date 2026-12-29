@@ -28,6 +28,15 @@ try {
   assert(!text.includes('shop_demo'))
   assert(text.includes('datadeck_ready 1\n'))
   assert(text.includes('datadeck_alert_queue_pending 0\n'))
+  for (const field of [
+    'delivery_sent_total',
+    'delivery_failed_total',
+    'delivery_unknown_total',
+    'queue_oldest_seconds',
+  ]) {
+    assert(text.includes('datadeck_alert_' + field + ' 0\n'))
+  }
+  assert(!text.includes('datadeck_alert_delivery_last_success_timestamp_seconds'))
   assert(text.includes('datadeck_pools_supported 4\n'))
   assert.equal(
     (await fetch(origin + '/api/platform/status', { headers: { ...headers, 'X-DataDeck': '1' } })).status,

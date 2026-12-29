@@ -122,7 +122,17 @@ try {
   await page.route('**/api/alerts', async (route) => {
     if (route.request().method() !== 'GET') return route.continue()
     const data = JSON.parse(JSON.stringify(second))
-    data.queue = { pending: 400, retrying: 390, inFlight: 10, capacity: 400, rejected: 18 }
+    data.queue = {
+      pending: 400,
+      retrying: 390,
+      inFlight: 10,
+      capacity: 400,
+      rejected: 18,
+      sent: 75,
+      failed: 20,
+      unknown: 5,
+      oldestSeconds: 132,
+    }
     Object.assign(data.events[0], {
       delivery: 'pending',
       attempts: 2,
@@ -140,6 +150,7 @@ try {
   await page.getByText('上次合并 3 条', { exact: true }).waitFor()
   await page.getByText('投递结果未知', { exact: true }).waitFor()
   await page.getByText(/下次尝试 /).waitFor()
+  await page.getByText(/启动后成功率 75.0%.*成功 75 .*失败 20 .*未知 5.*最老待发 2 分 12 秒/).waitFor()
   await page.getByText('钉钉通知队列 400/400 条，正在发送 10 条，等待重试 390 条').waitFor()
   await page.getByText('本次启动以来，已有 18 条钉钉通知因队列已满未能发送。').waitFor()
   await fits()

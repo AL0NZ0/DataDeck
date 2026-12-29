@@ -85,6 +85,9 @@ func TestAlertDeliveryBudget(t *testing.T) {
 		}
 		time.Sleep(59 * time.Second)
 		deliverySample(s, src, 80)
+		if q := noticeStats(t, s); q.OldestSeconds != 59 || q.Sent+q.Failed+q.Unknown != 0 || q.LastSent != nil {
+			t.Fatalf("stats before delivery: %+v", q)
+		}
 		if calls.Load() != 20 || len(deliveryLog(s)) != 1 {
 			t.Fatal("duplicate event or early retry")
 		}
@@ -96,6 +99,9 @@ func TestAlertDeliveryBudget(t *testing.T) {
 		}
 		time.Sleep(10 * time.Second)
 		deliverySample(s, src, 5)
+		if q := noticeStats(t, s); q.OldestSeconds != 0 || q.Sent != 2 || q.Failed+q.Unknown != 0 || q.LastSent == nil || !q.LastSent.Equal(time.Now()) {
+			t.Fatalf("stats after recovery: %+v", q)
+		}
 		if calls.Load() != 22 || deliveryLog(s)[0].Delivery != "sent" || deliveryLog(s)[0].Action != "recovered" {
 			t.Fatal("recovery lost after a delayed trigger")
 		}
@@ -122,6 +128,9 @@ func TestAlertDeliveryRetryLimit(t *testing.T) {
 		}
 		time.Sleep(2 * time.Minute)
 		synctest.Wait()
+		if q := noticeStats(t, s); q.Failed != 1 || q.Unknown != 0 || q.Sent != 0 {
+			t.Fatalf("retries counted separately: %+v", q)
+		}
 		if len(calls) != 3 || calls[1].Sub(calls[0]) != 12*time.Second || calls[2].Sub(calls[1]) != 20*time.Second {
 			t.Fatal("retry budget or backoff changed")
 		}
@@ -164,6 +173,9 @@ func TestAlertDeliveryClassification(t *testing.T) {
 				time.Sleep(6 * time.Minute)
 				synctest.Wait()
 				e := deliveryLog(s)[0]
+				if q := noticeStats(t, s); q.Failed+q.Unknown != 1 || (q.Unknown == 1) != tc.unknown {
+					t.Fatalf("misclassified: %+v", q)
+				}
 				if calls.Load() != 1 || e.Delivery != "failed" || e.RetryAt != nil || e.Unknown != tc.unknown || e.Attempts != 1 || strings.Contains(e.Error, "private") || strings.Contains(e.Error, "access_token") {
 					t.Fatal("unexpected retry or unsafe delivery result")
 				}

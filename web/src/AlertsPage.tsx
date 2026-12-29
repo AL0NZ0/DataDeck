@@ -1,3 +1,4 @@
+import { DeliveryHealth } from './DeliveryHealth'
 import { AlertIncident, IncidentButton } from './AlertIncident'
 import { scopeLabel, ScopeTrend } from './AlertScope'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -216,6 +217,12 @@ export function AlertsPage({
                 <RefreshCw size={16} />
               </button>
             </div>
+            {data.queue &&
+              (data.dingTalk.configured ||
+                data.queue.pending > 0 ||
+                data.queue.sent + data.queue.failed + data.queue.unknown > 0) && (
+                <DeliveryHealth queue={data.queue} />
+              )}
             {data.queue && data.queue.pending > 0 && (
               <p className="alert-line" role="status">
                 钉钉通知队列 {data.queue.pending}/{data.queue.capacity} 条，正在发送 {data.queue.inFlight}{' '}

@@ -12,18 +12,47 @@ const (
 	maxQueuedNotices  = 4 * maxAlertRules
 )
 
+// Count individual notices at their final disposition only. Retries and
+// batching affect HTTP traffic, not the number of notifications delivered.
+type deliveryTotals struct {
+	Sent     uint64     `json:"sent"`
+	Failed   uint64     `json:"failed"`
+	Unknown  uint64     `json:"unknown"`
+	LastSent *time.Time `json:"lastSent,omitempty"`
+}
+
+func (d *deliveryTotals) record(e alertEvent, now time.Time) {
+	switch e.Delivery {
+	case "sent":
+		d.Sent++
+		d.LastSent = &now
+	case "failed":
+		if e.Unknown {
+			d.Unknown++
+		} else {
+			d.Failed++
+		}
+	}
+}
+
 type noticeQueueStats struct {
-	Pending  int    `json:"pending"`
-	Retrying int    `json:"retrying"`
-	InFlight int    `json:"inFlight"`
-	Capacity int    `json:"capacity"`
-	Rejected uint64 `json:"rejected"`
+	deliveryTotals
+	OldestSeconds int64  `json:"oldestSeconds"`
+	Pending       int    `json:"pending"`
+	Retrying      int    `json:"retrying"`
+	InFlight      int    `json:"inFlight"`
+	Capacity      int    `json:"capacity"`
+	Rejected      uint64 `json:"rejected"`
 }
 
 // Caller holds s.mu. Pending includes jobs in the current request.
 func (s *alertService) queueStats() noticeQueueStats {
-	out := noticeQueueStats{Pending: len(s.book.queue), Capacity: maxQueuedNotices, Rejected: s.book.rejected}
+	now := time.Now()
+	out := noticeQueueStats{deliveryTotals: s.book.totals, Pending: len(s.book.queue), Capacity: maxQueuedNotices, Rejected: s.book.rejected}
 	for _, e := range s.book.queue {
+		if !e.At.IsZero() {
+			out.OldestSeconds = max(out.OldestSeconds, int64(now.Sub(e.At)/time.Second))
+		}
 		if e.inFlight {
 			out.InFlight++
 		} else if e.RetryAt != nil {
@@ -135,6 +164,7 @@ func (s *alertService) nextDelivery(now time.Time) noticeBatch {
 		}
 		s.checkDelivery(e, now)
 		if e.Delivery != "pending" {
+			s.book.totals.record(*e, now)
 			s.book.updateReceipt(*e)
 			changed = true
 			continue
@@ -190,6 +220,7 @@ func (s *alertService) completeDelivery(batch noticeBatch, now time.Time, err er
 		if e.Attempts > before {
 			e.BatchSize = len(batch)
 		}
+		s.book.totals.record(*e, now)
 		s.book.updateReceipt(*e)
 	}
 	s.saveDeliveries()

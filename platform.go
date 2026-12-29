@@ -234,6 +234,8 @@ func (p *platformMonitor) status() platformStatus {
 			out.Pending, out.Retrying = &stats.Pending, &stats.Retrying
 			if stats.Pending == stats.Capacity {
 				issue("告警通知队列已满")
+			} else if stats.OldestSeconds >= 120 {
+				issue("告警通知已等待至少 2 分钟，请检查投递通道")
 			}
 			if s.issue != "" {
 				issue("告警记录保存异常")

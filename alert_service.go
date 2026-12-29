@@ -23,6 +23,7 @@ type alertBook struct {
 	// notifications after restart. The oldest outstanding job comes first.
 	queue    []alertEvent
 	rejected uint64
+	totals   deliveryTotals
 }
 
 type alertService struct {
@@ -100,6 +101,7 @@ func (b *alertBook) add(e alertEvent) {
 	if e.Delivery == "pending" && e.owner != nil {
 		if len(b.queue) >= maxQueuedNotices {
 			b.rejected++
+			b.totals.Failed++
 			e.finishDelivery("failed", "告警通知队列已满，未发送")
 		} else {
 			b.queue = append(b.queue, e)
@@ -301,6 +303,7 @@ func (s *alertService) applyReadings(src *source, runs map[string]*alertRuntime,
 	if err := s.save(s.book); err != nil {
 		// Only this sample's additions failed to persist. Preserve all
 		// previously accepted jobs, including an outstanding HTTP request.
+		s.book.totals.Failed += uint64(len(s.book.queue) - queued)
 		for _, job := range s.book.queue[queued:] {
 			if e := s.book.findEvent(job.ID); e != nil {
 				e.finishDelivery("failed", s.issue)

@@ -1,3 +1,4 @@
+import type { NoticeStats } from './DeliveryHealth'
 import type { IncidentLink } from './AlertIncident'
 import { Scope, ScopeFields, Trend, readScope } from './AlertScope'
 import { useState } from 'react'
@@ -55,7 +56,7 @@ export type Alerts = {
   events: Incident[]
   serverTime: string
   warning?: string
-  queue?: { pending: number; retrying: number; inFlight: number; capacity: number; rejected: number }
+  queue?: NoticeStats
   dingTalk: { configured: boolean; error?: string }
 }
 

@@ -58,6 +58,9 @@ func TestAlertDeliveryBurst(t *testing.T) {
 		check("firing", "告警触发")
 		time.Sleep(10 * time.Second)
 		deliverySample(s, src, 5)
+		if q := noticeStats(t, s); q.Sent != 2*maxAlertRules {
+			t.Fatalf("notices counted as requests: %+v", q)
+		}
 		check("recovered", "告警恢复")
 		time.Sleep(10 * time.Second)
 		deliverySample(s, src, 80)

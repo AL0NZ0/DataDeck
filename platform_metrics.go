@@ -99,6 +99,13 @@ func platformMetrics(s platformStatus, pools poolReport, available bool) string 
 		write("alert_queue_inflight", "Alert notices in flight.", q.InFlight)
 		write("alert_queue_retrying", "Alert notices awaiting retry.", q.Retrying)
 		write("alert_queue_rejected_total", "Alert notices rejected at capacity since startup.", q.Rejected)
+		write("alert_delivery_sent_total", "Alert notices confirmed delivered since startup.", q.Sent)
+		write("alert_delivery_failed_total", "Definitively failed notices, including rejections, since startup.", q.Failed)
+		write("alert_delivery_unknown_total", "Alert notices with ambiguous receipts since startup.", q.Unknown)
+		write("alert_queue_oldest_seconds", "Age of oldest outstanding notice in seconds, zero when empty.", q.OldestSeconds)
+		if q.LastSent != nil {
+			write("alert_delivery_last_success_timestamp_seconds", "Latest confirmed alert delivery since startup, in Unix seconds.", q.LastSent.Unix())
+		}
 	}
 	write("pools_available", "Whether client pool statistics are available.", metricBool(available))
 	if available {

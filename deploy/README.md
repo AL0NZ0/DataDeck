@@ -15,8 +15,11 @@
 [抓取模板](scrape.example.yml)适用于与平台回环地址在同一网络命名空间的采集器，令牌由采集器单独读取仅服务账号可读的凭据文件。跨主机需在平台启用指定 IP 的 HTTPS，采集器使用对应 IP 和端口，设置 `scheme: https` 和 `tls_config.ca_file` 验证证书，并限制来源。登录会话不授予抓取权限，抓取令牌也不能访问管理接口。没有令牌或携带查询参数返回 401。
 
 - `datadeck_ready` 与 `/readyz` 使用同一份 2 秒缓存。`datadeck_issues` 包含当前本地存储异常和运行提示，`datadeck_queries_active`、`datadeck_exports_active` 和对应的 `_limit` 可用于观察并发。
-- `datadeck_tasks_available{kind="sync"}` 等于 0 表示本轮读锁繁忙，此时运行数、启用数和待核实数省略。告警繁忙时省略 `datadeck_alert_queue_*`，连接列表繁忙时 `datadeck_pools_available` 为 0 并省略池统计。缺测不能当作 0。
+- `datadeck_tasks_available{kind="sync"}` 等于 0 表示本轮读锁繁忙，此时运行数、启用数和待核实数省略。告警繁忙时省略 `datadeck_alert_queue_*` 和 `datadeck_alert_delivery_*`，连接列表繁忙时 `datadeck_pools_available` 为 0 并省略池统计。缺测不能当作 0。
 - `datadeck_alert_queue_pending` 含在途和等待补发。`datadeck_alert_queue_rejected_total` 和 `datadeck_workload_rejected_total` 为启动后累计拒绝数。`datadeck_pools_sustained_pressure` 表示连续高占用的池数，连接断开后等待和回收汇总可能下降，这些值按 gauge 暴露。
+
+- `datadeck_alert_delivery_sent_total`、`datadeck_alert_delivery_failed_total`、`datadeck_alert_delivery_unknown_total` 分别累计成功、明确失败和回执未知的通知条数。队列拒绝已计入失败，勿重复相加。`datadeck_alert_delivery_last_success_timestamp_seconds` 仅在本次启动有过成功投递后提供。`datadeck_alert_queue_oldest_seconds` 在队列为空时为 0。
+- 建议通过独立于该钉钉机器人的通道监控积压和异常回执。可用 `datadeck_alert_queue_oldest_seconds >= 120` 或 `increase(datadeck_alert_delivery_unknown_total[10m]) > 0`。这两条为查询示例，未在线上部署。
 
 本机已验证临时实例鉴权和指标格式、Prometheus 配置语法及 VictoriaMetrics 离线配置检查，未接入线上采集器。修改或撤销凭据需在获批窗口重启，先记录并暂停活动计划和预约，保留旧配置及状态备份，确认健康、登录与计划后恢复。回退时移除采集任务和服务端变量，按原方式重启并确认 `/metrics` 返回 404。
 
