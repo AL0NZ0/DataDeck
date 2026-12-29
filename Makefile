@@ -38,7 +38,7 @@ smoke: build
 	npm --prefix web test
 
 overview-smoke: build
-	cd web && node tests/overview.mjs && node tests/pools.mjs
+	cd web && node tests/overview.mjs && node tests/pools.mjs && node tests/metrics.mjs
 
 sync-smoke: build
 	cd web && node tests/sync.mjs && node tests/sync-review.mjs

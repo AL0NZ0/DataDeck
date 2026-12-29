@@ -236,6 +236,9 @@ func (s *teamService) serve(mux *http.ServeMux, w http.ResponseWriter, r *http.R
 	}
 	_, route := mux.Handler(r)
 	switch route {
+	case "GET /metrics": // Standalone bearer authentication. Session cookies cannot grant a scrape.
+		mux.ServeHTTP(w, r)
+		return
 	case "GET /", "GET /healthz", "GET /readyz", "GET /logo.svg", "GET /api/team/session":
 		mux.ServeHTTP(w, r)
 		return

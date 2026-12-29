@@ -59,6 +59,9 @@ func main() {
 	}
 	defer hub.close()
 	hub.access = access
+	if hub.metricsKey, err = metricsKey(os.Getenv("DATADECK_METRICS_TOKEN")); err != nil {
+		log.Fatal(err)
+	}
 	srv := &http.Server{Addr: access.address(*port), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 75 * time.Second, IdleTimeout: 60 * time.Second}
 	if access.ip != "" {
 		cert, err := access.certificate(bundle == "")

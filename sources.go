@@ -69,6 +69,7 @@ type source struct {
 }
 
 type hub struct {
+	metricsKey  *[sha256.Size]byte
 	workload    queryWorkload
 	access      accessConfig
 	team        *teamService

@@ -8,6 +8,18 @@
 
 **先升级还是先备份**　升级会要求首次启动时设置 `DATADECK_ADMIN_PASSWORD` 并生成 `<sync-state>.team.sqlite`。升级前先停机备份完整状态目录，记录旧版本号、镜像标签或二进制、Compose 配置、端口和所有环境变量；首次启动完成登录验证后再移除引导密码。
 
+## 平台指标抓取
+
+`GET /metrics` 默认为 404。获批后为服务设置独立的 `DATADECK_METRICS_TOKEN`，建议用 32 字节随机值编码为 64 位十六进制字符串。启动时校验 32 至 256 个字符，非法值会阻止启动。Compose 已透传变量，systemd 从受保护的 EnvironmentFile 读取，Kubernetes 请在私有 overlay 通过 Secret 引用。不要复用登录密码，不要放进 URL 或提交仓库。
+
+[抓取模板](scrape.example.yml)适用于与平台回环地址在同一网络命名空间的采集器，令牌由采集器单独读取仅服务账号可读的凭据文件。跨主机需在平台启用指定 IP 的 HTTPS，采集器使用对应 IP 和端口，设置 `scheme: https` 和 `tls_config.ca_file` 验证证书，并限制来源。登录会话不授予抓取权限，抓取令牌也不能访问管理接口。没有令牌或携带查询参数返回 401。
+
+- `datadeck_ready` 与 `/readyz` 使用同一份 2 秒缓存。`datadeck_issues` 包含当前本地存储异常和运行提示，`datadeck_queries_active`、`datadeck_exports_active` 和对应的 `_limit` 可用于观察并发。
+- `datadeck_tasks_available{kind="sync"}` 等于 0 表示本轮读锁繁忙，此时运行数、启用数和待核实数省略。告警繁忙时省略 `datadeck_alert_queue_*`，连接列表繁忙时 `datadeck_pools_available` 为 0 并省略池统计。缺测不能当作 0。
+- `datadeck_alert_queue_pending` 含在途和等待补发。`datadeck_alert_queue_rejected_total` 和 `datadeck_workload_rejected_total` 为启动后累计拒绝数。`datadeck_pools_sustained_pressure` 表示连续高占用的池数，连接断开后等待和回收汇总可能下降，这些值按 gauge 暴露。
+
+本机已验证临时实例鉴权和指标格式、Prometheus 配置语法及 VictoriaMetrics 离线配置检查，未接入线上采集器。修改或撤销凭据需在获批窗口重启，先记录并暂停活动计划和预约，保留旧配置及状态备份，确认健康、登录与计划后恢复。回退时移除采集任务和服务端变量，按原方式重启并确认 `/metrics` 返回 404。
+
 ## 个人模式与团队模式
 
 **个人模式（默认）**　`DATADECK_TEAM_REQUIRED=false` 或留空时启用。首次启动必须注入至少 12 个字符、最多 256 字节的随机 `DATADECK_ADMIN_PASSWORD`，服务创建 `admin` 账号。初始化后移除引导密码并重启，使用 `admin` 登录。成员管理接口关闭，页面显示只读的「操作审计」；其他历史成员账号保留但不可登录。工单复核需重新输入当前登录密码，设置 `DATADECK_CHANGE_APPROVAL_KEY` 时改用审批口令。**遗失管理员密码**时，停服备份整个状态目录，移走并妥善保管 `sync.json.team.sqlite`（脱离该文件会丢失原有成员授权和审计），再按首次启动注入新的引导密码重建 `admin`；资产、任务、备份和工单数据不受影响。

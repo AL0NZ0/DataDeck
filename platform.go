@@ -36,18 +36,20 @@ type platformLoad struct {
 }
 
 type platformStatus struct {
-	Load     platformLoad      `json:"load"`
-	Ready    bool              `json:"ready"`
-	Uptime   int64             `json:"uptimeSeconds"`
-	Checked  time.Time         `json:"checked"`
-	Issues   []string          `json:"issues"`
-	Tasks    []platformTask    `json:"tasks"`
-	Queue    *noticeQueueStats `json:"queue,omitempty"`
-	Pending  *int              `json:"pending"`
-	Retrying *int              `json:"retrying"`
+	syncReviews *int
+	Load        platformLoad      `json:"load"`
+	Ready       bool              `json:"ready"`
+	Uptime      int64             `json:"uptimeSeconds"`
+	Checked     time.Time         `json:"checked"`
+	Issues      []string          `json:"issues"`
+	Tasks       []platformTask    `json:"tasks"`
+	Queue       *noticeQueueStats `json:"queue,omitempty"`
+	Pending     *int              `json:"pending"`
+	Retrying    *int              `json:"retrying"`
 }
 
 type platformTask struct {
+	kind        string
 	Name        string `json:"name"`
 	Active      int    `json:"active"`
 	Enabled     int    `json:"enabled"`
@@ -61,6 +63,7 @@ func (p *platformMonitor) routes(mux *http.ServeMux) {
 		p.teamFile, _ = os.Lstat(p.h.jobs.path + ".team.sqlite")
 		p.historyFile, _ = os.Lstat(p.h.jobs.path + ".performance.sqlite")
 	}
+	mux.HandleFunc("GET /metrics", p.metricsHTTP)
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		_, issues := p.storage()
 		if len(issues) > 0 {
@@ -127,8 +130,8 @@ func (p *platformMonitor) status() platformStatus {
 	at, failures := p.storage()
 	out := platformStatus{Ready: len(failures) == 0, Checked: at, Uptime: int64(time.Since(p.started).Seconds()), Issues: append([]string{}, failures...)}
 	issue := func(msg string) { out.Issues = append(out.Issues, msg) }
-	collect := func(name string, mu *sync.Mutex, read func(*platformTask)) {
-		t := platformTask{Name: name}
+	collect := func(kind, name string, mu *sync.Mutex, read func(*platformTask)) {
+		t := platformTask{kind: kind, Name: name}
 		if mu.TryLock() {
 			defer mu.Unlock()
 			read(&t)
@@ -144,9 +147,13 @@ func (p *platformMonitor) status() platformStatus {
 		Rejected: h.workload.rejected.Load(),
 	}
 	if s := h.jobs; s != nil {
-		collect("数据同步", &s.mu, func(t *platformTask) {
+		collect("sync", "数据同步", &s.mu, func(t *platformTask) {
 			warning := false
+			out.syncReviews = new(int)
 			for _, j := range s.jobs {
+				if j.needsReview() {
+					(*out.syncReviews)++
+				}
 				if j.running != nil {
 					t.Active++
 				}
@@ -161,7 +168,7 @@ func (p *platformMonitor) status() platformStatus {
 		})
 	}
 	if s := h.backups; s != nil {
-		collect("备份与恢复", &s.mu, func(t *platformTask) {
+		collect("backup", "备份与恢复", &s.mu, func(t *platformTask) {
 			if s.active != nil {
 				t.Active = 1
 			}
@@ -176,7 +183,7 @@ func (p *platformMonitor) status() platformStatus {
 		})
 	}
 	if s := h.automation; s != nil {
-		collect("自动化", &s.mu, func(t *platformTask) {
+		collect("automation", "自动化", &s.mu, func(t *platformTask) {
 			t.Active = s.active
 			for _, j := range s.jobs {
 				if j.enabled {
@@ -189,7 +196,7 @@ func (p *platformMonitor) status() platformStatus {
 		})
 	}
 	if s := h.changes; s != nil {
-		collect("变更工单", &s.mu, func(t *platformTask) {
+		collect("change", "变更工单", &s.mu, func(t *platformTask) {
 			for _, r := range s.records {
 				switch r.Status {
 				case "scheduled":
@@ -201,7 +208,7 @@ func (p *platformMonitor) status() platformStatus {
 		})
 	}
 	if s := h.inspection; s != nil {
-		collect("巡检", &s.mu, func(t *platformTask) {
+		collect("inspection", "巡检", &s.mu, func(t *platformTask) {
 			warn := false
 			for _, v := range s.states {
 				if v.Running {
@@ -218,7 +225,7 @@ func (p *platformMonitor) status() platformStatus {
 		})
 	}
 	if s := h.alerts; s != nil {
-		collect("告警采样", &s.mu, func(t *platformTask) {
+		collect("alert", "告警采样", &s.mu, func(t *platformTask) {
 			t.Active = len(s.busy)
 			t.Enabled = len(s.runs)
 			stats := s.queueStats()
@@ -234,7 +241,7 @@ func (p *platformMonitor) status() platformStatus {
 		})
 	}
 	if s := h.performance; s != nil {
-		collect("性能采样", &s.mu, func(t *platformTask) {
+		collect("performance", "性能采样", &s.mu, func(t *platformTask) {
 			warn := s.retentionFailed
 			for _, active := range s.enabled {
 				if active {
