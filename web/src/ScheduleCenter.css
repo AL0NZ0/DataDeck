@@ -106,3 +106,127 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+.forecast-panel {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: white;
+  margin: 0 0 16px;
+  padding: 16px;
+  font-size: 13px;
+  color: var(--secondary);
+  font-variant-numeric: tabular-nums;
+}
+.forecast-header,
+.forecast-caption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+.forecast-header strong {
+  color: var(--ink);
+  font-size: 15px;
+}
+.forecast-panel [role='alert'],
+.forecast-panel .risk {
+  color: #97500a;
+}
+@media (min-width: 800px) {
+  .forecast-legend:not(.risk) {
+    margin-left: auto;
+  }
+}
+.forecast-legend {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.forecast-legend::before {
+  content: '';
+  border-radius: 3px;
+  width: 10px;
+  height: 10px;
+  background: var(--blue);
+}
+.forecast-legend.risk::before {
+  background: #e38c27;
+}
+.forecast-slots {
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1fr));
+  gap: 2px;
+  margin: 14px 0;
+}
+.forecast-slots button {
+  display: grid;
+  grid-template-rows: auto 36px auto;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+  text-align: center;
+  gap: 5px;
+  background: #f7f9fc;
+  color: var(--blue);
+  border: 1px solid transparent;
+  padding: 5px 0;
+  border-radius: 5px;
+  font-size: 11px;
+}
+.forecast-slots button small {
+  font-size: 10px;
+}
+.forecast-slots button span {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+.forecast-slots button i {
+  background: var(--blue);
+  width: 60%;
+  max-width: 20px;
+  border-radius: 3px 3px 0 0;
+}
+.forecast-slots button.risk {
+  background: #fff6e9;
+}
+.forecast-slots .risk i {
+  background: #e38c27;
+}
+.forecast-slots button:disabled {
+  opacity: 1;
+  color: var(--secondary);
+}
+.forecast-slots button:enabled:hover,
+.forecast-slots button[aria-pressed='true'] {
+  border-color: currentColor;
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+.forecast-caption {
+  font-size: 12px;
+}
+.forecast-caption details {
+  margin-left: auto;
+}
+.forecast-caption details[open] {
+  width: 100%;
+}
+.forecast-caption summary {
+  color: var(--blue);
+  cursor: pointer;
+}
+@media (max-width: 1160px) {
+  .forecast-slots {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+}
+@media (max-width: 670px) {
+  .forecast-slots {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  .forecast-slots button {
+    grid-template-rows: auto 16px auto;
+    gap: 2px;
+  }
+  .forecast-caption details {
+    margin-left: 0;
+  }
+}

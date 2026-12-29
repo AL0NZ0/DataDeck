@@ -3,6 +3,7 @@ import { ArrowUpRight, CalendarDays, Clock, RefreshCw, TriangleAlert } from 'luc
 import { api } from './model'
 import { formatTime, scheduleLabel, type Schedule } from './sync'
 import { SearchBox } from './ui'
+import { ScheduleForecast } from './ScheduleCenterForecast'
 import './ScheduleCenter.css'
 
 const kinds = {
@@ -20,7 +21,14 @@ const statuses = {
   review: '待核实',
 }
 type TaskRef = { kind: keyof typeof kinds; id: string }
+type Forecast = {
+  durationMs: number
+  samples: number
+  starts: number[]
+  overlaps?: Record<number, { peer: TaskRef; start: string; end: string }>
+}
 type Task = TaskRef & {
+  forecast?: Forecast
   name: string
   sourceName: string
   targetName?: string
@@ -29,9 +37,19 @@ type Task = TaskRef & {
   next?: string
   conflict?: TaskRef
 }
-type Snapshot = { serverTime: string; windowMinutes: number; tasks: Task[] }
+type Snapshot = {
+  serverTime: string
+  windowMinutes: number
+  tasks: Task[]
+  hours: string[]
+  limited?: boolean
+}
 type OpenTask = (page: TaskRef['kind'], id: string) => void
 
+const estimate = (ms: number) =>
+  ms < 1000 ? ms + ' 毫秒' : ms < 60000 ? Math.ceil(ms / 1000) + ' 秒' : +(ms / 60000).toFixed(1) + ' 分钟'
+const overlapTime = (s: string) =>
+  s.slice(5, 10) + ' ' + s.slice(11, 19) + (s[19] === '.' ? s.slice(19).split(/[+Z-]/)[0].slice(0, 4) : '')
 const taskKey = (task: TaskRef) => task.kind + '/' + task.id
 const displayName = (task: Task) =>
   task.kind === 'backup' || task.kind === 'changes' || task.kind === 'inspection'
@@ -40,6 +58,7 @@ const displayName = (task: Task) =>
 
 export default function ScheduleCenter({ open }: { open: OpenTask }) {
   const [report, setReport] = useState<Snapshot | null>()
+  const [hour, selectHour] = useState<number | null>(null)
   const [stamp, refresh] = useState(0)
   const [query, search] = useState('')
   const [kind, choose] = useState('')
@@ -47,6 +66,7 @@ export default function ScheduleCenter({ open }: { open: OpenTask }) {
   useEffect(() => {
     const controller = new AbortController()
     setReport(undefined)
+    selectHour(null)
     api<Snapshot>('schedules', undefined, controller.signal)
       .then((data) => {
         if (!controller.signal.aborted) setReport(data)
@@ -59,14 +79,25 @@ export default function ScheduleCenter({ open }: { open: OpenTask }) {
   const tasks = report?.tasks ?? []
   const byID = new Map(tasks.map((task) => [taskKey(task), task]))
   const term = query.trim().toLowerCase()
-  const visible = tasks.filter(
+  const filtered = tasks.filter(
     (task) =>
       (!kind || task.kind === kind) &&
-      (!status || (status === 'conflict' ? task.conflict : task.status === status)) &&
+      (!status ||
+        (status === 'conflict'
+          ? task.conflict
+          : status === 'overlap'
+            ? task.forecast?.overlaps
+            : task.status === status)) &&
       [task.id, task.name, task.sourceName, task.targetName].some((value) =>
         value?.toLowerCase().includes(term),
       ),
   )
+  const visible =
+    hour === null
+      ? filtered
+      : filtered.filter(
+          ({ forecast: f }) => f && (f.overlaps?.[hour] || (status !== 'overlap' && f.starts[hour])),
+        )
   const conflicts = tasks.filter((task) => task.conflict).length
   return (
     <main className="page schedule-center">
@@ -107,7 +138,7 @@ export default function ScheduleCenter({ open }: { open: OpenTask }) {
             </section>
             <p className="schedule-scope">
               同一数据库端点上，两项待执行任务的下次启动时间相差不超过 {report.windowMinutes}{' '}
-              分钟即提示。同步和自动化比对检查两端，每项列出一个冲突示例。不预测后续周期或执行耗时。
+              分钟即提示可能冲突。下方时间轴另按预计耗时判断重叠，同步和自动化比对均检查两端。
             </p>
             <div className="schedule-filters">
               <SearchBox label="搜索任务、连接或 ID" value={query} change={search} />
@@ -122,17 +153,19 @@ export default function ScheduleCenter({ open }: { open: OpenTask }) {
               <select aria-label="调度状态" value={status} onChange={(e) => filter(e.target.value)}>
                 <option value="">全部状态</option>
                 <option value="conflict">可能冲突</option>
+                <option value="overlap">24 小时内重叠</option>
                 {Object.entries(statuses).map(([key, label]) => (
                   <option key={key} value={key}>
                     {label}
                   </option>
                 ))}
               </select>
-              {(query || status || kind) && (
+              {(query || status || kind || hour !== null) && (
                 <button
                   className="plain"
                   onClick={() => {
                     search('')
+                    selectHour(null)
                     choose('')
                     filter('')
                   }}
@@ -141,11 +174,24 @@ export default function ScheduleCenter({ open }: { open: OpenTask }) {
                 </button>
               )}
             </div>
+            {report.hours && tasks.some((t) => t.forecast) && (
+              <ScheduleForecast
+                hours={report.hours}
+                limited={report.limited}
+                selected={hour}
+                select={selectHour}
+                forecasts={filtered.flatMap((t) => (t.forecast ? [t.forecast] : []))}
+              />
+            )}
             <section aria-label="计划任务" className="list">
               {visible.length === 0 && (
                 <div className="record">{tasks.length ? '没有匹配的调度' : '暂无定时任务或预约工单'}</div>
               )}
               {visible.map((task) => {
+                const f = task.forecast
+                const overlap =
+                  f?.overlaps && (hour === null ? Object.values(f.overlaps)[0] : f.overlaps[hour])
+                const other = overlap && byID.get(taskKey(overlap.peer))
                 const peer = task.conflict && byID.get(taskKey(task.conflict))
                 return (
                   <article key={taskKey(task)} className="record schedule-row">
@@ -166,9 +212,26 @@ export default function ScheduleCenter({ open }: { open: OpenTask }) {
                         {task.schedule.type === 'once' ? '单次执行' : scheduleLabel(task.schedule)}
                       </small>
                       <span>{task.next ? formatTime(task.next) : '—'}</span>
+                      {f && (
+                        <small>
+                          {f.samples === 0
+                            ? '默认估算'
+                            : f.samples === 1
+                              ? '历史 1 次'
+                              : 'P90 · ' + f.samples + ' 次'}{' '}
+                          · {estimate(f.durationMs)}
+                        </small>
+                      )}
                     </div>
                     <div className="schedule-status">
                       <span data-state={task.status}>{statuses[task.status]}</span>
+                      {overlap && other && (
+                        <button className="plain" onClick={() => open(other.kind, other.id)}>
+                          预计重叠 · {kinds[other.kind]} {displayName(other)}
+                          <br />
+                          {overlapTime(overlap.start)} 至 {overlapTime(overlap.end)}
+                        </button>
+                      )}
                       {peer?.next && (
                         <button className="plain" onClick={() => open(peer.kind, peer.id)}>
                           可能冲突 · {kinds[peer.kind]} {displayName(peer)} · {formatTime(peer.next)}

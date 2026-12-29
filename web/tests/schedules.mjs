@@ -34,7 +34,9 @@ try {
     assert(
       await page.evaluate(() =>
         [
-          ...document.querySelectorAll('html,.schedule-center,.schedule-center .page-inner,.schedule-row'),
+          ...document.querySelectorAll(
+            'html,.schedule-center,.schedule-center .page-inner,.schedule-row,.forecast-panel,.forecast-slots,.forecast-slots button',
+          ),
         ].every((node) => node.scrollWidth <= node.clientWidth + 1),
       ),
     )
@@ -81,6 +83,16 @@ try {
   assert.equal(before.tasks.length, 4)
   assert.equal(before.tasks.filter((t) => t.conflict).length, 3)
   assert(!JSON.stringify(before).includes('SELECT'))
+  assert.equal(before.hours.length, 25)
+  assert.equal(Date.parse(before.hours.at(-1)) - Date.parse(before.hours[0]), 86400000)
+  assert.equal(before.tasks.filter((t) => t.forecast?.overlaps).length, 3)
+  for (const t of before.tasks.filter((t) => t.forecast)) {
+    assert.equal(
+      t.forecast.starts.reduce((a, b) => a + b),
+      1,
+    )
+    assert.equal(t.forecast.samples, 0)
+  }
   const backup = before.tasks.find((t) => t.kind === 'backup').id
   await button('刷新调度').click()
   await button('3 项可能冲突').waitFor()
@@ -89,6 +101,22 @@ try {
   await fit()
   await page.setViewportSize({ width: 390, height: 844 })
   await fit()
+  const forecast = page.getByRole('region', { name: '未来 24 小时预测' })
+  assert.equal(await forecast.locator('.forecast-slots button').count(), 24)
+  await forecast.getByText('估算依据').click()
+  await forecast.getByText(/最近最多 10 次有效耗时/).waitFor()
+  await forecast.getByText('估算依据').click()
+  const bucket = forecast.getByRole('button', { name: /启动 3 次，重叠 3 项/ })
+  assert(await bucket.locator('i').evaluate((bar) => bar.getBoundingClientRect().height > 0))
+  await bucket.click()
+  assert.equal(await bucket.getAttribute('aria-pressed'), 'true')
+  assert.equal(await rows.count(), 3)
+  assert.equal(await rows.getByText(/预计重叠 ·/).count(), 3)
+  await page.getByLabel('调度状态').selectOption('overlap')
+  assert.equal(await rows.count(), 3)
+  await fit()
+  await button('全部时段').click()
+  await button('清除筛选').click()
   await button('3 项可能冲突').click()
   assert.equal(await rows.count(), 3)
   await page.getByLabel('调度类型').selectOption('automation')
@@ -141,9 +169,13 @@ try {
     await button('调度总览').click()
   }
   await button('3 项可能冲突').waitFor()
-  assert.deepEqual((await snapshot()).tasks, before.tasks)
+  // Rolling windows can move a short overlap between adjacent hour slots.
+  const plans = (view) => view.tasks.map(({ forecast, ...task }) => task)
+  assert.deepEqual(plans(await snapshot()), plans(before))
   assert.deepEqual(errors, [])
-  console.log('OK: read-only schedule overview, conflicts, filters, five scoped jumps and mobile layout')
+  console.log(
+    'OK: read-only schedule overview, 24h forecast, conflicts, filters, five scoped jumps and mobile layout',
+  )
 } finally {
   await browser?.close()
   if (service.exitCode === null && service.signalCode === null) {
