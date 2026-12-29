@@ -18,6 +18,7 @@ const (
 )
 
 type platformMonitor struct {
+	pools                 poolSampler
 	h                     *hub
 	started               time.Time
 	mu                    sync.Mutex
@@ -68,6 +69,7 @@ func (p *platformMonitor) routes(mux *http.ServeMux) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc("GET /api/platform/pools", p.poolsHTTP)
 	mux.HandleFunc("GET /api/platform/status", func(w http.ResponseWriter, r *http.Request) {
 		if u := teamIdentity(r); u.Name == "" || u.Role != "admin" {
 			fail(w, 403, teamDenied)

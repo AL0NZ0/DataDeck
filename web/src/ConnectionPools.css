@@ -1,0 +1,68 @@
+.connection-pools {
+  container-type: inline-size;
+}
+.connection-pools summary > svg,
+.connection-pools summary strong {
+  color: var(--blue);
+}
+.pool-list {
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+  font-variant-numeric: tabular-nums;
+}
+.pool-list li {
+  display: grid;
+  grid-template-columns: 1.5fr 1.2fr 0.85fr 1.2fr 1.2fr 0.9fr;
+  align-items: center;
+  gap: 12px;
+  border-top: 1px solid var(--line);
+  padding: 14px 0;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.pool-list li:last-child {
+  border-bottom: 1px solid var(--line);
+}
+.pool-list li > span {
+  grid-column: 2 / -1;
+}
+.pool-list b {
+  display: block;
+  color: var(--ink);
+  font-weight: 600;
+}
+.pool-list .pool-pressure {
+  color: #91500d;
+}
+.pool-meter {
+  height: 5px;
+  margin: 5px 0;
+  border-radius: 4px;
+  background: var(--line);
+  overflow: hidden;
+}
+.pool-meter i {
+  display: block;
+  height: 100%;
+  background: var(--blue);
+}
+.pool-pressure .pool-meter i,
+.warn .pool-meter i {
+  background: currentColor;
+}
+@container (max-width: 830px) {
+  .pool-list li {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@container (max-width: 515px) {
+  .pool-list li {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pool-list .pool-source,
+  .pool-list li > span,
+  .pool-list li > div:has(.pool-meter) {
+    grid-column: 1 / -1;
+  }
+}

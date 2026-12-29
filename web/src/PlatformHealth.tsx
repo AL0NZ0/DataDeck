@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Activity, ChevronDown } from 'lucide-react'
 import { api } from './model'
 import './PlatformHealth.css'
+import { ConnectionPools } from './ConnectionPools'
 
 type Health = {
   load: { queries: number; queryLimit: number; exports: number; exportLimit: number; rejected: number }
@@ -15,6 +16,15 @@ type Health = {
   tasks: { name: string; enabled: number; active: number; unavailable?: boolean }[]
 }
 export function PlatformHealth() {
+  return (
+    <>
+      <PlatformStatus />
+      <ConnectionPools />
+    </>
+  )
+}
+
+function PlatformStatus() {
   const [data, set] = useState<Health | null>()
   useEffect(() => {
     const ctrl = new AbortController()
