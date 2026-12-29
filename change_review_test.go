@@ -129,6 +129,7 @@ func TestChangeReviewStorageFailureAndRetention(t *testing.T) {
 	id := submitFixture(t, s, src, "DELETE FROM products WHERE id=1")
 	r := s.records[0]
 	r.mark("restoring", "operator", "fixture")
+	r.RollbackSafety = rand.Text()
 	r.Backup = rand.Text()
 	if err = s.save(r); err != nil {
 		t.Fatal(err)
@@ -143,7 +144,7 @@ func TestChangeReviewStorageFailureAndRetention(t *testing.T) {
 		t.Fatal("missing immediate lock after failed final save")
 	}
 	loaded, err := newChanges(h, state)
-	if err != nil || !loaded.changePending(src, nil) {
+	if err != nil || !loaded.changePending(src, nil) || !loaded.changePinned(r.RollbackSafety) {
 		t.Fatal("failed final save not locked on restart")
 	}
 	// An unresolved order must survive history trimming, even if it is the oldest.

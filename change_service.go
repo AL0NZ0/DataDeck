@@ -30,15 +30,16 @@ type changeEvent struct {
 type changeOrder struct {
 	RunAt *time.Time `json:"runAt,omitempty"`
 	changeRisk
-	ID          string        `json:"id"`
-	Name        string        `json:"name"`
-	Kind        string        `json:"kind"`
-	Environment string        `json:"environment"`
-	Status      string        `json:"status"`
-	Expires     time.Time     `json:"expires"`
-	Events      []changeEvent `json:"events"`
-	Backup      string        `json:"backup,omitempty"`
-	Affected    int64         `json:"affected"`
+	ID             string        `json:"id"`
+	Name           string        `json:"name"`
+	Kind           string        `json:"kind"`
+	Environment    string        `json:"environment"`
+	Status         string        `json:"status"`
+	Expires        time.Time     `json:"expires"`
+	Events         []changeEvent `json:"events"`
+	RollbackSafety string        `json:"rollbackSafety,omitempty"`
+	Backup         string        `json:"backup,omitempty"`
+	Affected       int64         `json:"affected"`
 }
 type changeRecord struct {
 	changeOrder
@@ -382,7 +383,15 @@ func (s *changeService) execute(ctx context.Context, id string, in changeRequest
 				_, e := b.entry(r.Backup)
 				b.mu.Unlock()
 				if err = validRestore(e, src); err == nil {
-					if _, err = b.restore(ctx, src, e, r.rollback); err != nil {
+					if _, err = b.restoreArchive(ctx, src, e, r.rollback, func(_ []selection, safetyID string) error {
+						if safetyID == "" {
+							return errArchive
+						}
+						r.RollbackSafety = safetyID
+						s.mu.Lock()
+						defer s.mu.Unlock()
+						return s.save(r)
+					}); err != nil {
 						if errors.Is(err, errRestoreUnknown) {
 							err = errChangeUnknown
 						} else {

@@ -262,3 +262,38 @@ func TestBackupIntegrityStopAndSnapshots(t *testing.T) {
 		t.Fatal("shutdown published a failed verification")
 	}
 }
+
+func TestBackupIntegrityInterruptedFetch(t *testing.T) {
+	h, _ := testSync(t, "")
+	b := testBackups(t, h, t.TempDir())
+	b.store = &memoryBackupStore{}
+	req := backupRequest{Source: "shop_demo", Scope: "selected", Tables: []selection{{Name: "products"}}, Remote: true}
+	e, err := b.capture(t.Context(), h.get(req.Source), req, "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := os.ReadFile(b.path(e.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.mu.Lock()
+	err = b.eraseLocal(e.ID)
+	b.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, valid := range []bool{false, true} {
+		data := append([]byte(nil), payload...)
+		if !valid {
+			data[0] ^= 1
+		}
+		if err = os.WriteFile(b.path(e.ID), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		b.checkNext(time.Now())
+		got := snapshotArchive(t, b)
+		if got.Local != valid || valid && got.LocalCheck.Status != checkVerified {
+			t.Fatal("incorrect orphan recovery")
+		}
+	}
+}

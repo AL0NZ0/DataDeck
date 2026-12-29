@@ -447,17 +447,23 @@ func (a changeAssessment) apply(ctx context.Context, src *source) (int64, [32]by
 	if err := checkChangeReferences(ctx, tx, kind, a.table); err != nil {
 		return 0, zero, err
 	}
+	rollback := func(cause error) (int64, [32]byte, error) {
+		if tx.Rollback() != nil {
+			return 0, zero, errChangeUnknown
+		}
+		return 0, zero, cause
+	}
 	res, err := tx.ExecContext(ctx, a.Shape, append(a.plan.values, a.plan.filters...)...)
 	if err != nil {
-		return 0, zero, errors.New("写入失败，已请求回滚，请检查权限、约束和数据类型")
+		return rollback(errors.New("写入失败，已回滚，请检查权限、约束和数据类型"))
 	}
 	count, err := res.RowsAffected()
 	if err != nil || count < 0 || count > a.Matched || (a.Verb != "UPDATE" || kind != "mysql") && count != a.Matched {
-		return 0, zero, errors.New("实际影响行数与评估不符，已请求回滚")
+		return rollback(errors.New("实际影响行数与评估不符，已回滚"))
 	}
 	_, after, err := archiveRows(ctx, tx, kind, a.table, nil, false, nil)
 	if err != nil {
-		return 0, zero, err
+		return rollback(err)
 	}
 	if err = tx.Commit(); err != nil {
 		return 0, zero, errChangeUnknown

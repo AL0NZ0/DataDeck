@@ -42,6 +42,7 @@ export type Order = Risk & {
   runAt?: string
   events: { at: string; status: string; actor: string; note: string; outcome?: keyof typeof outcomes }[]
   backup?: string
+  rollbackSafety?: string
   affected: number
 }
 type Rollback = {
@@ -319,6 +320,11 @@ function Detail({
         <p>
           保护备份 <code>{v.backup}</code>
           {(success || v.status === 'rolledback') && ' · 影响 ' + v.affected + ' 行'}
+        </p>
+      )}
+      {v.rollbackSafety && (
+        <p>
+          回滚前保护备份 <code>{v.rollbackSafety}</code>
         </p>
       )}
       {success && direct && (

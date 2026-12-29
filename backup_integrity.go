@@ -175,6 +175,18 @@ func (b *backupService) checkNext(now time.Time) {
 		ctx, cancel := context.WithTimeout(b.ctx, 5*time.Minute)
 		local = b.checkLocal(ctx, e, now)
 		cancel()
+	} else if e.Remote {
+		// A fetch can stop after publishing its file but before saving the
+		// catalog. Never accept an orphan by filename or size alone.
+		if _, status := archiveMetadata(b.path(e.ID), e.Bytes); status == "" {
+			ctx, cancel := context.WithTimeout(b.ctx, 5*time.Minute)
+			f, check, err := inspectBackup(ctx, b.path(e.ID), e, nil)
+			cancel()
+			if err == nil {
+				f.Close()
+				local = check
+			}
+		}
 	}
 	if e.Remote && store != nil && e.RemoteCheck.due(now) && b.ctx.Err() == nil {
 		ctx, cancel := context.WithTimeout(b.ctx, 15*time.Second)
@@ -196,7 +208,12 @@ func (b *backupService) checkNext(now time.Time) {
 	if i < 0 || b.ctx.Err() != nil || current.LocalCheck != e.LocalCheck || current.RemoteCheck != e.RemoteCheck {
 		return
 	}
-	if local != nil && current.Local {
+	if local != nil && !e.Local && !current.Local && current.Remote && b.active == nil {
+		if info, status := archiveMetadata(b.path(e.ID), e.Bytes); status == "" && sameArchiveFile(local.info, info) {
+			b.Backups[i].Local = true
+			b.Backups[i].LocalCheck = local
+		}
+	} else if local != nil && current.Local {
 		b.Backups[i].LocalCheck = local
 	}
 	if remote != nil && current.Remote {

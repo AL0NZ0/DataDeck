@@ -266,7 +266,10 @@ func (b *backupService) startRestoreAs(c syncConfirmation, actor string) (string
 					TargetName: dst.Info.Name, Actor: actor, Tables: tables, Started: time.Now(), Status: "running"},
 				Endpoint: scheduleEndpoint(dst),
 			}
-			msg, err := b.restoreArchive(ctx, dst, e, t, &r)
+			msg, err := b.restoreArchive(ctx, dst, e, t, func(tables []selection, safetyID string) error {
+				r.Tables, r.SafetyID = tables, safetyID
+				return b.beginRestore(r)
+			})
 			return b.finishRestore(r, msg, err)
 		})
 	}
@@ -278,11 +281,8 @@ func (b *backupService) startRestoreAs(c syncConfirmation, actor string) (string
 	return id, nil
 }
 
-func (b *backupService) restore(ctx context.Context, dst *source, e backupEntry, ticket restoreTicket) (string, error) {
-	return b.restoreArchive(ctx, dst, e, ticket, nil)
-}
-
-func (b *backupService) restoreArchive(ctx context.Context, dst *source, e backupEntry, ticket restoreTicket, run *restoreRecord) (string, error) {
+// The owner must persist the pre-image ID before the first DDL or DML.
+func (b *backupService) restoreArchive(ctx context.Context, dst *source, e backupEntry, ticket restoreTicket, beforeWrite func([]selection, string) error) (string, error) {
 	f, z, m, err := openArchive(ctx, b.path(e.ID), e)
 	if err != nil {
 		return "", err
@@ -324,11 +324,8 @@ func (b *backupService) restoreArchive(ctx context.Context, dst *source, e backu
 			return "", fmt.Errorf("保护备份失败，未执行恢复：%w", err)
 		}
 	}
-	if run != nil {
-		run.SafetyID, run.Tables = safety.ID, selected
-		if err := b.beginRestore(*run); err != nil {
-			return "", err
-		}
+	if err := beforeWrite(selected, safety.ID); err != nil {
+		return "", err
 	}
 	// MySQL DDL is never executed inside the data transaction. Even the
 	// first failed call can leave a table behind if the reply was lost.

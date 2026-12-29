@@ -97,8 +97,11 @@ func exerciseChange(t *testing.T, h *hub, src *source, stmt string) {
 		t.Fatal("rollback preview", err)
 	}
 	req.Token, req.Action = preview.(restorePreview).Token, "rollback"
-	if _, err = s.execute(t.Context(), id, req); err != nil {
+	if result, err = s.execute(t.Context(), id, req); err != nil {
 		t.Fatal("rollback", err)
+	}
+	if id := result.(changeOrder).RollbackSafety; id == "" || id == order.Backup || id != h.backups.Backups[0].ID {
+		t.Fatal("rollback pre-image not linked")
 	}
 	if _, err = s.execute(t.Context(), id, req); err == nil {
 		t.Fatal("rollback replay")

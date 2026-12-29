@@ -141,7 +141,7 @@ func (s *changeService) changePinned(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, r := range s.records {
-		if r.Backup == id && (r.Status == "running" || r.Status == "restoring" || r.Status == "unknown") {
+		if (r.Backup == id || r.RollbackSafety == id) && (r.Status == "running" || r.Status == "restoring" || r.Status == "unknown") {
 			return true
 		}
 	}
