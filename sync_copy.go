@@ -86,12 +86,13 @@ func copyMonitored(ctx context.Context, src, dst *source, plans []copyPlan, prev
 	if err != nil {
 		return nil, nil, syncFailure("无法开启目标库事务", err)
 	}
+	writeAttempted := false
 	defer func() {
-		// Never carry a transient marker past an unconfirmed rollback.
+		// When cancellation wins the race, database/sql returns ErrTxDone
+		// before its rollback finishes and never reports the driver's result.
+		// Only a confirmed rollback makes attempted writes safe to replay.
 		if rollbackErr := write.Rollback(); rollbackErr != nil && err != nil && !unknownSyncCommit(err) {
-			// A canceled BeginTx context can make database/sql start its own
-			// rollback first. ErrTxDone in this case is not a driver failure.
-			if ctx.Err() == nil || !errors.Is(rollbackErr, sql.ErrTxDone) {
+			if writeAttempted || ctx.Err() == nil || !errors.Is(rollbackErr, sql.ErrTxDone) {
 				err = errUnknownSyncRollback
 			}
 		}
@@ -121,6 +122,10 @@ func copyMonitored(ctx context.Context, src, dst *source, plans []copyPlan, prev
 			continue
 		}
 		emit("clearing", i, 0)
+		if err = ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		writeAttempted = true
 		if _, err = write.ExecContext(ctx, "DELETE FROM "+qualified(kind, p.To)); err != nil {
 			return nil, nil, syncFailure(p.To.Name+" 无法清理目标数据，请检查外键依赖、权限和锁", err)
 		}
@@ -138,7 +143,7 @@ func copyMonitored(ctx context.Context, src, dst *source, plans []copyPlan, prev
 		}
 		// A ClickHouse table may have gained rows even if COUNT returned zero.
 		if counts[i] > 0 || clickHouseSyncSource(src) {
-			n, position, err = copyRows(ctx, read, write, src.Info.Kind, kind, p, position, counts[i], check, func(count int64) { emit("copying", i, count) })
+			n, position, err = copyRows(ctx, read, write, &writeAttempted, src.Info.Kind, kind, p, position, counts[i], check, func(count int64) { emit("copying", i, count) })
 			if err != nil {
 				return nil, nil, fmt.Errorf("%s：%w", name, err)
 			}
@@ -245,7 +250,7 @@ func clickHouseCopyValue(typ string, value any) any {
 	return value
 }
 
-func copyRows(ctx context.Context, read syncReader, write *sql.Tx, sourceKind, targetKind string, p copyPlan, last string, expected int64, check *copyCheck, progress func(int64)) (int64, string, error) {
+func copyRows(ctx context.Context, read syncReader, write *sql.Tx, writeAttempted *bool, sourceKind, targetKind string, p copyPlan, last string, expected int64, check *copyCheck, progress func(int64)) (int64, string, error) {
 	stmt, args := rowQuery(sourceKind, p, last)
 	rows, err := read.QueryContext(ctx, stmt, args...)
 	if err != nil {
@@ -270,6 +275,10 @@ func copyRows(ctx context.Context, read syncReader, write *sql.Tx, sourceKind, t
 		if len(batch) == 0 {
 			return nil
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		*writeAttempted = true
 		if err := writeBatch(ctx, write, targetKind, p, batch); err != nil {
 			return syncFailure("写入失败，请检查字段类型、唯一约束、外键和目标权限", err)
 		}

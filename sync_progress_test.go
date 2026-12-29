@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -175,7 +176,7 @@ func TestMonitoredCommitGate(t *testing.T) {
 
 func TestMonitoredCancellation(t *testing.T) {
 	a, b, plans := monitoredDemo(t, demoSpec())
-	for _, stage := range []string{"counting", "copying", "committing"} {
+	for _, stage := range []string{"counting", "clearing", "copying", "committing"} {
 		ctx, cancel := context.WithCancel(context.Background())
 		_, next, err := copyMonitored(ctx, a, b, plans, nil, func(p copyProgress) {
 			if p.Stage == stage {
@@ -183,7 +184,8 @@ func TestMonitoredCancellation(t *testing.T) {
 			}
 		})
 		cancel()
-		if !errors.Is(err, context.Canceled) || next != nil || retryableSyncError(err) {
+		uncertain := (stage == "copying" || stage == "committing") && unknownSyncRollback(err)
+		if (!errors.Is(err, context.Canceled) && !uncertain) || next != nil || retryableSyncError(err) {
 			t.Fatal(stage, err)
 		}
 		conn, err := b.writer.Conn(context.Background())
@@ -192,6 +194,39 @@ func TestMonitoredCancellation(t *testing.T) {
 		}
 		conn.Close()
 		countRows(t, b, "SELECT count(*) FROM orders", 0)
+	}
+}
+
+func TestSyncAutomaticRollbackAfterWriteRequiresReview(t *testing.T) {
+	for _, mode := range []string{"full", "incremental"} {
+		t.Run(mode, func(t *testing.T) {
+			spec := demoSpec()
+			if mode == "incremental" {
+				spec.Mode = mode
+				spec.Tables = []selection{{Name: "products", Cursor: "id"}}
+			}
+			a, b, plans := monitoredDemo(t, spec)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			_, next, err := copyMonitored(ctx, a, b, plans, nil, func(p copyProgress) {
+				if p.Stage != "committing" {
+					return
+				}
+				cancel()
+				// Obtaining this single-slot writer forces database/sql's
+				// asynchronous rollback to win over the explicit rollback.
+				wait, stop := context.WithTimeout(t.Context(), 3*time.Second)
+				defer stop()
+				conn, err := b.writer.Conn(wait)
+				if err != nil {
+					t.Fatal(err)
+				}
+				conn.Close()
+			})
+			if !unknownSyncRollback(err) || next != nil || retryableSyncError(err) {
+				t.Fatalf("unconfirmed rollback after %s: %v", mode, err)
+			}
+		})
 	}
 }
 
