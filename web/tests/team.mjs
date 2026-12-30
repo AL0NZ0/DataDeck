@@ -71,6 +71,32 @@ try {
   assert.equal(await p.locator('select[aria-label="当前数据源"] option').count(), 1)
   assert.equal(await p.getByText('添加成员').count(), 0)
   await shot(p, 'query')
+  const run = async (text) => {
+    await p.locator('.team-code .cm-content').click()
+    await p.keyboard.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a')
+    await p.keyboard.insertText(text)
+    await btn(p, '运行查询').click()
+  }
+  const results = p.locator('.team-result')
+  const rows = results.locator('.data-grid tbody tr')
+  await run('SELECT id FROM orders LIMIT 85')
+  await results.getByText('85 行', { exact: true }).waitFor()
+  await results.locator('th button').first().click()
+  await results.getByTitle('筛选结果').click()
+  await results.getByTitle('下一页').click()
+  assert.equal(await rows.count(), 35)
+  await run('SELECT 1 AS single')
+  await results.getByText('single', { exact: true }).waitFor()
+  assert.equal(await rows.count(), 1)
+  assert.equal(await rows.locator('td').last().textContent(), '1')
+  assert.equal(await results.locator('th[aria-sort]').count(), 0)
+  assert.equal(await results.getByPlaceholder('筛选结果').count(), 0)
+  const invalid = 'SELECT * FROM missing_member_fixture'
+  await run(invalid)
+  await results.locator('.query-error').waitFor()
+  assert.equal(await results.locator('.messages pre').textContent(), invalid)
+  await run('SELECT 1 AS single')
+  await rows.first().waitFor()
   await p.setViewportSize({ width: 390, height: 844 })
   await shot(p, 'mobile')
   await btn(admin, '编辑').click()
@@ -103,7 +129,7 @@ try {
   await btn(admin, '登录').waitFor()
   assert.deepEqual(errors, [])
   console.log(
-    'OK: login, assigned source, analyst query, role change, observer metrics, password rotation, audit, mobile, logout',
+    'OK: login, assigned source, analyst query and result reset, role change, observer metrics, password rotation, audit, mobile, logout',
   )
 } finally {
   await browser?.close()

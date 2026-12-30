@@ -1,4 +1,4 @@
-import { adminEnv, authenticate } from './admin.mjs'
+import { adminEnv, authenticate, mockSources } from './admin.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -139,10 +139,6 @@ try {
       return route.abort()
     }
     if (req.method() === 'GET') {
-      if (url.pathname === '/api/sources') {
-        const response = await route.fetch()
-        return route.fulfill({ json: [...(await response.json()), fixture] })
-      }
       if (req.url() === endpoint(fixture.id)) return route.fulfill({ json: postgresFixture(restricted) })
       if (req.url() === endpoint('shop_demo')) shopRequests++
     }
@@ -152,6 +148,7 @@ try {
     }
     return route.continue()
   })
+  await mockSources(page, origin, [fixture])
 
   const button = (name) => page.getByRole('button', { name, exact: true })
   const label = (name) => page.getByLabel(name, { exact: true })

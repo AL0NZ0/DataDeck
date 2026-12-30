@@ -811,6 +811,7 @@ function MemberQuery({ source }: { source: Source }) {
   async function run() {
     const text = (editor.current?.selection() || tab.text).trim()
     if (tab.running || !text) return
+    const resultId = crypto.randomUUID()
     set((v) => ({ ...v, running: true, result: undefined, error: undefined }))
     const c = (ctrl.current = new AbortController())
     notify('')
@@ -820,9 +821,15 @@ function MemberQuery({ source }: { source: Source }) {
         { source: source.id, text, limit: 500, timeout: 15 },
         c.signal,
       )
-      set((v) => ({ ...v, running: false, result, lastText: text }))
+      set((v) => ({ ...v, running: false, resultId, result, lastText: text }))
     } catch (e) {
-      set((v) => ({ ...v, running: false, error: c.signal.aborted ? '已取消' : (e as Error).message }))
+      set((v) => ({
+        ...v,
+        running: false,
+        resultId,
+        lastText: text,
+        error: c.signal.aborted ? '已取消' : (e as Error).message,
+      }))
     }
   }
   return (
@@ -896,6 +903,7 @@ function MemberQuery({ source }: { source: Source }) {
       {message && <p>{message}</p>}
       <div className={'team-result ' + (max ? 'wide' : '')}>
         <Results
+          key={tab.resultId ?? tab.id}
           tab={tab}
           max={max}
           toggle={() => zoom(!max)}

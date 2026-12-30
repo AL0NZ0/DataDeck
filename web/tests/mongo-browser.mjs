@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
-import { adminEnv, authenticate } from './admin.mjs'
+import { adminEnv, authenticate, mockSources } from './admin.mjs'
 
 const dir = await mkdtemp(join(tmpdir(), 'datadeck-mongo-browser-'))
 const service = spawn('../datadeck', ['-port', '0', '-sync-state', join(dir, 'sync.json')], {
@@ -50,10 +50,6 @@ try {
       return route.abort()
     }
     const path = url.pathname
-    if (path === '/api/sources') {
-      const res = await route.fetch()
-      return route.fulfill({ json: [...(await res.json()), ...fixtures] })
-    }
     if (path.startsWith('/api/live/mongo_')) {
       const at = new Date().toISOString()
       return route.fulfill({
@@ -90,6 +86,7 @@ try {
     errors.push('unexpected mongo operation')
     return route.fulfill({ status: 400, json: { error: 'unexpected command' } })
   })
+  await mockSources(page, origin, fixtures)
   const button = (name) => page.getByRole('button', { name, exact: true })
   const label = (name) => page.getByLabel(name, { exact: true })
   const open = async (id) => {

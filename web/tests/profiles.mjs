@@ -44,15 +44,16 @@ async function start() {
   const line = String((await once(service.stdout, 'data', { signal: AbortSignal.timeout(10000) }))[0])
   origin = line.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0]
   assert(origin)
-  page = await browser.newPage({ viewport: { width: 1440, height: 960 } })
+  const context = await browser.newContext({ viewport: { width: 1440, height: 960 } })
+  page = await context.newPage()
   headers = await authenticate(page.context(), origin)
   page.setDefaultTimeout(9000)
   page.on('pageerror', (e) => errors.push(e.message))
   await page.goto(origin + '/#sources')
   await button('新建资产').waitFor()
 }
-const button = (name) => page.getByRole('button', { name, exact: true })
-const card = () => page.locator('.profile-item').filter({ hasText: '订单库' })
+const button = (name, view = page) => view.getByRole('button', { name, exact: true })
+const card = (view = page) => view.locator('.profile-item').filter({ hasText: '订单库' })
 const field = (name) => page.getByRole('dialog').getByLabel(name, { exact: true })
 const fits = async () =>
   assert(
@@ -68,6 +69,70 @@ const read = async (name) => {
   const data = await r.json()
   assert(!JSON.stringify(data).includes(secret))
   return data
+}
+async function checkDisconnect(src) {
+  const second = await page.context().newPage()
+  second.setDefaultTimeout(9000)
+  second.on('pageerror', (e) => errors.push(e.message))
+  await second.goto(origin + '/#sources')
+  await card(second).getByText('已连接').waitFor()
+  await card(second).getByRole('button', { name: '打开工作台' }).click()
+  await second.locator('.cm-content').click()
+  await second.keyboard.insertText('SELECT 17')
+  await button('数据源', second).click()
+  await card(second).getByText('已连接').waitFor()
+
+  // Let the server disconnect first, but hold its response until another
+  // tab has been created and edited in the initiating window.
+  const url = origin + '/api/sources/' + src.id
+  const started = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  await page.route(url, async (route) => {
+    if (route.request().method() !== 'DELETE') return route.continue()
+    const response = await route.fetch()
+    started.resolve(response.ok())
+    await gate.promise
+    await route.fulfill({ response })
+  })
+  const tabs = page.locator('.tab-strip .tab')
+  const before = await tabs.count()
+  try {
+    await card().getByRole('button', { name: '断开', exact: true }).click()
+    await button('确认').click()
+    assert(await Promise.race([started.promise, sleep(9000, false, { ref: false })]), 'disconnect failed')
+    await button('工作台').click()
+    await page.getByTitle('新建查询').click()
+    await page.locator('.cm-content').click()
+    await page.keyboard.insertText('SELECT 42')
+  } finally {
+    gate.resolve()
+  }
+  await page.locator('.toast').filter({ hasText: '已断开' }).waitFor()
+  await page.unroute(url)
+  assert.equal(await tabs.count(), before + 1)
+  assert.equal(await page.locator('.cm-content').textContent(), 'SELECT 42')
+
+  await button('工作台', second).click()
+  await second.locator('.workspace').filter({ hasText: '已断开' }).waitFor()
+  await second.locator('.toolbar .run:disabled').waitFor()
+  assert.equal(await second.locator('.cm-content').textContent(), 'SELECT 17')
+  await button('数据源', second).click()
+  await card(second)
+    .getByText(/未连接/)
+    .waitFor()
+  await button('数据源').click()
+  await card().getByRole('button', { name: '连接', exact: true }).click()
+  await card().getByText('已连接').waitFor()
+  await button('工作台', second).click()
+  await button('数据源', second).click()
+  await card(second).getByText('已连接').waitFor()
+  await button('工作台', second).click()
+  await second.locator('.toolbar .run:disabled').waitFor()
+  await button('选择数据源', second).click()
+  await second.locator('.toolbar .popup button').filter({ hasText: '订单库' }).click()
+  await second.locator('.toolbar .run:enabled').waitFor()
+  assert.equal(await second.locator('.cm-content').textContent(), 'SELECT 17')
+  await second.close()
 }
 async function checkMiddlewareProfiles() {
   await page.setViewportSize({ width: 1440, height: 960 })
@@ -212,14 +277,17 @@ try {
   await card().getByText('可达 · 未连接').waitFor()
   await card().getByRole('button', { name: '连接', exact: true }).click()
   await card().getByText('已连接').waitFor()
+  const first = (await read('sources')).find((s) => s.profileId === p.id)
+  assert(first && !first.writable)
+  await checkDisconnect(first)
   const src = (await read('sources')).find((s) => s.profileId === p.id)
-  assert(src && !src.writable)
+  assert(src && !src.writable && src.id !== first.id)
   await card().getByRole('button', { name: '告警配置' }).click()
   assert.equal(await field('监控连接').inputValue(), src.id)
   await field('规则名称').fill('主库可用性')
   await button('保存规则').click()
   await page.locator('article').waitFor()
-  await page.close()
+  await page.context().close()
   await stop()
   await start()
   await card().getByText('已连接').waitFor()
@@ -281,7 +349,7 @@ try {
   await checkMiddlewareProfiles()
   assert.deepEqual(errors, [])
   console.log(
-    'OK: isolated PG asset, write guard, encryption, probes, restart with alerts, import preview, mobile, shortcuts, middleware prompts, anonymous batch and backup warnings',
+    'OK: isolated PG asset, multi-window disconnect and drafts, write guard, encryption, probes, restart with alerts, import preview, mobile, shortcuts, middleware prompts, anonymous batch and backup warnings',
   )
 } finally {
   await browser?.close()

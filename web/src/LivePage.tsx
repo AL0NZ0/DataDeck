@@ -169,11 +169,30 @@ interface Props {
   connect: () => void
 }
 
-export function LivePage(props: Props) {
+export function LivePage(props: Omit<Props, 'source'> & { source?: Source }) {
   const [interval, setIntervalSec] = useState(5)
   return (
     <main className="page sync-page live-page">
-      <LiveMonitor key={props.source.id} {...props} interval={interval} setIntervalSec={setIntervalSec} />
+      {props.source ? (
+        <LiveMonitor
+          key={props.source.id}
+          {...props}
+          source={props.source}
+          interval={interval}
+          setIntervalSec={setIntervalSec}
+        />
+      ) : (
+        <div className="page-inner">
+          <Picker
+            title="监控连接"
+            options={props.sources}
+            value=""
+            change={props.change}
+            disabled={false}
+            placeholder="连接已断开，请重新选择"
+          />
+        </div>
+      )}
     </main>
   )
 }

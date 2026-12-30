@@ -61,6 +61,7 @@ export interface Result {
   kafkaTopic?: { id?: string; partitions: number }
 }
 export interface Tab {
+  offline?: Source
   id: string
   source: string
   title: string

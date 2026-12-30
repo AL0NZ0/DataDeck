@@ -1,3 +1,4 @@
+import { useSourceRuntime } from './useSourceRuntime'
 import { supports } from './capabilities'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -179,33 +180,6 @@ function App({ identity }: { identity: Identity }) {
   const [notice, setNotice] = useState('')
   const noticeTimer = useRef<number>()
   const [fatal, setFatal] = useState('')
-  const [sources, setSources] = useState<Source[]>([])
-  function appendSource(s: Source) {
-    setSources((items) => (items.some((item) => item.id === s.id) ? items : [...items, s]))
-  }
-  useEffect(() => {
-    const ctrl = new AbortController()
-    let timer: number | undefined
-    async function syncRuntime() {
-      try {
-        const { pending, sources: active } = await api<{ pending: boolean; sources: Source[] }>(
-          'profiles/runtime',
-          undefined,
-          ctrl.signal,
-        )
-        if (ctrl.signal.aborted) return
-        for (const s of active) if (s.profileId) appendSource(s)
-        if (pending) timer = window.setTimeout(syncRuntime, 1200)
-      } catch {
-        /* initial list and connection errors are handled separately */
-      }
-    }
-    if (sources.length) syncRuntime()
-    return () => {
-      ctrl.abort()
-      clearTimeout(timer)
-    }
-  }, [sources.length, page])
   const [schemas, setSchemas] = useState<Record<string, Schema>>({})
   const [tabs, setTabs] = useState<Tab[]>(initialTabs)
   const [active, setActive] = useState(initialTabs[0].id)
@@ -225,11 +199,24 @@ function App({ identity }: { identity: Identity }) {
   const [exporting, setExporting] = useState<{ src: Source; table: Table }>()
   const [write, setWrite] = useState<Confirmation>()
   const current = tabs.find((t) => t.id === active) || tabs[0]
-  const src = sources.find((s) => s.id === current.source)
   const editor = useRef<EditorHandle | null>(null)
   const container = useRef<HTMLDivElement>(null)
   const counter = useRef(1)
-  const requests = useRef(new Map<string, AbortController>())
+  const requests = useRef(new Map<string, { controller: AbortController; source: string }>())
+  const { sources, publish, appendSource, forgetSource, isOnline } = useSourceRuntime(page, (removed) => {
+    for (const { controller, source } of requests.current.values())
+      if (removed.has(source)) controller.abort()
+    setSchemas((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => !removed.has(id))))
+    setTabs((prev) =>
+      prev.map((tab) => (removed.has(tab.source) ? { ...tab, offline: removed.get(tab.source) } : tab)),
+    )
+    setWrite((v) => (v && removed.has(v.src.id) ? undefined : v))
+    setExporting((v) => (v && removed.has(v.src.id) ? undefined : v))
+    showPlan((v) => (v && removed.has(v.source.id) ? undefined : v))
+  })
+  const connectedSource = sources.find((s) => s.id === current.source)
+  const src = connectedSource ?? current.offline
+  const offline = !connectedSource
   const loading = useRef(new Set<string>())
   const saved = favorites.find(
     (f) => f.sourceName === src?.name && f.kind === src?.kind && f.text === current.text,
@@ -266,15 +253,19 @@ function App({ identity }: { identity: Identity }) {
       Object.keys(schemas).forEach((key) => refresh(key, true))
       return
     }
-    if (!id || loading.current.has(id) || (!force && schemas[id]?.tables)) return
+    if (!id || !isOnline(id) || loading.current.has(id) || (!force && schemas[id]?.tables)) return
     loading.current.add(id)
     setSchemas((prev) => ({ ...prev, [id]: { ...prev[id], loading: true } }))
     api<Table[]>('sources/' + id + '/schema')
-      .then((tables) => setSchemas((prev) => ({ ...prev, [id]: { tables } })))
-      .catch((e) => setSchemas((prev) => ({ ...prev, [id]: { error: e.message } })))
+      .then((tables) => isOnline(id) && setSchemas((prev) => ({ ...prev, [id]: { tables } })))
+      .catch((e) => isOnline(id) && setSchemas((prev) => ({ ...prev, [id]: { error: e.message } })))
       .finally(() => loading.current.delete(id))
   }
   async function execute(tab: Tab, source: Source, stmt: string, token?: string) {
+    if (!isOnline(source.id)) {
+      toast('连接已断开，请重新选择数据源')
+      return
+    }
     if (requests.current.has(tab.id)) return
     if (!stmt.trim()) {
       toast('请先输入要运行的命令')
@@ -282,7 +273,7 @@ function App({ identity }: { identity: Identity }) {
       return
     }
     const controller = new AbortController()
-    requests.current.set(tab.id, controller)
+    requests.current.set(tab.id, { controller, source: source.id })
     patch(tab.id, { running: true, error: undefined })
     const time = now()
     const entry: RecordItem = {
@@ -306,6 +297,7 @@ function App({ identity }: { identity: Identity }) {
         },
         controller.signal,
       )
+      if (!isOnline(source.id)) return
       if (data.changeRequired) {
         setDraft({ source: source.id, sql: stmt })
         setPage('changes')
@@ -337,7 +329,7 @@ function App({ identity }: { identity: Identity }) {
   useEffect(() => {
     api<Source[]>('sources')
       .then((list) => {
-        setSources(list)
+        publish(list)
         const demo = list.find((s) => s.id === initialTabs[0].source)
         if (demo && workStarted) void execute(initialTabs[0], demo, initialTabs[0].text)
       })
@@ -365,6 +357,7 @@ function App({ identity }: { identity: Identity }) {
     )
   const run = () => execute(current, src, editor.current?.selection() || current.text)
   function create(t: Tab) {
+    if (!isOnline(t.source)) return toast('连接已断开，请重新选择数据源')
     setTabs((old) => [...old, t])
     setActive(t.id)
     setPage('work')
@@ -398,12 +391,13 @@ function App({ identity }: { identity: Identity }) {
   }
   function changeSource(s: Source) {
     if (s.id === current.source) return
-    if (isCommandKind(s.kind) || (src && isCommandKind(src.kind))) {
+    if ((isCommandKind(s.kind) || (src && isCommandKind(src.kind))) && !(offline && src?.kind === s.kind)) {
       newQuery(s)
       return
     }
     patch(current.id, {
       source: s.id,
+      offline: undefined,
       table: undefined,
       resultId: undefined,
       result: undefined,
@@ -435,7 +429,7 @@ function App({ identity }: { identity: Identity }) {
     void execute(tab, s, tab.text)
   }
   function removeTabs(ids: string[]) {
-    for (const id of ids) requests.current.get(id)?.abort()
+    for (const id of ids) requests.current.get(id)?.controller.abort()
     const left = tabs.filter((t) => !ids.includes(t.id))
     if (!left.length) left.push(makeTab('shop_demo', '查询 ' + counter.current++))
     if (ids.includes(current.id)) {
@@ -453,13 +447,7 @@ function App({ identity }: { identity: Identity }) {
   async function disconnect(s: Source) {
     try {
       await api('sources/' + s.id, undefined, undefined, 'DELETE')
-      setSources((prev) => prev.filter((item) => item.id !== s.id))
-      setSchemas((prev) => {
-        const next = { ...prev }
-        delete next[s.id]
-        return next
-      })
-      removeTabs(tabs.filter((t) => t.source === s.id).map((t) => t.id))
+      forgetSource(s.id)
       toast('已断开连接')
     } catch (e) {
       toast((e as Error).message)
@@ -528,7 +516,7 @@ function App({ identity }: { identity: Identity }) {
     window.addEventListener('pointercancel', end)
   }
   const commandOnly = isCommandKind(src.kind)
-  const planSupported = supports(src.kind, 'plan')
+  const planSupported = !offline && supports(src.kind, 'plan')
   const presets: Record<string, Record<string, string>> = commands
   return (
     <>
@@ -639,6 +627,7 @@ function App({ identity }: { identity: Identity }) {
             <button
               className="icon new-tab"
               title={commandOnly ? '新建命令' : '新建查询'}
+              disabled={offline}
               onClick={() => newQuery(src)}
             >
               <Plus />
@@ -659,6 +648,7 @@ function App({ identity }: { identity: Identity }) {
                     <>
                       <DbIcon kind={src.kind} />
                       <span className="ellipsis">
+                        {offline ? '已断开 · ' : ''}
                         {src.environment === 'prod' ? '【生产】' : ''}
                         {src.name}
                       </span>
@@ -688,13 +678,19 @@ function App({ identity }: { identity: Identity }) {
                   <button
                     key="stop"
                     className="primary danger-bg"
-                    onClick={() => requests.current.get(current.id)?.abort()}
+                    onClick={() => requests.current.get(current.id)?.controller.abort()}
                   >
                     <Square size={13} fill="currentColor" />
                     停止
                   </button>
                 ) : (
-                  <button key="run" className="primary run" title="运行选中内容或全部命令" onClick={run}>
+                  <button
+                    key="run"
+                    disabled={offline}
+                    className="primary run"
+                    title="运行选中内容或全部命令"
+                    onClick={run}
+                  >
                     <Play size={14} fill="currentColor" />
                     运行<kbd>{navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'} ↵</kbd>
                   </button>
@@ -737,6 +733,7 @@ function App({ identity }: { identity: Identity }) {
                 </button>
                 <Menu
                   label="常用命令"
+                  disabled={offline}
                   className="tool templates"
                   button={
                     <>
@@ -755,19 +752,27 @@ function App({ identity }: { identity: Identity }) {
                 </Menu>
                 <div className="grow" />
                 <span
-                  className={'mode' + (src.writable ? ' write' : '')}
+                  className={'mode' + (!offline && src.writable ? ' write' : '')}
                   title={
-                    src.demo
-                      ? '本地 SQLite 示例库'
-                      : src.writable
-                        ? commandOnly
-                          ? '每次写入需单独确认'
-                          : 'SQL 变更需审批后执行'
-                        : '写操作已禁用'
+                    offline
+                      ? '已保留草稿，请重新选择数据源'
+                      : src.demo
+                        ? '本地 SQLite 示例库'
+                        : src.writable
+                          ? commandOnly
+                            ? '每次写入需单独确认'
+                            : 'SQL 变更需审批后执行'
+                          : '写操作已禁用'
                   }
                 >
-                  {src.writable ? <ShieldAlert size={15} /> : <ShieldCheck size={15} />}
-                  {src.writable ? '可写模式' : '只读模式'}
+                  {offline ? (
+                    <CircleAlert size={15} />
+                  ) : src.writable ? (
+                    <ShieldAlert size={15} />
+                  ) : (
+                    <ShieldCheck size={15} />
+                  )}
+                  {offline ? '仅保留草稿' : src.writable ? '可写模式' : '只读模式'}
                 </span>
                 <span className="divider" />
                 <button
@@ -928,7 +933,7 @@ function App({ identity }: { identity: Identity }) {
           initialMode={overviewItem === liveSource && liveSource ? 'slow' : undefined}
           openCommand={openCommand}
           sources={sources}
-          source={sources.find((s) => s.id === liveSource) ?? src}
+          source={liveSource ? sources.find((s) => s.id === liveSource) : connectedSource}
           change={setLiveSource}
           connect={() => setDialog('connect')}
         />
@@ -970,7 +975,7 @@ function App({ identity }: { identity: Identity }) {
         <Connection
           close={close}
           connected={(s) => {
-            setSources((old) => [...old, s])
+            appendSource(s)
             close()
             if (page === 'live') setLiveSource(s.id)
             else if (!['sync', 'compare', 'backup', 'inspection'].includes(page)) newQuery(s)

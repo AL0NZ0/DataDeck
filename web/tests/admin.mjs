@@ -25,3 +25,21 @@ export async function authenticate(context, origin) {
   )
   return { ...headers, 'X-DataDeck-Session': session }
 }
+
+// Register after broader routes so the initial list and subsequent runtime
+// snapshots both include these connections without changing the pending flag.
+export function mockSources(page, origin, fixtures) {
+  return page.route(
+    (url) => url.origin === origin && ['/api/sources', '/api/profiles/runtime'].includes(url.pathname),
+    async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback()
+      const response = await route.fetch()
+      if (!response.ok()) return route.fulfill({ response })
+      const data = await response.json()
+      const json = Array.isArray(data)
+        ? [...data, ...fixtures]
+        : { ...data, sources: [...data.sources, ...fixtures] }
+      await route.fulfill({ response, json })
+    },
+  )
+}

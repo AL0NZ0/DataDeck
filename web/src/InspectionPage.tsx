@@ -167,7 +167,7 @@ type Props = {
 }
 export function InspectionPage({ initialSource, sources, connect, toast }: Props) {
   const [selected, choose] = useState(initialSource || 'shop_demo')
-  const src = sources.find((s) => s.id === selected) || sources[0]
+  const src = sources.find((s) => s.id === selected)
   return (
     <main className="page sync-page inspection-page">
       <div className="page-inner">
@@ -181,7 +181,18 @@ export function InspectionPage({ initialSource, sources, connect, toast }: Props
             新建连接
           </button>
         </div>
-        {src && <InspectConnection key={src.id} src={src} sources={sources} choose={choose} toast={toast} />}
+        {src ? (
+          <InspectConnection key={src.id} src={src} sources={sources} choose={choose} toast={toast} />
+        ) : (
+          <Picker
+            title="巡检连接"
+            options={sources}
+            value=""
+            change={choose}
+            disabled={false}
+            placeholder="连接已断开，请重新选择"
+          />
+        )}
       </div>
     </main>
   )

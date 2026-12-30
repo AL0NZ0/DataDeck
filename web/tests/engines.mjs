@@ -1,4 +1,4 @@
-import { adminEnv, authenticate } from './admin.mjs'
+import { adminEnv, authenticate, mockSources } from './admin.mjs'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
@@ -54,8 +54,6 @@ try {
     const r = route.request()
     const path = new URL(r.url()).pathname.slice(5)
     const done = (json) => route.fulfill({ json })
-    if (path === 'sources' && r.method() === 'GET')
-      return done([...(await (await route.fetch()).json()), ...fixtures])
     if (path.startsWith('live/test-'))
       return done({
         at: new Date().toISOString(),
@@ -142,6 +140,7 @@ try {
     if (path.startsWith('sources/test-') && path.endsWith('/schema')) return done([])
     return route.continue()
   })
+  await mockSources(page, origin, fixtures)
   const button = (name) => page.getByRole('button', { name, exact: true })
   const fits = async () =>
     assert(

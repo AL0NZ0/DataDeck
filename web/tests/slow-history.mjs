@@ -1,4 +1,4 @@
-import { adminEnv, authenticate } from './admin.mjs'
+import { adminEnv, authenticate, mockSources } from './admin.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -65,10 +65,6 @@ try {
     if (url.origin !== origin) {
       errors.push('unexpected nonlocal request')
       return route.abort()
-    }
-    if (url.pathname === '/api/sources' && req.method() === 'GET') {
-      const res = await route.fetch()
-      return route.fulfill({ json: [...(await res.json()), fixture, mysql] })
     }
     if (overview && url.pathname.startsWith('/api/performance/')) {
       const id = url.pathname.split('/')[3]
@@ -160,6 +156,7 @@ try {
     }
     return route.continue()
   })
+  await mockSources(page, origin, [fixture, mysql])
   const button = (name) => page.getByRole('button', { name, exact: true })
   const fit = async () =>
     assert(

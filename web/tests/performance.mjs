@@ -1,4 +1,4 @@
-import { adminEnv, authenticate } from './admin.mjs'
+import { adminEnv, authenticate, mockSources } from './admin.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -167,9 +167,7 @@ try {
     resize: { at: points[0].at, before: 9 * GiB, after: 10 * GiB },
     jump: { at: points[1].at, before: GiB, after: 4 * GiB },
   }
-  await page.route('**/api/sources', async (r) =>
-    r.fulfill({ json: [...(await (await r.fetch()).json()), cache] }),
-  )
+  await mockSources(page, origin, [cache])
   await page.route('**/api/live/cache_fixture', (r) =>
     r.fulfill({
       json: { ...last, history: [], issues: {}, sessions: [], locks: [], slow: [] },

@@ -64,12 +64,15 @@ export function Sources({ sources, connect, connected, remove, open, go, toast }
     }
   }, [])
   useEffect(() => {
-    refresh()
-    return () => {
+    void refresh()
+  }, [refresh, sources])
+  useEffect(
+    () => () => {
       current.current++
       cancel.current?.abort()
-    }
-  }, [refresh])
+    },
+    [],
+  )
   useEffect(() => {
     if (!profiles.some((p) => p.busy)) return
     const timer = setTimeout(refresh, 1200)
@@ -461,7 +464,9 @@ export function Sources({ sources, connect, connected, remove, open, go, toast }
       {leaving && (
         <Confirm
           title="断开连接"
-          text={'确认断开 ' + leaving.name + '？关联的定时同步将暂停，相关标签及未保存的编辑内容将被关闭。'}
+          text={
+            '确认断开 ' + leaving.name + '？关联的定时同步将暂停，工作台保留草稿，重新选择数据源后才能执行。'
+          }
           close={() => leave(undefined)}
           proceed={() => {
             remove(leaving)

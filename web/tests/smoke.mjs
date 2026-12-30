@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { adminEnv, authenticate } from './admin.mjs'
+import { adminEnv, authenticate, mockSources } from './admin.mjs'
 import { chromium } from 'playwright-core'
 import assert from 'node:assert/strict'
 import { readFile, mkdir } from 'node:fs/promises'
@@ -133,10 +133,7 @@ try {
   }))
   const fake = fixtures.find((v) => v.kind === 'rabbitmq')
   const queue = { namespace: 'ops/team', name: 'batch / "orders" \\ retry', fields: [] }
-  await page.route('**/api/sources', async (route) => {
-    const response = await route.fetch()
-    await route.fulfill({ response, json: [...(await response.json()), ...fixtures] })
-  })
+  await mockSources(page, origin, fixtures)
   await page.route('**/api/sources/test-*/schema', (route) =>
     route.fulfill({
       json: route
