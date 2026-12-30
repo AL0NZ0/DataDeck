@@ -108,7 +108,7 @@ try {
   await page.goto(origin + '/#backup')
   const history = page.locator('.restore-history')
   await history.getByText('待核实', { exact: true }).waitFor()
-  const locked = page.getByTitle('关联写入未完成或待核实，暂不能清理')
+  const locked = page.getByTitle('关联回滚预览、进行中或待核实的写入，暂不能清理')
   assert.deepEqual((await call()).pinned.sort(), [row.archiveId, row.safetyId].sort())
   assert.equal(await locked.count(), 2)
   assert(await locked.first().isDisabled())

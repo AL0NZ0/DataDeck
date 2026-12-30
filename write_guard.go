@@ -62,17 +62,21 @@ func (s *syncService) sameWriteTarget(j *syncJob, dst *source) bool {
 // Hold jobs.mu throughout the check and reservation. Never take jobs.mu
 // from inside a backup or change lock (see profileImpact lock order).
 func (s *syncService) pendingWrite(dst *source, tables []selection) error {
+	return s.writeConflict(dst, tables, false)
+}
+
+func (s *syncService) writeConflict(dst *source, tables []selection, reviewOnly bool) error {
 	for _, j := range s.jobs {
 		if j.needsReview() && s.sameWriteTarget(j, dst) && writeSetsOverlap(dst, j.Tables, tables) {
 			return errPendingSync
 		}
 	}
 	for _, r := range s.writes {
-		if r.pending() && r.Endpoint == scheduleEndpoint(dst) && writeSetsOverlap(dst, r.Tables, tables) {
+		if (!reviewOnly || r.Status == "unknown") && r.pending() && r.Endpoint == scheduleEndpoint(dst) && writeSetsOverlap(dst, r.Tables, tables) {
 			return errPendingDirect
 		}
 	}
-	if s.h.backups.restorePending(dst, tables) {
+	if s.h.backups.restoreConflict(dst, tables, reviewOnly) {
 		return errPendingRestore
 	}
 	if s.h.changes.changePending(dst, tables) {
@@ -90,6 +94,9 @@ func (s *syncService) guardWrite(dst *source, tables []selection) error {
 // Invalidate previously granted sync permissions as soon as a writer
 // publishes an uncertain outcome. Review itself must never re-arm a job.
 func (s *syncService) pauseConflicts() {
+	if c := s.h.changes; c != nil {
+		c.revokeConflicts(s)
+	}
 	for _, j := range s.jobs {
 		if j.running != nil || (j.next.IsZero() && j.approval.token == "") {
 			continue

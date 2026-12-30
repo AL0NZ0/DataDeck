@@ -360,7 +360,7 @@ func (b *backupService) pinned(id string) bool {
 // are never removed by retention or the local delete action.
 func (b *backupService) eraseLocal(id string) error {
 	if b.pinned(id) {
-		return errors.New("归档关联进行中或待核实的写入，暂不能清理")
+		return errors.New("归档关联回滚预览、进行中或待核实的写入，暂不能清理")
 	}
 	i, e := b.entry(id)
 	if i < 0 || !e.Local {

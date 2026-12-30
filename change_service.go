@@ -127,7 +127,8 @@ func (s *changeService) save(r changeRecord) error {
 	if i < 0 {
 		if len(next) >= 500 {
 			last := len(next) - 1
-			for last >= 0 && slices.Contains([]string{"pending", "approved", "scheduled", "running", "restoring", "unknown"}, next[last].Status) {
+			now := time.Now()
+			for last >= 0 && (next[last].awaitingExecution() || next[last].previewActive(now) || slices.Contains([]string{"running", "restoring", "unknown"}, next[last].Status)) {
 				last--
 			}
 			if last < 0 {
@@ -147,7 +148,7 @@ func (s *changeService) save(r changeRecord) error {
 }
 func (s *changeService) expire() error {
 	for _, r := range s.records {
-		if (r.Status == "pending" || r.Status == "approved" || r.Status == "scheduled") && (!time.Now().Before(r.Expires) || s.h.get(r.Source) == nil || !s.h.team.validSigners(r.Events)) {
+		if r.awaitingExecution() && (!time.Now().Before(r.Expires) || s.h.get(r.Source) == nil || !s.h.team.validSigners(r.Events)) {
 			r.mark("expired", "系统", "授权已过期、连接已断开或参与账号权限已变化")
 			if err := s.save(r); err != nil {
 				return err
@@ -182,6 +183,15 @@ func (s *changeService) submit(ctx context.Context, in changeRequest) (any, erro
 	r := changeRecord{changeOrder: changeOrder{changeRisk: a.changeRisk, ID: rand.Text(), Kind: src.Info.Kind, Name: src.Info.Name, Environment: src.Info.Environment, Expires: time.Now().Add(30 * time.Minute)}, Identity: historyKey(src), Source: src.Info.ID, digest: a.digest, statement: in.SQL}
 	r.TargetEndpoint, r.Target = scheduleEndpoint(src), a.plan.target
 	r.mark("pending", in.Actor, in.Note)
+	jobs := s.h.jobs
+	jobs.mu.Lock()
+	defer jobs.mu.Unlock()
+	if s.h.get(in.Source) != src {
+		return nil, changedTarget
+	}
+	if err := jobs.pendingWrite(src, r.writeTargets()); err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err = s.expire(); err != nil {
@@ -196,6 +206,24 @@ func (s *changeService) submit(ctx context.Context, in changeRequest) (any, erro
 }
 
 func (s *changeService) review(id string, in changeRequest) (any, error) {
+	if in.Action == "approve" || in.Action == "schedule" {
+		jobs := s.h.jobs
+		jobs.mu.Lock()
+		defer jobs.mu.Unlock()
+		s.mu.Lock()
+		order, err := s.find(id)
+		s.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		dst := s.h.get(order.Source)
+		if dst == nil {
+			return nil, errChangeStatus
+		}
+		if err := jobs.pendingWrite(dst, order.writeTargets()); err != nil {
+			return nil, err
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r, err := s.find(id)
@@ -250,34 +278,74 @@ func (s *changeService) review(id string, in changeRequest) (any, error) {
 	}
 	return r.changeOrder, s.save(r)
 }
-func (s *changeService) prepareRollback(ctx context.Context, id string, in changeRequest) (any, error) {
+
+// Reserve the archive before reading it. Revocation or a newer preview
+// cancels this reservation, even if manual review finishes while we read.
+func (s *changeService) beginPreview(id string, src *source, token string) (changeRecord, backupEntry, error) {
+	jobs, b := s.h.jobs, s.h.backups
+	jobs.mu.Lock()
+	defer jobs.mu.Unlock()
 	s.mu.Lock()
 	r, err := s.find(id)
 	s.mu.Unlock()
 	if err != nil {
-		return nil, err
+		return r, backupEntry{}, err
 	}
 	if r.Status != "success" || r.Backup == "" {
-		return nil, errChangeStatus
+		return r, backupEntry{}, errChangeStatus
 	}
-	src := s.h.get(in.Source)
-	if !eligibleChange(src) || historyKey(src) != r.Identity {
-		return nil, changedTarget
+	if !eligibleChange(src) || historyKey(src) != r.Identity || s.h.get(src.Info.ID) != src {
+		return r, backupEntry{}, changedTarget
 	}
-	b := s.h.backups
+	if err := jobs.pendingWrite(src, r.writeTargets()); err != nil {
+		return r, backupEntry{}, err
+	}
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	_, e := b.entry(r.Backup)
-	b.mu.Unlock()
-	if err = validRestore(e, src); err != nil {
+	if err := validRestore(e, src); err != nil {
+		return r, e, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.records {
+		v := &s.records[i]
+		if v.ID == id && v.Status == "success" && v.Backup == e.ID {
+			v.token = token
+			v.rollback = restoreTicket{id: e.ID, req: restoreRequest{Target: src.Info.ID}}
+			return *v, e, nil
+		}
+	}
+	return r, e, errChangeStatus
+}
+
+func (s *changeService) prepareRollback(ctx context.Context, id string, in changeRequest) (any, error) {
+	src := s.h.get(in.Source)
+	token := rand.Text()
+	r, e, err := s.beginPreview(id, src, token)
+	if err != nil {
 		return nil, err
 	}
+	issued := false
+	defer func() {
+		if issued {
+			return
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for i := range s.records {
+			if v := &s.records[i]; v.ID == id && v.token == token {
+				v.token, v.rollback = "", restoreTicket{}
+			}
+		}
+	}()
+	b := s.h.backups
 	f, _, m, err := openArchive(ctx, b.path(e.ID), e)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	req := restoreRequest{Target: src.Info.ID}
-	plan, digest, err := planRestore(ctx, src, e, m, req, nil)
+	plan, digest, err := planRestore(ctx, src, e, m, r.rollback.req, nil)
 	if err != nil {
 		return nil, errors.New("无法验证恢复范围，请检查备份和目标表")
 	}
@@ -287,19 +355,26 @@ func (s *changeService) prepareRollback(ctx context.Context, id string, in chang
 	if err = checkChangeReferences(ctx, src.db, src.Info.Kind, m.Tables[0].Table); err != nil {
 		return nil, err
 	}
-	current, err := readShape(ctx, src, m.Tables[0].Table)
-	if err != nil || !sameShape(current, m.Tables[0].Shape) {
+	if !sameShape(plan.Tables[0].shape, m.Tables[0].Shape) {
 		return nil, changedTarget
 	}
-	plan.Token = rand.Text()
-	plan.Expires = time.Now().Add(5 * time.Minute)
+	jobs := s.h.jobs
+	jobs.mu.Lock()
+	defer jobs.mu.Unlock()
+	if s.h.get(in.Source) != src {
+		return nil, changedTarget
+	}
+	if err := jobs.pendingWrite(src, r.writeTargets()); err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.records {
 		v := &s.records[i]
-		if v.ID == id && v.Status == "success" {
-			v.token = plan.Token
-			v.rollback = restoreTicket{e.ID, req, digest, plan.Expires}
+		if v.ID == id && v.Status == "success" && v.token == token {
+			plan.Token, plan.Expires = token, time.Now().Add(5*time.Minute)
+			v.rollback.digest, v.rollback.expires = digest, plan.Expires
+			issued = true
 			return plan, nil
 		}
 	}

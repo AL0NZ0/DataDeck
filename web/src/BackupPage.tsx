@@ -248,7 +248,7 @@ function FileRow({
               )}
               <button
                 className="icon"
-                title={pinned ? '关联写入未完成或待核实，暂不能清理' : '删除本地备份'}
+                title={pinned ? '关联回滚预览、进行中或待核实的写入，暂不能清理' : '删除本地备份'}
                 disabled={busy || pinned}
                 onClick={() =>
                   act({

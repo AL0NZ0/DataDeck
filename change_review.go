@@ -129,6 +129,65 @@ func (s *changeService) reviewResult(id, actor string, in changeReviewInput) err
 	return errChangeStatus
 }
 
+// A zero expiry identifies a preview being built. It protects the archive
+// but cannot be claimed for execution until the checks have completed.
+func (r changeRecord) previewActive(now time.Time) bool {
+	return r.Status == "success" && r.token != "" && (r.rollback.expires.IsZero() || r.rollback.expires.After(now))
+}
+
+func (r changeRecord) awaitingExecution() bool {
+	return r.Status == "pending" || r.Status == "approved" || r.Status == "scheduled"
+}
+
+// jobs.mu serializes grants and review. Never call pendingWrite while
+// holding changes.mu: it consults both the restore and order journals.
+func (s *changeService) revokeConflicts(jobs *syncService) {
+	now := time.Now()
+	s.mu.Lock()
+	var candidates []changeRecord
+	for _, r := range s.records {
+		if r.awaitingExecution() || r.previewActive(now) {
+			candidates = append(candidates, r)
+		}
+	}
+	s.mu.Unlock()
+	revoke := make(map[string]bool)
+	for _, r := range candidates {
+		id := r.Source
+		if r.Status == "success" {
+			id = r.rollback.req.Target
+		}
+		dst := s.h.get(id)
+		if dst == nil || jobs.writeConflict(dst, r.writeTargets(), true) != nil {
+			revoke[r.ID] = true
+		}
+	}
+	if len(revoke) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dirty := false
+	for i := range s.records {
+		r := &s.records[i]
+		if !revoke[r.ID] {
+			continue
+		}
+		if r.awaitingExecution() {
+			r.RunAt, r.dispatching = nil, false
+			r.mark("expired", "系统", "目标写入待核实或连接已断开，原授权和预约失效")
+			dirty = true
+		} else if r.Status == "success" {
+			r.token, r.rollback = "", restoreTicket{}
+		}
+	}
+	if dirty {
+		// Never restore a grant after a failed disk write. Startup also
+		// expires every pending, approved and scheduled order.
+		_ = savePrivateJSON(s.path, s.records)
+	}
+}
+
 // Called with backups.mu held. The reverse lock order is not allowed.
 func (s *changeService) changePinned(id string) bool {
 	if id == "" || s == nil {
@@ -136,7 +195,11 @@ func (s *changeService) changePinned(id string) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := time.Now()
 	for _, r := range s.records {
+		if r.Backup == id && r.previewActive(now) {
+			return true
+		}
 		if (r.Backup == id || r.RollbackSafety == id) && (r.Status == "running" || r.Status == "restoring" || r.Status == "unknown") {
 			return true
 		}

@@ -22,13 +22,17 @@ func restoreSelections(e backupEntry, req restoreRequest) []selection {
 }
 
 func (b *backupService) restorePending(dst *source, tables []selection) bool {
+	return b.restoreConflict(dst, tables, false)
+}
+
+func (b *backupService) restoreConflict(dst *source, tables []selection, reviewOnly bool) bool {
 	if b == nil || dst == nil {
 		return false
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, r := range b.restores {
-		if r.pending() && r.Endpoint == scheduleEndpoint(dst) && writeSetsOverlap(dst, r.Tables, tables) {
+		if (!reviewOnly || r.Status == "unknown") && r.pending() && r.Endpoint == scheduleEndpoint(dst) && writeSetsOverlap(dst, r.Tables, tables) {
 			return true
 		}
 	}
