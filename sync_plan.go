@@ -489,25 +489,43 @@ func validatePlan(ctx context.Context, dst *source, p *copyPlan, mode string) er
 
 // Refuse operations with implicit writes to other tables.
 func checkEffects(ctx context.Context, db syncReader, kind string, t table, mode string) error {
-	var unsafe bool
+	var unsafe, invalidTable bool
 	var err error
 	switch kind {
 	case "mysql":
-		err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM information_schema.triggers WHERE event_object_schema=DATABASE() AND event_object_table=?)
+		// A DROP/RENAME or ALTER between planning and acquiring the metadata
+		// lock can leave a same-named, non-transactional destination.
+		err = db.QueryRowContext(ctx, `SELECT NOT EXISTS(
+			SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND BINARY table_name=BINARY ?
+			AND table_type='BASE TABLE' AND engine='InnoDB'),
+			EXISTS(SELECT 1 FROM information_schema.triggers WHERE event_object_schema=DATABASE() AND event_object_table=?)
 			OR EXISTS(SELECT 1 FROM information_schema.referential_constraints
 			WHERE unique_constraint_schema=DATABASE() AND referenced_table_name=? AND
 			((? AND delete_rule IN ('CASCADE','SET NULL','SET DEFAULT')) OR
-			 (? AND update_rule IN ('CASCADE','SET NULL','SET DEFAULT'))))`, t.Name, t.Name, mode == "full", mode == "incremental").Scan(&unsafe)
+			 (? AND update_rule IN ('CASCADE','SET NULL','SET DEFAULT'))))`, t.Name, t.Name, t.Name, mode == "full", mode == "incremental").Scan(&invalidTable, &unsafe)
 	case "postgres":
+		// Roots of declarative partitions are valid sync destinations. Plain
+		// table inheritance would silently include unselected child rows.
 		err = db.QueryRowContext(ctx, `WITH RECURSIVE targets(id) AS (
-			SELECT $1::regclass::oid UNION SELECT i.inhrelid FROM pg_inherits i JOIN targets t ON t.id=i.inhparent
+			SELECT $1::regclass::oid UNION SELECT i.inhrelid FROM pg_catalog.pg_inherits i JOIN targets t ON t.id=i.inhparent
 		)
-		SELECT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid IN (SELECT id FROM targets) AND NOT tgisinternal AND tgenabled<>'D')
-			OR EXISTS(SELECT 1 FROM pg_constraint WHERE confrelid IN (SELECT id FROM targets) AND
-			(($2 AND confdeltype IN ('c','n','d')) OR ($3 AND confupdtype IN ('c','n','d'))))`, qualified("postgres", t), mode == "full", mode == "incremental").Scan(&unsafe)
+		SELECT EXISTS(
+			SELECT 1 FROM targets t JOIN pg_catalog.pg_class c ON c.oid=t.id
+			WHERE c.relkind NOT IN ('r','p') OR c.relrowsecurity OR c.relhasrules
+			OR (c.oid=$1::regclass AND $4<>'' AND c.relkind::text<>$4)
+			OR (NOT c.relispartition AND EXISTS(SELECT 1 FROM pg_catalog.pg_inherits WHERE inhrelid=c.oid))
+		), EXISTS(SELECT 1 FROM pg_catalog.pg_trigger WHERE tgrelid IN (SELECT id FROM targets) AND NOT tgisinternal AND tgenabled<>'D')
+			OR EXISTS(SELECT 1 FROM pg_catalog.pg_constraint WHERE confrelid IN (SELECT id FROM targets) AND
+			(($2 AND confdeltype IN ('c','n','d')) OR ($3 AND confupdtype IN ('c','n','d'))))`, qualified("postgres", t), mode == "full", mode == "incremental", t.Engine).Scan(&invalidTable, &unsafe)
 	}
 	if err != nil {
-		return syncFailure("无法检查目标表触发器或外键", err)
+		return syncFailure("无法检查目标表类型、触发器或外键", err)
+	}
+	if invalidTable {
+		if kind == "mysql" {
+			return errors.New("目标表缺失或已不是 InnoDB 普通表，已停止写入")
+		}
+		return errors.New("目标表类型已变化或涉及传统继承、规则、行级安全策略等不支持的结构，已停止写入")
 	}
 	if unsafe {
 		return errors.New("目标表有触发器或外键级联写入风险，已停止以避免影响其他表")

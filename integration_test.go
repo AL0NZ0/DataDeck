@@ -265,6 +265,9 @@ func TestSyncAdapters(t *testing.T) {
 					// A foreign key can point directly to a leaf, not the root.
 					exec(b, "CREATE TABLE parent_root(id BIGINT PRIMARY KEY, label TEXT) PARTITION BY RANGE(id)")
 					exec(b, "CREATE TABLE leaf PARTITION OF parent_root DEFAULT")
+					if err := checkEffects(ctx, b.db, "postgres", table{Name: "parent_root", Namespace: "public"}, "incremental"); err != nil {
+						t.Fatalf("ordinary partition rejected: %v", err)
+					}
 					exec(b, "ALTER TABLE leaf ADD UNIQUE(label)")
 					exec(b, "CREATE TABLE leaf_child(ref TEXT REFERENCES leaf(label) ON UPDATE CASCADE)")
 					err := checkEffects(ctx, b.db, "postgres", table{Name: "parent_root", Namespace: "public"}, "incremental")
@@ -303,6 +306,57 @@ func TestSyncAdapters(t *testing.T) {
 				exec(b, "DROP TABLE link_child")
 				exec(a, "DELETE FROM reports")
 				exec(b, "DELETE FROM reports")
+			})
+			t.Run("target-drift", func(t *testing.T) {
+				for _, db := range []*source{a, b} {
+					exec(db, "CREATE TABLE guard_copy(id BIGINT PRIMARY KEY)")
+					defer exec(db, "DROP TABLE guard_copy")
+				}
+				exec(a, "INSERT INTO guard_copy VALUES(1)")
+				exec(b, "INSERT INTO guard_copy VALUES(2)")
+				spec := syncSpec{Mode: "full", Tables: []selection{{Name: "guard_copy"}}}
+				if a.Info.Kind == "postgres" {
+					spec.Tables[0].Namespace = "public"
+				}
+				plans, _, err := planSync(ctx, a, b, spec)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Check both a fresh preflight and an earlier authorized plan.
+				reject := func(reason string) {
+					t.Helper()
+					if _, _, err := planSync(ctx, a, b, spec); err == nil {
+						t.Errorf("accepted %s during planning", reason)
+					}
+					clearing := false
+					_, _, err := copyMonitored(ctx, a, b, plans, nil, func(p copyProgress) {
+						if p.Stage == "clearing" {
+							clearing = true
+						}
+					})
+					if err == nil || clearing {
+						t.Errorf("stale plan reached target writes after %s", reason)
+					}
+					countRows(t, b, "SELECT COUNT(*) FROM guard_copy WHERE id=2", 1)
+				}
+				if b.Info.Kind == "mysql" {
+					exec(b, "ALTER TABLE guard_copy ENGINE=MyISAM")
+					reject("non-transactional engine switch")
+					return
+				}
+				exec(b, "CREATE TABLE legacy_child(extra TEXT) INHERITS (guard_copy)")
+				exec(b, "INSERT INTO legacy_child VALUES(3,'preserved')")
+				reject("traditional inheritance")
+				countRows(t, b, "SELECT COUNT(*) FROM ONLY legacy_child WHERE id=3 AND extra='preserved'", 1)
+				exec(b, "DROP TABLE legacy_child")
+				exec(b, "CREATE TABLE insert_log(id BIGINT)")
+				exec(b, "CREATE RULE extra_write AS ON INSERT TO guard_copy DO ALSO INSERT INTO insert_log VALUES(NEW.id)")
+				reject("write rule")
+				countRows(t, b, "SELECT COUNT(*) FROM insert_log", 0)
+				exec(b, "DROP RULE extra_write ON guard_copy")
+				exec(b, "DROP TABLE insert_log")
+				exec(b, "ALTER TABLE guard_copy ENABLE ROW LEVEL SECURITY")
+				reject("row-level security")
 			})
 			t.Run("precision", func(t *testing.T) { testSyncPrecision(t, ctx, a, b) })
 			t.Run("create-missing", func(t *testing.T) { testDDLCopy(t, ctx, a, b) })

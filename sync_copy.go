@@ -462,7 +462,9 @@ func mergeMySQL(ctx context.Context, tx *sql.Tx, p copyPlan, into string, args [
 func lockSyncTable(ctx context.Context, tx *sql.Tx, kind string, t table) error {
 	switch kind {
 	case "postgres":
-		_, err := tx.ExecContext(ctx, "LOCK TABLE "+qualified(kind, t)+" IN ROW EXCLUSIVE MODE")
+		// Serialize changes to both ordinary inheritance and partition trees
+		// while allowing independent row writers.
+		_, err := tx.ExecContext(ctx, "LOCK TABLE "+qualified(kind, t)+" IN SHARE UPDATE EXCLUSIVE MODE")
 		return err
 	case "mysql":
 		// Hold the metadata lock for this transaction without reading rows.
