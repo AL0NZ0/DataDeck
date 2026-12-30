@@ -60,6 +60,8 @@ async function dashboard(page, origin) {
   await section('慢查询')
     .getByText(/无耗时样本/)
     .waitFor()
+  const pending = section('待核实写入')
+  await pending.getByText('暂无需要人工核实的记录').waitFor()
   const sync = await page.request.post(origin + '/api/sync', {
     headers,
     data: {
@@ -77,6 +79,17 @@ async function dashboard(page, origin) {
   const rule = { source: 'shop_demo', sourceName: '合成实例', enabled: true, fired: now, last: now }
   const verified = { status: 'verified', checkedAt: now, verifiedAt: now }
   const plan = { sourceName: '同名实例', enabled: true, at: '01:00' }
+  const run = {
+    version: 'version',
+    sourceName: '来源',
+    targetName: '写入目标',
+    actor: 'tester',
+    started: now,
+    status: 'unknown',
+    tables: [{ name: 'events', namespace: 'sales' }],
+    message: 'not-for-overview',
+  }
+  const reviewed = { at: now, outcome: 'consistent', actor: 'admin', note: 'not-for-overview' }
   const fixtures = {
     alerts: {
       rules: [
@@ -86,12 +99,24 @@ async function dashboard(page, origin) {
       ],
     },
     sync: {
+      writes: [
+        ...['create', 'schema', 'data'].map((kind) => ({
+          ...run,
+          id: 'write-' + kind,
+          kind,
+          targetName: kind + '-target',
+        })),
+        { ...run, id: 'completed', kind: 'create', review: reviewed },
+        { ...run, id: 'in-progress', kind: 'schema', status: 'running' },
+      ],
       jobs: [
         {
           id: job,
           name: '同步样例',
           sourceName: '来源',
           targetName: '目标',
+          target: 'sync_demo',
+          tables: [{ namespace: 'source_only', name: 'products' }],
           runs: [{ status: 'failed', started: now, uncertain: true }],
         },
         { id: 'recovered', runs: [{ status: 'success' }, { status: 'failed' }] },
@@ -105,6 +130,16 @@ async function dashboard(page, origin) {
       ],
     },
     backups: {
+      restores: [
+        {
+          ...run,
+          id: 'restore',
+          archiveId: 'archive',
+          targetName: '恢复目标',
+          tables: [{ name: 'one' }, { name: 'two' }, { name: 'three' }],
+        },
+        { ...run, id: 'reviewed', archiveId: 'old', review: reviewed },
+      ],
       serverTime: now,
       store: { configured: true },
       plans: [
@@ -132,6 +167,9 @@ async function dashboard(page, origin) {
         risk: 'high',
         expires: now,
         shape: 'not-for-overview',
+        table: 'legacy',
+        wholeDatabase: true,
+        events: [{ at: now }],
       })),
     },
     'performance/shop_demo': {
@@ -144,11 +182,19 @@ async function dashboard(page, origin) {
     'performance/sync_demo': { top: [] },
   }
   let inject = true,
-    fail = false
+    fail = false,
+    detail = '',
+    stale = false
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname.slice(5)
+    if (path === detail) {
+      const data = await (await route.fetch()).json()
+      const key = path === 'backups' ? 'restores' : 'writes'
+      data[key] = stale ? [] : fixtures[path][key]
+      return route.fulfill({ json: data })
+    }
     if (!inject || !(path in fixtures)) return route.continue()
-    if (fail && ['alerts', 'performance/sync_demo'].includes(path))
+    if (fail && ['alerts', 'performance/sync_demo', 'backups'].includes(path))
       return route.fulfill({ status: 503, json: { error: 'not-for-overview' } })
     return route.fulfill({ json: fixtures[path] })
   })
@@ -186,6 +232,17 @@ async function dashboard(page, origin) {
       ),
     )
   }
+  assert.equal(await page.locator('.platform-health:not(.connection-pools)').count(), 1)
+  assert.equal(await page.locator('.connection-pools').count(), 1)
+  assert.equal(await pending.locator('h2 strong').innerText(), '6')
+  assert.equal(await pending.locator('.review-rows button').count(), 3)
+  await button('查看全部 6 条').click()
+  assert.equal(await pending.locator('.review-rows button').count(), 6)
+  assert.equal(await pending.getByText('sales.events', { exact: true }).count(), 3)
+  assert.equal(await pending.getByText('products', { exact: true }).count(), 1)
+  await pending.getByText('整库保护').waitFor()
+  await pending.getByText('one、two 等 3 张表').waitFor()
+  await button('收起').click()
   await shot('desktop')
   await page.setViewportSize({ width: 390, height: 844 })
   await shot('mobile')
@@ -195,7 +252,15 @@ async function dashboard(page, origin) {
   await section('慢查询')
     .getByText(/读取失败/)
     .waitFor()
-  assert.deepEqual(await counts(), ['—', '1', '2', '1', '3'])
+  await pending
+    .getByRole('alert')
+    .getByText(/恢复记录读取失败/)
+    .waitFor()
+  await ready()
+  assert.equal(await page.locator('.platform-health:not(.connection-pools)').count(), 1)
+  assert.equal(await page.locator('.connection-pools').count(), 1)
+  assert.equal(await pending.locator('h2 strong').innerText(), '至少 5')
+  assert.deepEqual(await counts(), ['—', '1', '2', '—', '3'])
   assert(!(await page.locator('.ops-home').innerText()).includes('not-for-overview'))
   assert(
     requests.every(
@@ -207,6 +272,37 @@ async function dashboard(page, origin) {
   await section('异常实例')
     .getByText(/不可达/)
     .waitFor()
+  for (const [name, target, path, dialog] of [
+    ['建表', 'create-target', 'sync', '登记核实结果 · 建表'],
+    ['结构修复', 'schema-target', 'sync', '登记核实结果 · 结构修复'],
+    ['数据修复', 'data-target', 'sync', '登记核实结果 · 数据修复'],
+    ['恢复', '恢复目标', 'backups', '登记恢复核实结果'],
+    ['恢复', '恢复目标', 'backups', ''],
+    ['建表', 'create-target', 'sync', ''],
+  ]) {
+    await ready()
+    await button('查看全部 6 条').click()
+    detail = path
+    stale = !dialog
+    await pending
+      .locator('.review-rows button')
+      .filter({ has: page.getByText(name, { exact: true }) })
+      .click()
+    await page.waitForURL(origin + (path === 'sync' ? '/#sync' : '/#backup'))
+    if (dialog) {
+      const view = page.getByRole('dialog', { name: dialog, exact: true })
+      await view.waitFor()
+      assert((await view.innerText()).includes(target))
+      assert(await view.locator('.modal-footer .primary').isDisabled())
+      await view.getByTitle('关闭', { exact: true }).click()
+    } else {
+      await page.getByRole('status').filter({ hasText: '已核实或已不在列表中' }).waitFor()
+      assert.equal(await page.getByRole('dialog').count(), 0)
+    }
+    detail = ''
+    await button('运维首页').click()
+  }
+  assert(requests.every(([method]) => method === 'GET'))
   for (const [title, row, hash, field, value] of [
     ['异常实例', '不可达', 'alerts', '规则、连接、对象或 ID', 'second'],
     ['同步失败', '同步样例', 'sync', '搜索任务名、ID 或连接名', job],
@@ -222,6 +318,22 @@ async function dashboard(page, origin) {
     if (hash === 'sync') await page.locator('.sync-details').waitFor()
     if (hash === 'backup') assert.equal(await button('定时计划').getAttribute('aria-pressed'), 'true')
     if (hash === 'live') assert.equal(await button('历史与容量').getAttribute('aria-pressed'), 'true')
+    inject = true
+    await button('运维首页').click()
+  }
+  for (const [name, path, label, value] of [
+    ['同步', 'sync', '搜索任务名、ID 或连接名', job],
+    ['工单', 'changes', '搜索工单、表名或申请人', 'test-unknown'],
+  ]) {
+    await ready()
+    await button('查看全部 6 条').click()
+    inject = false
+    await pending
+      .locator('.review-rows button')
+      .filter({ has: page.getByText(name, { exact: true }) })
+      .click()
+    await page.waitForURL(origin + '/#' + path)
+    assert.equal(await page.getByLabel(label).inputValue(), value)
     inject = true
     await button('运维首页').click()
   }
@@ -269,7 +381,7 @@ try {
   await exercise(true, access)
   assert.deepEqual(errors, [])
   console.log(
-    'OK: overview, missing data, scoped jumps, partial failure, desktop, mobile and member isolation',
+    'OK: overview, six pending write kinds, stale and scoped jumps, partial failure, desktop, mobile and member isolation',
   )
 } finally {
   await browser.close()

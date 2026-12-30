@@ -1,3 +1,4 @@
+import { pending, useReviewHistory } from './useReviewHistory'
 import { useState } from 'react'
 import { ChevronDown, History } from 'lucide-react'
 import { api } from './model'
@@ -28,8 +29,6 @@ const statuses = {
   failed: ['gray', '恢复失败'],
   unknown: ['orange', '待核实'],
 }
-
-const pending = (run: RestoreRun) => run.status === 'unknown' && !run.review
 
 export function pinnedArchives(runs: RestoreRun[]) {
   const pinned = new Set<string>()
@@ -159,21 +158,23 @@ function RestoreReview({
 }
 
 export function RestoreHistory({
+  initialId,
   runs,
   files,
   locate,
   refresh,
 }: {
+  initialId?: string
   runs: RestoreRun[]
   files: { id: string }[]
   locate: (id: string) => void
   refresh: () => void
 }) {
-  const [expanded, setExpanded] = useState<boolean>()
-  const [review, setReview] = useState<RestoreRun>()
-  if (!runs.length) return null
-  const unresolved = runs.filter(pending)
-  const open = expanded ?? unresolved.length > 0
+  const { review, setReview, missing, unresolved, open, setExpanded, stale } = useReviewHistory(
+    runs,
+    initialId,
+  )
+  if (!runs.length && !review && !missing) return null
   const available = new Set(files.map((file) => file.id))
   const link = (name: string, id: string) => (
     <div className="restore-link">
@@ -190,6 +191,11 @@ export function RestoreHistory({
   )
   return (
     <section className="sync-card restore-history">
+      {missing && (
+        <div role="status" className="warning">
+          所选恢复记录已核实或已不在列表中，请重新查看待核实写入。
+        </div>
+      )}
       <button className="plain restore-heading" aria-expanded={open} onClick={() => setExpanded(!open)}>
         <History size={17} />
         恢复记录 · {runs.length}
@@ -242,7 +248,7 @@ export function RestoreHistory({
         <RestoreReview
           run={review}
           close={() => setReview(undefined)}
-          stale={!unresolved.some((row) => row.id === review.id && row.version === review.version)}
+          stale={stale}
           done={() => {
             setReview(undefined)
             setExpanded(true)

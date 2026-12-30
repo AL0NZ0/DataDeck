@@ -7,11 +7,12 @@ import {
   ChevronRight,
   ClipboardCheck,
   RefreshCw,
+  ShieldAlert,
   Timer,
 } from 'lucide-react'
 import { api, type Source } from './model'
 import type { Alerts } from './AlertForm'
-import type { Snapshot } from './sync'
+import { writeKinds, type Snapshot } from './sync'
 import type { BackupState } from './BackupPage'
 import type { Order } from './Changes'
 import {
@@ -20,6 +21,7 @@ import {
   changeSummary,
   slowSummary,
   syncSummary,
+  type PendingWrite,
   type Summary,
 } from './OpsHome.data'
 import { PlatformHealth } from './PlatformHealth'
@@ -57,8 +59,73 @@ const panels = [
   },
 ] as const
 type Destination = (typeof panels)[number]['page']
-type Props = { sources: Source[]; open: (page: Destination, id?: string) => void }
+type Props = { sources: Source[]; open: (page: Destination, id?: string, historyId?: string) => void }
 type Readings = Partial<Record<Destination, Summary | null>>
+
+const reviewSources = [
+  ['sync', '同步及建表修复'],
+  ['backup', '恢复'],
+  ['changes', '工单'],
+] as const
+const operations = { ...writeKinds, sync: '同步', restore: '恢复', change: '工单' }
+
+function PendingWrites({ readings, open }: { readings: Readings; open: Props['open'] }) {
+  const [all, showAll] = useState(false)
+  const loading = reviewSources.some(([page]) => readings[page] === undefined)
+  const failed = reviewSources
+    .filter(([page]) => readings[page] === null || readings[page]?.missingHistory)
+    .map(([, label]) => label)
+  const items = reviewSources
+    .flatMap(([page]) => readings[page]?.pendingWrites ?? [])
+    .sort((a, b) => (Date.parse(a.started) || 0) - (Date.parse(b.started) || 0))
+  const partial = loading || failed.length > 0
+  function review({ kind, id }: PendingWrite) {
+    if (kind === 'change') open('changes', id)
+    else if (kind === 'sync') open('sync', id)
+    else open(kind === 'restore' ? 'backup' : 'sync', undefined, id)
+  }
+  return (
+    <section
+      className={'ops-reviews' + (items.length ? ' pending' : '')}
+      aria-label="待核实写入"
+      aria-busy={loading}
+    >
+      <div className="ops-head">
+        <ShieldAlert size={18} />
+        <h2>
+          待核实写入 <strong>{partial ? (items.length ? '至少 ' + items.length : '—') : items.length}</strong>
+        </h2>
+        {items.length > 3 && (
+          <button className="plain" aria-expanded={all} onClick={() => showAll(!all)}>
+            {all ? '收起' : '查看全部 ' + items.length + ' 条'}
+          </button>
+        )}
+        {!partial && !items.length && <span>暂无需要人工核实的记录</span>}
+      </div>
+      {failed.length > 0 && <p role="alert">{failed.join('、')}记录读取失败，待核实总数未知。请刷新概览。</p>}
+      {items.length > 0 && (
+        <>
+          <p>相关目标表已暂停写入。请先核对目标数据和备份，再到原记录登记结论。</p>
+          <div className="review-rows">
+            {(all ? items : items.slice(0, 3)).map((item) => (
+              <button key={item.kind + ':' + item.id} onClick={() => review(item)}>
+                <b>{operations[item.kind]}</b>
+                <span>{item.target}</span>
+                <span>{item.scope}</span>
+                <time dateTime={item.started}>
+                  {item.started && new Date(item.started).toLocaleString('zh-CN', { hour12: false })}
+                </time>
+                <span>
+                  去核实 <ChevronRight size={14} />
+                </span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+    </section>
+  )
+}
 
 export function OpsHome({ sources, open }: Props) {
   const [readings, setReadings] = useState<Readings>({})
@@ -73,7 +140,10 @@ export function OpsHome({ sources, open }: Props) {
     setReadings({})
     setAt(new Date().toLocaleTimeString('zh-CN', { hour12: false }))
     void read('alerts', api<Alerts>('alerts', undefined, ctrl.signal).then(alertSummary))
-    void read('sync', api<Snapshot>('sync', undefined, ctrl.signal).then(syncSummary))
+    void read(
+      'sync',
+      api<Snapshot>('sync', undefined, ctrl.signal).then((data) => syncSummary(data, sources)),
+    )
     void read('backup', api<BackupState>('backups', undefined, ctrl.signal).then(backupSummary))
     void read('changes', api<{ orders: Order[] }>('changes', undefined, ctrl.signal).then(changeSummary))
     void read('live', slowSummary(sources, ctrl.signal))
@@ -99,6 +169,7 @@ export function OpsHome({ sources, open }: Props) {
           </button>
         </header>
         <PlatformHealth key={stamp} />
+        <PendingWrites key={`reviews-${stamp}`} readings={readings} open={open} />
         <div className="ops-grid">
           {panels.map(({ page, title, unit, icon: Icon, hint }) => {
             const result = readings[page]

@@ -16,6 +16,7 @@
 
 - `datadeck_ready` 与 `/readyz` 使用同一份 2 秒缓存。`datadeck_issues` 包含当前本地存储异常和运行提示，`datadeck_queries_active`、`datadeck_exports_active` 和对应的 `_limit` 可用于观察并发。
 - `datadeck_tasks_available{kind="sync"}` 等于 0 表示本轮读锁繁忙，此时运行数、启用数和待核实数省略。告警繁忙时省略 `datadeck_alert_queue_*` 和 `datadeck_alert_delivery_*`，连接列表繁忙时 `datadeck_pools_available` 为 0 并省略池统计。缺测不能当作 0。
+- `datadeck_pending_writes` 只统计结果待核实的写入。`kind` 标签固定为 `sync`、`create`、`schema`、`data`、`restore`、`change`。前四项依赖 `sync` 任务锁，后两项分别依赖 `backup` 和 `change` 任务锁，锁忙时省略对应分类。原 `datadeck_sync_pending_reviews` 与 `kind="sync"` 取值相同，汇总时不要重复计算。
 - `datadeck_alert_queue_pending` 含在途和等待补发。`datadeck_alert_queue_rejected_total` 和 `datadeck_workload_rejected_total` 为启动后累计拒绝数。`datadeck_pools_sustained_pressure` 表示连续高占用的池数，连接断开后等待和回收汇总可能下降，这些值按 gauge 暴露。
 
 - `datadeck_alert_delivery_sent_total`、`datadeck_alert_delivery_failed_total`、`datadeck_alert_delivery_unknown_total` 分别累计成功、明确失败和回执未知的通知条数。队列拒绝已计入失败，勿重复相加。`datadeck_alert_delivery_last_success_timestamp_seconds` 仅在本次启动有过成功投递后提供。`datadeck_alert_queue_oldest_seconds` 在队列为空时为 0。

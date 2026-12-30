@@ -27,6 +27,10 @@ try {
   assert(!text.includes(token) && !text.includes(adminEnv.DATADECK_ADMIN_PASSWORD))
   assert(!text.includes('shop_demo'))
   assert(text.includes('datadeck_ready 1\n'))
+  assert(text.includes('datadeck_sync_pending_reviews 0\n'))
+  for (const kind of ['sync', 'create', 'schema', 'data', 'restore', 'change']) {
+    assert(text.includes(`datadeck_pending_writes{kind="${kind}"} 0\n`))
+  }
   assert(text.includes('datadeck_alert_queue_pending 0\n'))
   for (const field of [
     'delivery_sent_total',

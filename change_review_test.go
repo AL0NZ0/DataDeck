@@ -60,6 +60,24 @@ func TestChangeReviewUnknown(t *testing.T) {
 	admin := teamSignIn(t, app, "admin", password)
 	reader := teamEdit{Name: "analyst", Role: "analyst", Password: rand.Text(), Grants: []string{grantKey(h.get("shop_demo"))}}
 	admin.request(t, app, "POST", "/api/team/users", reader, 200)
+	// Scope is a public warning, never the private table selection or endpoint.
+	listURL := "/api/changes"
+	readList := func() string {
+		return admin.request(t, app, "GET", listURL, nil, 200).Body.String()
+	}
+	if strings.Contains(readList(), "wholeDatabase") {
+		t.Fatal("table-scoped order presented as database-wide")
+	}
+	s.mu.Lock()
+	s.records[0].Target = selection{}
+	s.mu.Unlock()
+	legacy := readList()
+	if !strings.Contains(legacy, `"wholeDatabase":true`) || strings.Contains(legacy, "targetEndpoint") || strings.Contains(legacy, "writeTarget") {
+		t.Fatal("legacy guard scope missing or private identifiers exposed")
+	}
+	s.mu.Lock()
+	s.records[0].Target = r.Target
+	s.mu.Unlock()
 	path := "/api/changes/" + id + "/review"
 	in := changeReviewInput{At: r.Events[len(r.Events)-1].At, Confirm: src.Info.Name, Outcome: "rolled_back", Note: "synthetic evidence"}
 	testMember{}.request(t, app, "POST", path, in, 401)

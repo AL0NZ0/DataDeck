@@ -34,6 +34,7 @@ type Risk = {
   keyed: boolean
 }
 export type Order = Risk & {
+  wholeDatabase?: boolean
   id: string
   kind: Source['kind']
   name: string

@@ -1,11 +1,28 @@
 import { api, duration, type Source } from './model'
+import { pending as pendingWrite } from './useReviewHistory'
 import type { Alerts } from './AlertForm'
 import type { BackupState } from './BackupPage'
 import type { Order } from './Changes'
-import type { Snapshot } from './sync'
+import { label, targetSchema, type Selection, type Snapshot, type WriteRun } from './sync'
 
 export type OverviewItem = { id: string; name: string; detail: string; status: string }
+export type PendingWrite = {
+  id: string
+  kind: WriteRun['kind'] | 'sync' | 'restore' | 'change'
+  target: string
+  scope: string
+  started: string
+}
+
+function tableScope(tables: Selection[], dst?: Source) {
+  if (!tables?.length || tables.some((t) => !t.name)) return '整库保护'
+  const names = tables.slice(0, 2).map((t) => label(dst ? { ...t, namespace: targetSchema(t, dst) } : t))
+  return names.join('、') + (tables.length > names.length ? ` 等 ${tables.length} 张表` : '')
+}
+
 export type Summary = {
+  pendingWrites?: PendingWrite[]
+  missingHistory?: boolean
   // An unknown count must not look like an observed zero.
   count?: number
   items: OverviewItem[]
@@ -39,12 +56,37 @@ export function alertSummary({ rules, warning }: Alerts): Summary {
   }
 }
 
-export function syncSummary({ jobs }: Snapshot): Summary {
+export function syncSummary({ jobs, writes }: Snapshot, sources: Source[]): Summary {
+  const pendingWrites: PendingWrite[] = []
+  for (const job of jobs) {
+    const last = job.runs[0]
+    if (!last?.uncertain || last.review) continue
+    const dst = sources.find((s) => s.id === job.target)
+    pendingWrites.push({
+      id: job.id,
+      kind: 'sync',
+      target: job.targetName,
+      started: last.started,
+      scope: tableScope(job.tables, dst) + (!dst && job.tables?.length ? '（按任务选表显示）' : ''),
+    })
+  }
+  for (const r of writes ?? []) {
+    if (!pendingWrite(r)) continue
+    pendingWrites.push({
+      id: r.id,
+      kind: r.kind,
+      target: r.targetName,
+      scope: tableScope(r.tables),
+      started: r.started,
+    })
+  }
   const failed = jobs
     .filter((j) => ['failed', 'interrupted'].includes(j.runs[0]?.status))
     .sort((a, b) => Date.parse(b.runs[0].started) - Date.parse(a.runs[0].started))
   const pending = jobs.filter((j) => !j.runs.length || j.runs[0].status === 'running').length
   return {
+    pendingWrites,
+    missingHistory: !Array.isArray(writes),
     count: pending < jobs.length ? failed.length : undefined,
     items: failed.map((j) => ({
       id: j.id,
@@ -67,7 +109,14 @@ export function syncSummary({ jobs }: Snapshot): Summary {
   }
 }
 
-export function backupSummary({ plans, backups, serverTime, store, checkSaveFailed }: BackupState): Summary {
+export function backupSummary({
+  plans,
+  backups,
+  restores,
+  serverTime,
+  store,
+  checkSaveFailed,
+}: BackupState): Summary {
   const now = Date.parse(serverTime)
   if (!Number.isFinite(now)) throw new Error('无法判断备份时间')
   // Names are mutable and manual backups may cover a different set of tables.
@@ -108,6 +157,14 @@ export function backupSummary({ plans, backups, serverTime, store, checkSaveFail
     }
   }
   return {
+    missingHistory: !Array.isArray(restores),
+    pendingWrites: (restores ?? []).filter(pendingWrite).map((r) => ({
+      id: r.id,
+      kind: 'restore',
+      target: r.targetName,
+      scope: tableScope(r.tables),
+      started: r.started,
+    })),
     count: enabled.length > absent ? expired.length : undefined,
     items: [...expired, ...other],
     note: [
@@ -135,6 +192,15 @@ export function changeSummary({ orders }: { orders: Order[] }): Summary {
         Date.parse(a.expires) - Date.parse(b.expires),
     )
   return {
+    pendingWrites: orders
+      .filter((o) => o.status === 'unknown')
+      .map((o) => ({
+        id: o.id,
+        kind: 'change',
+        target: o.name,
+        scope: o.wholeDatabase || !o.table ? '整库保护' : o.table,
+        started: o.events?.at(-1)?.at || '',
+      })),
     count: pending.length,
     items: pending.map((o) => ({
       id: o.id,

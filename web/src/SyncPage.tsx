@@ -291,6 +291,7 @@ function Details({
 
 export function SyncPage({
   initialJob = '',
+  initialWrite,
   refreshSchema,
   sources,
   connect,
@@ -300,6 +301,7 @@ export function SyncPage({
   toast,
 }: {
   initialJob?: string
+  initialWrite?: string
   refreshSchema: (id: string) => void
   sources: Source[]
   connect: () => void
@@ -395,7 +397,7 @@ export function SyncPage({
             </button>
           </div>
         )}
-        <WriteHistory runs={state?.writes || []} refresh={reload} />
+        {state && <WriteHistory runs={state.writes || []} initialId={initialWrite} refresh={reload} />}
         {!state ? (
           !error && (
             <div className="nothing">

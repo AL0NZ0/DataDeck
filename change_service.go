@@ -542,9 +542,15 @@ func (s *changeService) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/changes", func(w http.ResponseWriter, req *http.Request) {
 		s.mu.Lock()
 		err := s.expire()
-		list := make([]changeOrder, 0, len(s.records))
+		// Legacy orders may have only a display name. Report the actual
+		// guard scope without disclosing the private endpoint or identity.
+		type listedOrder struct {
+			changeOrder
+			WholeDatabase bool `json:"wholeDatabase,omitempty"`
+		}
+		list := make([]listedOrder, 0, len(s.records))
 		for _, r := range s.records {
-			list = append(list, r.changeOrder)
+			list = append(list, listedOrder{r.changeOrder, r.Status == "unknown" && r.Target.Name == ""})
 		}
 		s.mu.Unlock()
 		if err != nil {

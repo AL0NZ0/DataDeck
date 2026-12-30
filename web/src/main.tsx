@@ -130,7 +130,7 @@ function hashPage(): Page {
 
 function App({ identity }: { identity: Identity }) {
   const [page, setPage] = useState<Page>(hashPage)
-  const [focus, focusItem] = useState<{ page: Page; id?: string }>()
+  const [focus, focusItem] = useState<{ page: Page; id?: string; historyId?: string }>()
   const overviewItem = focus?.page === page ? focus.id : undefined
   const [workStarted, startWork] = useState(page !== 'overview' && page !== 'schedules')
   const [draft, setDraft] = useState<Draft>()
@@ -827,9 +827,9 @@ function App({ identity }: { identity: Identity }) {
         <Suspense fallback={<p role="status">正在加载运维首页…</p>}>
           <OpsHome
             sources={sources}
-            open={(where, id) => {
+            open={(where, id, historyId) => {
               setTarget('')
-              focusItem({ page: where, id })
+              focusItem({ page: where, id, historyId })
               if (where === 'live') setLiveSource(id ?? '')
               setPage(where)
             }}
@@ -869,6 +869,7 @@ function App({ identity }: { identity: Identity }) {
       {page === 'sync' && (
         <SyncPage
           initialJob={overviewItem}
+          initialWrite={focus?.page === 'sync' ? focus.historyId : undefined}
           openAutomation={(id) => {
             setAutomationJob(id)
             setPage('automation')
@@ -898,6 +899,7 @@ function App({ identity }: { identity: Identity }) {
         <Suspense fallback={<p role="status">正在加载备份与恢复…</p>}>
           <BackupPage
             initialPlan={overviewItem}
+            initialRestore={focus?.page === 'backup' ? focus.historyId : undefined}
             initialSource={target}
             sources={sources}
             refreshSchema={(id) => refresh(id, true)}

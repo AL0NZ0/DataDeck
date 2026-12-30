@@ -411,6 +411,7 @@ function PlanRow({ item: p, busy, store, act }: RowActions & { item: Plan }) {
 
 export function BackupPage({
   initialPlan,
+  initialRestore,
   initialSource,
   sources,
   connect,
@@ -418,6 +419,7 @@ export function BackupPage({
   refreshSchema,
 }: {
   initialPlan?: string
+  initialRestore?: string
   initialSource?: string
   sources: Source[]
   connect: () => void
@@ -653,6 +655,7 @@ export function BackupPage({
               </div>
             )}
             <RestoreHistory
+              initialId={initialRestore}
               runs={state.restores || []}
               files={files}
               refresh={reload}

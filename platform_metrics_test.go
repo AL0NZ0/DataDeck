@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPlatformMetricsAccess(t *testing.T) {
@@ -101,5 +102,67 @@ func TestPlatformMetricsAggregation(t *testing.T) {
 		if !strings.Contains(body, "datadeck_"+want+"\n") {
 			t.Fatalf("missing %s", want)
 		}
+	}
+}
+
+func TestPlatformPendingWrites(t *testing.T) {
+	review := &syncResolution{Actor: "admin", At: time.Now(), Outcome: "consistent", Note: "private-fixture"}
+	write := func(kind, status string, review *syncResolution) writeRecord {
+		return writeRecord{writeView: writeView{Kind: kind, Status: status, Review: review, TargetName: "private-fixture"}}
+	}
+	h := &hub{
+		jobs: &syncService{
+			jobs: []*syncJob{
+				{jobData: jobData{Runs: []syncRecord{{Status: "failed", Uncertain: true}}}},
+				{jobData: jobData{Runs: []syncRecord{{Status: "interrupted"}}}},
+				{jobData: jobData{Runs: []syncRecord{{Status: "running"}, {Status: "interrupted"}}}},
+				{jobData: jobData{Runs: []syncRecord{{Status: "interrupted", Review: review}}}},
+			},
+			writes: []writeRecord{
+				write("create", "unknown", nil), write("create", "running", nil),
+				write("schema", "unknown", nil), write("schema", "unknown", review),
+				write("data", "unknown", nil), write("data", "unknown", nil),
+				write("data", "failed", nil), write("private-fixture", "unknown", nil),
+			},
+		},
+		backups: &backupService{restores: []writeRecord{
+			write("", "unknown", nil), write("", "unknown", review), write("", "running", nil),
+		}},
+		changes: &changeService{records: []changeRecord{
+			{changeOrder: changeOrder{Status: "unknown", Name: "private-fixture"}},
+			{changeOrder: changeOrder{Status: "reviewed"}},
+			{changeOrder: changeOrder{Status: "restoring"}},
+			{changeOrder: changeOrder{Status: "running"}},
+		}},
+	}
+	p := &platformMonitor{h: h}
+	scrape := func() string { return platformMetrics(p.status(), poolReport{}, false) }
+	body := scrape()
+	if strings.Contains(body, "private-fixture") || strings.Count(body, "\ndatadeck_pending_writes{") != 6 {
+		t.Fatal("unexpected pending write labels")
+	}
+	for _, sample := range []string{
+		"# TYPE datadeck_pending_writes gauge", "datadeck_sync_pending_reviews 2",
+		`datadeck_pending_writes{kind="sync"} 2`, `datadeck_pending_writes{kind="create"} 1`,
+		`datadeck_pending_writes{kind="schema"} 1`, `datadeck_pending_writes{kind="data"} 2`,
+		`datadeck_pending_writes{kind="restore"} 1`, `datadeck_pending_writes{kind="change"} 1`,
+	} {
+		if !strings.Contains(body, sample+"\n") {
+			t.Errorf("missing %s", sample)
+		}
+	}
+	h.jobs.mu.Lock()
+	busy := scrape()
+	h.jobs.mu.Unlock()
+	if strings.Count(busy, "\ndatadeck_pending_writes{") != 2 || !strings.Contains(busy, `datadeck_pending_writes{kind="restore"} 1`) || !strings.Contains(busy, `datadeck_pending_writes{kind="change"} 1`) {
+		t.Fatal("busy sync scheduler changed unrelated metrics or published stale counts")
+	}
+	h.backups.mu.Lock()
+	h.changes.mu.Lock()
+	busy = scrape()
+	h.changes.mu.Unlock()
+	h.backups.mu.Unlock()
+	if strings.Count(busy, "\ndatadeck_pending_writes{") != 4 || strings.Contains(busy, `datadeck_pending_writes{kind="restore"}`) || strings.Contains(busy, `datadeck_pending_writes{kind="change"}`) {
+		t.Fatal("busy archive or order scheduler reported pending writes")
 	}
 }

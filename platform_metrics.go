@@ -90,8 +90,16 @@ func platformMetrics(s platformStatus, pools poolReport, available bool) string 
 			fmt.Fprintf(&b, "datadeck_%s{kind=%q} %d\n", family.name, t.kind, family.value(t))
 		}
 	}
-	if s.syncReviews != nil {
-		write("sync_pending_reviews", "Sync tasks awaiting review.", *s.syncReviews)
+	if n, ok := s.writeCounts["sync"]; ok {
+		write("sync_pending_reviews", "Sync tasks awaiting review.", n)
+	}
+	if len(s.writeCounts) > 0 {
+		declare("pending_writes", "gauge", "Writes with uncertain outcomes awaiting manual review.")
+		for _, kind := range []string{"sync", "create", "schema", "data", "restore", "change"} {
+			if n, ok := s.writeCounts[kind]; ok {
+				fmt.Fprintf(&b, "datadeck_pending_writes{kind=%q} %d\n", kind, n)
+			}
+		}
 	}
 	if q := s.Queue; q != nil {
 		write("alert_queue_pending", "Pending alert notices including in-flight requests.", q.Pending)

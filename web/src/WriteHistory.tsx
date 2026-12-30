@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { pending, useReviewHistory } from './useReviewHistory'
 import { ChevronDown, History } from 'lucide-react'
 import { formatTime, key, label, writeKinds, type WriteRun } from './sync'
 import { outcomes, SyncReview } from './SyncReview'
@@ -11,16 +11,27 @@ const status = {
   unknown: ['待核实', 'orange'],
 }
 
-const pending = (run: WriteRun) => run.status === 'unknown' && !run.review
-
-export function WriteHistory({ runs, refresh }: { runs: WriteRun[]; refresh: () => void }) {
-  const [expanded, setExpanded] = useState<boolean>()
-  const [review, setReview] = useState<WriteRun>()
-  if (!runs.length && !review) return null
-  const unresolved = runs.filter(pending)
-  const open = expanded ?? unresolved.length > 0
+export function WriteHistory({
+  runs,
+  refresh,
+  initialId,
+}: {
+  runs: WriteRun[]
+  refresh: () => void
+  initialId?: string
+}) {
+  const { review, setReview, missing, unresolved, open, setExpanded, stale } = useReviewHistory(
+    runs,
+    initialId,
+  )
+  if (!runs.length && !review && !missing) return null
   return (
     <section className="sync-card write-history">
+      {missing && (
+        <div role="status" className="warning">
+          所选建表与修复记录已核实或已不在列表中，请重新查看待核实写入。
+        </div>
+      )}
       <button className="plain write-heading" aria-expanded={open} onClick={() => setExpanded(!open)}>
         <History size={16} />
         建表与修复记录 · {runs.length}
@@ -80,7 +91,7 @@ export function WriteHistory({ runs, refresh }: { runs: WriteRun[]; refresh: () 
       {review && (
         <SyncReview
           write={review}
-          stale={!unresolved.some((r) => r.id === review.id && r.version === review.version)}
+          stale={stale}
           close={() => setReview(undefined)}
           done={() => {
             setReview(undefined)

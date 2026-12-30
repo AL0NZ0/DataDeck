@@ -36,7 +36,7 @@ type platformLoad struct {
 }
 
 type platformStatus struct {
-	syncReviews *int
+	writeCounts map[string]int
 	Load        platformLoad      `json:"load"`
 	Ready       bool              `json:"ready"`
 	Uptime      int64             `json:"uptimeSeconds"`
@@ -129,6 +129,8 @@ func platformDB(ctx context.Context, db *sql.DB, original os.FileInfo, path, pro
 func (p *platformMonitor) status() platformStatus {
 	at, failures := p.storage()
 	out := platformStatus{Ready: len(failures) == 0, Checked: at, Uptime: int64(time.Since(p.started).Seconds()), Issues: append([]string{}, failures...)}
+	// Missing keys indicate unavailable scheduler snapshots, not zero pending writes.
+	out.writeCounts = make(map[string]int, 6)
 	issue := func(msg string) { out.Issues = append(out.Issues, msg) }
 	collect := func(kind, name string, mu *sync.Mutex, read func(*platformTask)) {
 		t := platformTask{kind: kind, Name: name}
@@ -149,10 +151,19 @@ func (p *platformMonitor) status() platformStatus {
 	if s := h.jobs; s != nil {
 		collect("sync", "数据同步", &s.mu, func(t *platformTask) {
 			warning := false
-			out.syncReviews = new(int)
+			counts := out.writeCounts
+			counts["sync"], counts["create"], counts["schema"], counts["data"] = 0, 0, 0, 0
+			for _, r := range s.writes {
+				if r.Status == "unknown" && r.Review == nil {
+					switch r.Kind {
+					case "create", "schema", "data":
+						counts[r.Kind]++
+					}
+				}
+			}
 			for _, j := range s.jobs {
 				if j.needsReview() {
-					(*out.syncReviews)++
+					counts["sync"]++
 				}
 				if j.running != nil {
 					t.Active++
@@ -169,6 +180,12 @@ func (p *platformMonitor) status() platformStatus {
 	}
 	if s := h.backups; s != nil {
 		collect("backup", "备份与恢复", &s.mu, func(t *platformTask) {
+			out.writeCounts["restore"] = 0
+			for _, r := range s.restores {
+				if r.Status == "unknown" && r.Review == nil {
+					out.writeCounts["restore"]++
+				}
+			}
 			if s.active != nil {
 				t.Active = 1
 			}
@@ -197,8 +214,11 @@ func (p *platformMonitor) status() platformStatus {
 	}
 	if s := h.changes; s != nil {
 		collect("change", "变更工单", &s.mu, func(t *platformTask) {
+			out.writeCounts["change"] = 0
 			for _, r := range s.records {
 				switch r.Status {
+				case "unknown":
+					out.writeCounts["change"]++
 				case "scheduled":
 					t.Enabled++
 				case "running", "restoring":
