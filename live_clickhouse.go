@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 )
 
 // Read only fixed metadata projections from ClickHouse system tables. The
@@ -41,6 +42,10 @@ func sampleClickHouse(ctx context.Context, src *source, r *liveSnapshot) {
 				failed = true
 				break
 			}
+			if _, duplicate := gauges[name]; duplicate {
+				// A repeated gauge cannot be treated as an authoritative total.
+				value = -1
+			}
 			gauges[name] = value
 		}
 		if rows.Err() != nil {
@@ -49,14 +54,18 @@ func sampleClickHouse(ctx context.Context, src *source, r *liveSnapshot) {
 		rows.Close()
 		tcp, hasTCP := gauges["TCPConnection"]
 		http, hasHTTP := gauges["HTTPConnection"]
-		if hasTCP || hasHTTP {
-			r.Values["connections"] = float64(max(tcp, 0) + max(http, 0))
+		// Missing is distinct from zero: a partial count could clear a
+		// firing connection or utilization alert.
+		validConnections := !failed && hasTCP && hasHTTP && tcp >= 0 && http >= 0 && tcp <= math.MaxInt64-http
+		if validConnections {
+			r.Values["connections"] = float64(tcp + http)
 		}
 		memory, hasMemory := gauges["MemoryTracking"]
-		if hasMemory && memory >= 0 {
+		validMemory := !failed && hasMemory && memory >= 0
+		if validMemory {
 			r.Values["memory"] = float64(memory)
 		}
-		if failed || !hasTCP && !hasHTTP || !hasMemory {
+		if !validConnections || !validMemory {
 			clickHouseIssue(r, "metrics", "部分 ClickHouse 连接与内存指标不可用，请检查 system.metrics 读取权限和采集超时")
 		}
 	}

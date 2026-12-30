@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -88,6 +89,85 @@ func TestClickHouseAlertValues(t *testing.T) {
 	}
 	if _, ok := sample.Values["slowRate"]; ok {
 		t.Fatal("clickhouse has no slowRate counter")
+	}
+}
+
+func TestClickHouseConnectionSampleRecovery(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("ATTACH DATABASE ':memory:' AS system; CREATE TABLE system.metrics(metric TEXT, value INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Unix(4500, 0)
+	read := func(tcp, http, memory any, limit float64) liveSnapshot {
+		t.Helper()
+		if _, err := db.Exec("DELETE FROM system.metrics"); err != nil {
+			t.Fatal(err)
+		}
+		for i, name := range []string{"TCPConnection", "HTTPConnection", "MemoryTracking"} {
+			if v := []any{tcp, http, memory}[i]; v != nil {
+				if _, err := db.Exec("INSERT INTO system.metrics VALUES(?, ?)", name, v); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		at = at.Add(alertPeriod)
+		s := newLiveSnapshot()
+		s.At, s.mode = at, sampleSummary
+		sampleClickHouse(t.Context(), &source{db: db}, &s)
+		// SQLite cannot evaluate the ClickHouse server_settings conversion.
+		if limit > 0 {
+			s.Values["maxConnections"] = limit
+		}
+		alertValues("clickhouse", liveSnapshot{}, &s)
+		return s
+	}
+	noLimit := read(30, 50, nil, 0)
+	if _, ok := noLimit.Values["usage"]; ok || noLimit.Values["connections"] != 80 {
+		t.Fatalf("missing connection limit: %v", noLimit.Values)
+	}
+	const mib = 1 << 20
+	high := read(30, 50, -1, 100)
+	if _, ok := high.Values["memory"]; ok || high.Values["connections"] != 80 || high.Values["usage"] != 80 {
+		t.Fatalf("invalid memory affected connection sample: %v", high.Values)
+	}
+	for _, tc := range []struct {
+		name              string
+		tcp, http, memory any
+	}{
+		{"no TCP", nil, 7, mib},
+		{"no HTTP", 7, nil, mib},
+		{"negative TCP", -1, 7, mib},
+		{"negative HTTP", 7, -1, mib},
+		{"overflow", int64(math.MaxInt64), 1, mib},
+		// Both connection rows have already been read when Scan fails.
+		{"interrupted scan", 3, 4, "invalid"},
+	} {
+		partial := read(tc.tcp, tc.http, tc.memory, 100)
+		if tc.memory == mib && partial.Values["memory"] != 1 {
+			t.Errorf("%s: valid memory missing: %v", tc.name, partial.Values)
+		}
+		low := read(0, 0, mib, 100)
+		for _, key := range []string{"connections", "usage"} {
+			r := alertRule{Kind: "clickhouse", alertConfig: alertConfig{Metric: key, Op: ">=", Threshold: 50, Notify: true, Recovery: true}}
+			var run alertRuntime
+			if e := r.evaluate(&run, high); e == nil || e.Action != "firing" {
+				t.Fatalf("%s: expected firing for %s", tc.name, key)
+			}
+			if _, ok := partial.Values[key]; ok {
+				t.Errorf("%s: published incomplete %s: %v", tc.name, key, partial.Values)
+			}
+			if e := r.evaluate(&run, partial); e != nil || run.Fired == nil || run.Missing == "" {
+				t.Errorf("%s: incomplete %s closed incident: %+v", tc.name, key, e)
+			}
+			if e := r.evaluate(&run, low); e == nil || e.Action != "recovered" || e.Delivery != "pending" || e.Value == nil || *e.Value != 0 {
+				t.Errorf("%s: expected recovery on two zeros for %s, got %+v", tc.name, key, e)
+			}
+		}
 	}
 }
 
