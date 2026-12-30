@@ -189,14 +189,14 @@ func (b *backupService) routes(mux *http.ServeMux) {
 
 // Called only after the operation itself has been authorized. Any failure to
 // take a requested safety copy prevents the caller from proceeding to write.
-func (b *backupService) protect(ctx context.Context, dst *source, tables []selection) error {
+func (b *backupService) protect(ctx context.Context, dst *source, tables []selection, bind func(string) error) error {
 	if b == nil {
-		return nil
+		return bind("")
 	}
 	b.mu.Lock()
 	if !b.ProtectWrites {
 		b.mu.Unlock()
-		return nil
+		return bind("")
 	}
 	err := b.reserve(backupOperation{Kind: "protect", SourceName: dst.Info.Name, sourceID: dst.Info.ID})
 	b.mu.Unlock()
@@ -210,6 +210,13 @@ func (b *backupService) protect(ctx context.Context, dst *source, tables []selec
 	entry, err := b.capture(ctx, dst, req, "safety", "")
 	if err != nil {
 		err = fmt.Errorf("保护备份失败，已阻止写入：%w", err)
+		b.finish("", err)
+		return err
+	}
+	// Keep the reservation until the owner has persisted the binding.
+	// The callback takes jobs.mu, so it must run outside b.mu.
+	if err = bind(entry.ID); err != nil {
+		err = fmt.Errorf("保护备份已保留，但无法关联执行记录，已阻止写入：%w", err)
 		b.finish("", err)
 		return err
 	}

@@ -58,7 +58,7 @@ func TestRestoreHistoryReview(t *testing.T) {
 	// result. The new service must hold both archives without retrying.
 	b.stop()
 	r.Finished, r.Status, r.Message = nil, "running", ""
-	if err = savePrivateJSON(path, []restoreRecord{r}); err != nil {
+	if err = savePrivateJSON(path, []writeRecord{r}); err != nil {
 		t.Fatal(err)
 	}
 	b = testBackups(t, h, dir)
@@ -99,7 +99,7 @@ func TestRestoreHistoryReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	url := "/api/backups/restores/" + r.ID + "/review"
-	in := restoreReviewInput{Version: record.Version, Confirm: dst.Info.Name, Outcome: "consistent", Note: "synthetic review"}
+	in := writeReviewInput{Version: record.Version, Confirm: dst.Info.Name, Outcome: "consistent", Note: "synthetic review"}
 	testMember{}.request(t, app, "POST", url, in, 401)
 	reader := teamEdit{Name: "analyst", Role: "analyst", Password: rand.Text(), Grants: []string{grantKey(h.get(req.Source))}}
 	admin.request(t, app, "POST", "/api/team/users", reader, 200)
@@ -107,7 +107,7 @@ func TestRestoreHistoryReview(t *testing.T) {
 	user.request(t, app, "POST", url, in, 403)
 	user.request(t, app, "GET", "/api/backups", nil, 403)
 	admin.request(t, app, "POST", url, struct {
-		restoreReviewInput
+		writeReviewInput
 		Actor string
 	}{in, "forged"}, 400)
 	for _, note := range []string{" ", "a\nb", strings.Repeat("测", 201)} {
@@ -195,8 +195,8 @@ func TestRestoreHistoryUnknownAndRetention(t *testing.T) {
 	dir := t.TempDir()
 	b := testBackups(t, h, dir)
 	dst := h.get("sync_demo")
-	r := restoreRecord{
-		restoreView: restoreView{ID: rand.Text(), Version: rand.Text(), ArchiveID: rand.Text(),
+	r := writeRecord{
+		writeView: writeView{ID: rand.Text(), Version: rand.Text(), ArchiveID: rand.Text(),
 			SourceName: "shop_demo", TargetName: dst.Info.Name, Actor: "admin", Started: time.Now(), Status: "running",
 			Tables: []selection{{Name: "products"}}},
 		Endpoint: scheduleEndpoint(dst),
@@ -226,7 +226,7 @@ func TestRestoreHistoryUnknownAndRetention(t *testing.T) {
 	if !b.restores[0].pending() || strings.Contains(b.restores[0].Message, "private") {
 		t.Fatal("unsafe error in history")
 	}
-	next := make([]restoreRecord, 0, 110)
+	next := make([]writeRecord, 0, 110)
 	now := time.Now()
 	for range 105 {
 		r.ID, r.Finished, r.Status = rand.Text(), &now, "success"
@@ -255,5 +255,43 @@ func TestRestoreHistoryCorrupt(t *testing.T) {
 		if err != nil || string(raw) != payload {
 			t.Fatal("corrupt journal overwritten")
 		}
+	}
+}
+
+func TestRestoreHistorySeparateJournals(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.json")
+	r := writeRecord{
+		writeView: writeView{ID: rand.Text(), Version: rand.Text(), ArchiveID: rand.Text(),
+			SourceName: "shop_demo", TargetName: "sync_demo", Actor: "admin", Started: time.Now(), Status: "running",
+			Tables: []selection{{Name: "products"}}},
+		Endpoint: "test",
+	}
+	if _, err := saveWriteHistory(path, []writeRecord{r}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(raw), `"kind"`) {
+		t.Fatal("legacy restore format changed")
+	}
+	if _, err := loadWriteHistory(path, false); err == nil {
+		t.Fatal("restore mistaken for repair")
+	}
+	if next, err := os.ReadFile(path); err != nil || string(next) != string(raw) {
+		t.Fatal("wrong journal was rewritten")
+	}
+	r.Kind = "schema"
+	if r.valid(false) || r.valid(true) {
+		t.Fatal("ambiguous archive and operation accepted")
+	}
+	r.ArchiveID = ""
+	for _, kind := range []string{"schema", "create", "data"} {
+		r.Kind = kind
+		if !r.valid(false) || r.valid(true) {
+			t.Fatalf("incorrect journal type for %q", kind)
+		}
+	}
+	r.Kind = "other"
+	if r.valid(false) || r.valid(true) {
+		t.Fatal("unknown write kind accepted")
 	}
 }

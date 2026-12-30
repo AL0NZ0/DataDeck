@@ -125,7 +125,7 @@ func (s *syncService) executeSync(ctx context.Context, j *syncJob, a, b *source)
 			for i, p := range plans {
 				tables[i] = selection{Name: p.To.Name, Namespace: p.To.Namespace}
 			}
-			err = s.h.backups.protect(ctx, b, tables)
+			err = s.h.backups.protect(ctx, b, tables, func(id string) error { return s.bindSafety(j, id) })
 		}
 		preflight := err != nil
 		if err == nil {

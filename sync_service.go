@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -42,7 +43,13 @@ func (s schedule) next(now time.Time) (time.Time, error) {
 	return time.Time{}, errors.New("无效的调度类型")
 }
 
+type syncSafety struct {
+	Attempt int    `json:"attempt"`
+	ID      string `json:"id"`
+}
+
 type syncRecord struct {
+	Safety            []syncSafety     `json:"safety,omitempty"`
 	Uncertain         bool             `json:"uncertain,omitempty"`
 	Review            *syncResolution  `json:"review,omitempty"`
 	Started           time.Time        `json:"started"`
@@ -97,6 +104,8 @@ type jobView struct {
 }
 
 type syncService struct {
+	writes        []writeRecord
+	pins          atomic.Pointer[map[string]bool]
 	notifier      syncNotifier
 	alertStatus   dingTalkStatus
 	mu            sync.Mutex
@@ -154,6 +163,11 @@ func newSyncService(h *hub, path string) (*syncService, error) {
 			}
 		}
 	}
+	var err error
+	if s.writes, err = loadWriteHistory(s.writePath(), false); err != nil {
+		return nil, err
+	}
+	s.refreshPins()
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	h.jobs = s
 	s.wg.Add(1)
@@ -181,7 +195,11 @@ func (s *syncService) stop() {
 
 // Called with mu held. Write a new private file, then atomically replace the previous snapshot.
 func (s *syncService) save() error {
-	return savePrivateJSON(s.path, s.jobs)
+	if err := savePrivateJSON(s.path, s.jobs); err != nil {
+		return err
+	}
+	s.refreshPins()
+	return nil
 }
 
 func savePrivateJSON(path string, value any) error {

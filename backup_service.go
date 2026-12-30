@@ -63,7 +63,7 @@ type backupService struct {
 	store      backupStore
 	storeIssue string
 	backupCatalog
-	restores        []restoreRecord
+	restores        []writeRecord
 	checkIndex      int
 	checkSaveFailed bool
 	active          *backupOperation
@@ -212,6 +212,12 @@ func (b *backupService) snapshot() any {
 		active = &a
 	}
 	restores := b.restoreViews()
+	var pinned []string
+	for _, e := range catalog.Backups {
+		if b.pinned(e.ID) {
+			pinned = append(pinned, e.ID)
+		}
+	}
 	configured, issue, failed := b.store != nil, b.storeIssue, b.checkSaveFailed
 	b.mu.Unlock()
 	now := time.Now()
@@ -228,12 +234,13 @@ func (b *backupService) snapshot() any {
 	}
 	return struct {
 		backupCatalog
-		Restores        []restoreView    `json:"restores"`
+		Pinned          []string         `json:"pinned,omitempty"`
+		Restores        []writeView      `json:"restores"`
 		CheckSaveFailed bool             `json:"checkSaveFailed,omitempty"`
 		Active          *backupOperation `json:"active,omitempty"`
 		Store           map[string]any   `json:"store"`
 		ServerTime      time.Time        `json:"serverTime"`
-	}{catalog, restores, failed, active, map[string]any{"configured": configured, "error": issue}, now}
+	}{catalog, pinned, restores, failed, active, map[string]any{"configured": configured, "error": issue}, now}
 }
 
 func (b *backupService) reserve(op backupOperation) error {
@@ -329,7 +336,7 @@ func (b *backupService) runBackup(ctx context.Context, src *source, req backupRe
 			if e.PlanID == planID && e.Local {
 				if keep > 0 {
 					keep--
-				} else if !b.restorePinned(e.ID) {
+				} else if !b.pinned(e.ID) {
 					prune = append(prune, e.ID)
 				}
 			}
@@ -344,11 +351,16 @@ func (b *backupService) runBackup(ctx context.Context, src *source, req backupRe
 	return fmt.Sprintf("备份完成，共 %d 张表、%d 行", len(entry.Tables), entry.Rows), err
 }
 
+// Caller holds b.mu. The jobs snapshot never takes jobs.mu here.
+func (b *backupService) pinned(id string) bool {
+	return b.h.jobs.safetyPinned(id) || b.restorePinned(id) || b.h.changes.changePinned(id)
+}
+
 // The catalog change is durable before removing a local file. Remote objects
 // are never removed by retention or the local delete action.
 func (b *backupService) eraseLocal(id string) error {
-	if b.restorePinned(id) || b.h.changes.changePinned(id) {
-		return errors.New("归档关联进行中或待核实的恢复或工单，暂不能清理")
+	if b.pinned(id) {
+		return errors.New("归档关联进行中或待核实的写入，暂不能清理")
 	}
 	i, e := b.entry(id)
 	if i < 0 || !e.Local {

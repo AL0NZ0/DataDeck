@@ -25,6 +25,7 @@ export interface Run {
   attempts?: number
   durationMs?: number
   rowsPerSecond?: number
+  safety?: { attempt: number; id: string }[]
   failures?: { attempt: number; at: string; error: string }[]
   uncertain?: boolean
   review?: { actor: string; at: string; outcome: 'consistent' | 'rolled_back' | 'reconciled'; note: string }

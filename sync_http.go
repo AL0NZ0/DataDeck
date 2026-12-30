@@ -9,11 +9,12 @@ import (
 func (s *syncService) routes(mux *http.ServeMux) {
 	s.compareRoutes(mux)
 	mux.HandleFunc("POST /api/sync/{id}/review", s.reviewHTTP)
+	mux.HandleFunc("POST /api/sync/writes/{id}/review", s.reviewWriteHTTP)
 	mux.HandleFunc("POST /api/sync/ddl/preview", s.previewHTTP)
 	mux.HandleFunc("POST /api/sync/ddl/apply", s.applyHTTP)
 	mux.HandleFunc("GET /api/sync", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		respond(w, 200, map[string]any{"jobs": s.list(), "timezone": time.Now().Location().String(), "serverTime": time.Now(), "dingTalk": s.alertStatus})
+		respond(w, 200, map[string]any{"jobs": s.list(), "writes": s.writeList(), "timezone": time.Now().Location().String(), "serverTime": time.Now(), "dingTalk": s.alertStatus})
 	})
 	save := func(w http.ResponseWriter, r *http.Request) {
 		var spec syncSpec

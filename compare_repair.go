@@ -265,36 +265,39 @@ func (s *syncService) applyRepair(ctx context.Context, c syncConfirmation) (int,
 	if t.digest != digest || !time.Now().Before(t.expires) {
 		return 0, errors.New("数据、结构或预览已变化，请重新比对并预览")
 	}
-	if err := s.h.backups.protect(ctx, b, []selection{{Name: p.to.Name, Namespace: p.to.Namespace}}); err != nil {
-		return 0, err
-	}
-	if t.kind == "schema" && b.Info.Kind == "mysql" {
-		if len(plan.Statements) != 1 {
-			return 0, errors.New("MySQL 结构变更必须合为单条 ALTER")
+	tables := []selection{{Name: p.to.Name, Namespace: p.to.Namespace}}
+	return s.trackedWrite(ctx, a, b, t.kind, tables, func() (int, error) {
+		if t.kind == "schema" && b.Info.Kind == "mysql" {
+			if len(plan.Statements) != 1 {
+				return 0, errors.New("MySQL 结构变更必须合为单条 ALTER")
+			}
+			if _, err := conn.ExecContext(ctx, plan.Statements[0]); err != nil {
+				return 0, fmt.Errorf("结构变更未获成功确认%s，%w", ddlErrorCode(err), errWriteUnknown)
+			}
+			return plan.Affected, nil
 		}
-		if _, err := conn.ExecContext(ctx, plan.Statements[0]); err != nil {
-			return 0, fmt.Errorf("结构变更未获成功确认%s，请核对目标表后再操作", ddlErrorCode(err))
+		err := writeTransaction(ctx, conn, func(tx *sql.Tx) error {
+			if t.kind == "schema" {
+				for i, stmt := range plan.Statements {
+					if _, err := tx.ExecContext(ctx, stmt); err != nil {
+						return fmt.Errorf("第 %d 条结构变更失败%s，已回滚，请核对依赖、权限和锁", i+1, ddlErrorCode(err))
+					}
+				}
+				return nil
+			}
+			if err := lockSyncTable(ctx, tx, b.Info.Kind, p.to); err != nil {
+				return errors.New("无法锁定修复目标表")
+			}
+			if err := checkEffects(ctx, tx, b.Info.Kind, p.to, "incremental"); err != nil {
+				return err
+			}
+			return p.writeRepairs(ctx, tx, plan.rows)
+		})
+		if err != nil {
+			return 0, err
 		}
 		return plan.Affected, nil
-	}
-	tx, err := conn.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, errors.New("无法开启修复事务")
-	}
-	defer tx.Rollback()
-	if t.kind == "schema" {
-		for i, stmt := range plan.Statements {
-			if _, err := tx.ExecContext(ctx, stmt); err != nil {
-				return 0, fmt.Errorf("第 %d 条结构变更失败%s，已回滚，请核对依赖、权限和锁", i+1, ddlErrorCode(err))
-			}
-		}
-	} else if err := p.writeRepairs(ctx, tx, plan.rows); err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, errors.New("修复提交状态未知，请先重新比对目标库")
-	}
-	return plan.Affected, nil
+	})
 }
 
 func (p *comparison) writeRepairs(ctx context.Context, tx *sql.Tx, rows []rowRepair) error {

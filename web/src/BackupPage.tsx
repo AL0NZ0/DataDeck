@@ -95,6 +95,7 @@ const activities = {
 export interface BackupState {
   backups: Backup[]
   restores: RestoreRun[]
+  pinned?: string[]
   plans: Plan[]
   store: { configured: boolean; error?: string }
   active?: { kind: keyof typeof activities; sourceName: string; table?: string; rows: number }
@@ -247,7 +248,7 @@ function FileRow({
               )}
               <button
                 className="icon"
-                title={pinned ? '恢复未完成或待核实，暂不能清理' : '删除本地备份'}
+                title={pinned ? '关联写入未完成或待核实，暂不能清理' : '删除本地备份'}
                 disabled={busy || pinned}
                 onClick={() =>
                   act({
@@ -465,6 +466,7 @@ export function BackupPage({
   const busy = sending || !!active
   const files = state?.backups || []
   const pinned = pinnedArchives(state?.restores || [])
+  for (const id of state?.pinned || []) pinned.add(id)
   const schedules = state?.plans || []
   const local = files.filter((f) => f.local && f.localCheck?.status === 'verified')
   const damaged = files.filter((f) => checkFailed(f.localCheck) || checkFailed(f.remoteCheck)).length

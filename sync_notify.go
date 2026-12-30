@@ -46,6 +46,13 @@ func (s *syncService) recordOutcome(j *syncJob, category string) {
 			category = "记录保存失败"
 			prepare()
 		}
+		// The durable run is still running. Later notification saves must
+		// not silently release its archives or write guard.
+		if r.Attempts > 0 {
+			r.Uncertain = true
+			r.Status = "interrupted"
+			r.Error = j.warning
+		}
 	}
 	if r.Notification != "pending" {
 		return

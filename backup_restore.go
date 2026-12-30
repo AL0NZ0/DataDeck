@@ -261,8 +261,8 @@ func (b *backupService) startRestoreAs(c syncConfirmation, actor string) (string
 	} else {
 		err = b.launchLocked(backupOperation{Kind: "restore", SourceName: dst.Info.Name, sourceID: dst.Info.ID}, func(ctx context.Context) (string, error) {
 			defer b.h.jobs.releaseChange()
-			r := restoreRecord{
-				restoreView: restoreView{ID: id, Version: rand.Text(), ArchiveID: e.ID, SourceName: e.SourceName,
+			r := writeRecord{
+				writeView: writeView{ID: id, Version: rand.Text(), ArchiveID: e.ID, SourceName: e.SourceName,
 					TargetName: dst.Info.Name, Actor: actor, Tables: tables, Started: time.Now(), Status: "running"},
 				Endpoint: scheduleEndpoint(dst),
 			}

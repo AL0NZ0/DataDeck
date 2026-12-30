@@ -266,6 +266,11 @@ function Details({
               {r.review.note}
             </p>
           )}
+          {r.safety?.map(({ attempt, id }) => (
+            <p key={id}>
+              第 {attempt} 次尝试 · 保护备份 <code>{id}</code>
+            </p>
+          ))}
           <AttemptFailures run={r} />
           {r.error ? (
             <p className={r.status === 'canceled' ? '' : 'error'}>
