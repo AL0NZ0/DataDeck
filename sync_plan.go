@@ -484,27 +484,30 @@ func validatePlan(ctx context.Context, dst *source, p *copyPlan, mode string) er
 	} else if p.Cursor != "" {
 		return errors.New("全量同步不应配置游标")
 	}
-	return checkEffects(ctx, dst, p.To, mode)
+	return checkEffects(ctx, dst.db, dst.Info.Kind, p.To, mode)
 }
 
 // Refuse operations with implicit writes to other tables.
-func checkEffects(ctx context.Context, dst *source, t table, mode string) error {
+func checkEffects(ctx context.Context, db syncReader, kind string, t table, mode string) error {
 	var unsafe bool
 	var err error
-	switch dst.Info.Kind {
+	switch kind {
 	case "mysql":
-		err = dst.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM information_schema.triggers WHERE event_object_schema=DATABASE() AND event_object_table=?)
-			OR (? AND EXISTS(SELECT 1 FROM information_schema.referential_constraints
-			WHERE unique_constraint_schema=DATABASE() AND referenced_table_name=? AND delete_rule IN ('CASCADE','SET NULL','SET DEFAULT')))`, t.Name, mode == "full", t.Name).Scan(&unsafe)
+		err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM information_schema.triggers WHERE event_object_schema=DATABASE() AND event_object_table=?)
+			OR EXISTS(SELECT 1 FROM information_schema.referential_constraints
+			WHERE unique_constraint_schema=DATABASE() AND referenced_table_name=? AND
+			((? AND delete_rule IN ('CASCADE','SET NULL','SET DEFAULT')) OR
+			 (? AND update_rule IN ('CASCADE','SET NULL','SET DEFAULT'))))`, t.Name, t.Name, mode == "full", mode == "incremental").Scan(&unsafe)
 	case "postgres":
-		err = dst.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=$1::regclass AND NOT tgisinternal AND tgenabled<>'D')
-			OR ($2 AND EXISTS(SELECT 1 FROM pg_constraint WHERE confrelid=$1::regclass AND confdeltype IN ('c','n','d')))`, qualified("postgres", t), mode == "full").Scan(&unsafe)
+		err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=$1::regclass AND NOT tgisinternal AND tgenabled<>'D')
+			OR EXISTS(SELECT 1 FROM pg_constraint WHERE confrelid=$1::regclass AND
+			(($2 AND confdeltype IN ('c','n','d')) OR ($3 AND confupdtype IN ('c','n','d'))))`, qualified("postgres", t), mode == "full", mode == "incremental").Scan(&unsafe)
 	}
 	if err != nil {
 		return syncFailure("无法检查目标表触发器或外键", err)
 	}
 	if unsafe {
-		return errors.New("目标表有触发器或级联删除，已停止以避免影响其他表")
+		return errors.New("目标表有触发器或外键级联写入风险，已停止以避免影响其他表")
 	}
 	return nil
 }

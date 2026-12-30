@@ -137,22 +137,16 @@ func (p *comparison) checkRepair(ctx context.Context) error {
 			return fmt.Errorf("目标列 %s 是生成列或强制自增列，请手工处理", f.Name)
 		}
 	}
-	if err := checkEffects(ctx, p.dst, p.to, "incremental"); err != nil {
+	if err := checkEffects(ctx, p.dst.db, p.dst.Info.Kind, p.to, "incremental"); err != nil {
 		return err
 	}
-	var cascade bool
-	var err error
-	switch p.dst.Info.Kind {
-	case "postgres":
-		err = p.dst.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE confrelid=$1::regclass
-			AND confupdtype IN ('c','n','d')) OR EXISTS(SELECT 1 FROM pg_inherits WHERE inhparent=$1::regclass)
-			OR EXISTS(SELECT 1 FROM pg_rewrite WHERE ev_class=$1::regclass AND ev_type IN ('2','3'))`, qualified("postgres", p.to)).Scan(&cascade)
-	case "mysql":
-		err = p.dst.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM information_schema.referential_constraints
-			WHERE unique_constraint_schema=DATABASE() AND referenced_table_name=? AND update_rule IN ('CASCADE','SET NULL','SET DEFAULT'))`, p.to.Name).Scan(&cascade)
-	}
-	if err != nil || cascade {
-		return errors.New("目标表存在级联更新、继承或规则风险，或无法确认依赖，已禁用修复")
+	if p.dst.Info.Kind == "postgres" {
+		var unsafe bool
+		err := p.dst.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_inherits WHERE inhparent=$1::regclass)
+			OR EXISTS(SELECT 1 FROM pg_rewrite WHERE ev_class=$1::regclass AND ev_type IN ('2','3'))`, qualified("postgres", p.to)).Scan(&unsafe)
+		if err != nil || unsafe {
+			return errors.New("目标表存在继承或规则风险，或无法确认依赖，已禁用修复")
+		}
 	}
 	return nil
 }

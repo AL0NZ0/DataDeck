@@ -246,6 +246,51 @@ func TestSyncAdapters(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			t.Run("cascade", func(t *testing.T) {
+				exec(a, "DELETE FROM reports")
+				exec(b, "DELETE FROM reports")
+				exec(a, "INSERT INTO reports VALUES (1,'newref','2025-01-02 00:00:00',1)")
+				exec(b, "INSERT INTO reports VALUES (1,'oldref','2025-01-01 00:00:00',1)")
+				sel := selection{Name: "reports", Cursor: "changed"}
+				if a.Info.Kind == "postgres" {
+					sel.Namespace = "public"
+				}
+				spec := syncSpec{Mode: "incremental", Tables: []selection{sel}}
+				plans, _, err := planSync(ctx, a, b, spec)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rules := []string{"CASCADE", "SET NULL"}
+				if b.Info.Kind == "postgres" {
+					rules = append(rules, "SET DEFAULT")
+				}
+				for _, rule := range rules {
+					exec(b, "CREATE TABLE link_child (ref VARCHAR(100), FOREIGN KEY(ref) REFERENCES reports(label) ON UPDATE "+rule+")")
+					exec(b, "INSERT INTO link_child VALUES ('oldref')")
+					if _, _, err := planSync(ctx, a, b, spec); err == nil || !strings.Contains(err.Error(), "级联") {
+						t.Fatalf("planning ON UPDATE %s: %v", rule, err)
+					}
+					// Reuse a plan made before the new constraint appeared.
+					if _, _, err := copyTables(ctx, a, b, plans, nil, nil); err == nil || !strings.Contains(err.Error(), "级联") {
+						t.Fatalf("stale plan ON UPDATE %s: %v", rule, err)
+					}
+					countRows(t, b, "SELECT COUNT(*) FROM link_child WHERE ref='oldref'", 1)
+					countRows(t, b, "SELECT COUNT(*) FROM reports WHERE label='oldref'", 1)
+					exec(b, "DROP TABLE link_child")
+				}
+				exec(b, "CREATE TABLE link_child (ref VARCHAR(100), FOREIGN KEY(ref) REFERENCES reports(label) ON UPDATE RESTRICT ON DELETE CASCADE)")
+				if _, _, err := planSync(ctx, a, b, spec); err != nil {
+					t.Fatal(err)
+				}
+				spec.Mode = "full"
+				spec.Tables[0].Cursor = ""
+				if _, _, err := planSync(ctx, a, b, spec); err == nil || !strings.Contains(err.Error(), "级联") {
+					t.Fatalf("ON DELETE CASCADE: %v", err)
+				}
+				exec(b, "DROP TABLE link_child")
+				exec(a, "DELETE FROM reports")
+				exec(b, "DELETE FROM reports")
+			})
 			t.Run("precision", func(t *testing.T) { testSyncPrecision(t, ctx, a, b) })
 			t.Run("create-missing", func(t *testing.T) { testDDLCopy(t, ctx, a, b) })
 			t.Run("compare-repair", func(t *testing.T) { testComparison(t, ctx, a, b) })

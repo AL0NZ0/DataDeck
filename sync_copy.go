@@ -107,6 +107,22 @@ func copyMonitored(ctx context.Context, src, dst *source, plans []copyPlan, prev
 			return nil, nil, errors.New("目标 MySQL 需启用严格 SQL 模式")
 		}
 	}
+	// Pin target metadata before checking again. Planning and source counts
+	// may be separated from this transaction by a lengthy safety backup.
+	for _, p := range plans {
+		if err = lockSyncTable(ctx, write, kind, p.To); err != nil {
+			return nil, nil, syncFailure("无法锁定目标表以复核外键", err)
+		}
+	}
+	for _, p := range plans {
+		mode := "full"
+		if p.Cursor != "" {
+			mode = "incremental"
+		}
+		if err = checkEffects(ctx, write, kind, p.To, mode); err != nil {
+			return nil, nil, err
+		}
+	}
 	var processed int64
 	emit := func(stage string, i int, rows int64) {
 		t := plans[i].From
@@ -439,6 +455,22 @@ func mergeMySQL(ctx context.Context, tx *sql.Tx, p copyPlan, into string, args [
 		if err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func lockSyncTable(ctx context.Context, tx *sql.Tx, kind string, t table) error {
+	switch kind {
+	case "postgres":
+		_, err := tx.ExecContext(ctx, "LOCK TABLE "+qualified(kind, t)+" IN ROW EXCLUSIVE MODE")
+		return err
+	case "mysql":
+		// Hold the metadata lock for this transaction without reading rows.
+		rows, err := tx.QueryContext(ctx, "SELECT 1 FROM "+qualified(kind, t)+" LIMIT 0")
+		if err != nil {
+			return err
+		}
+		return rows.Close()
 	}
 	return nil
 }
