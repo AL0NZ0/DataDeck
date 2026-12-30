@@ -36,6 +36,8 @@ type restoreTable struct {
 	member     int
 	ddl        []string
 	oldSum     [32]byte
+	target     table
+	shape      ddlShape
 }
 type restorePreview struct {
 	Token    string         `json:"token"`
@@ -175,6 +177,7 @@ func planRestore(ctx context.Context, dst *source, e backupEntry, m archiveManif
 			if err != nil {
 				return out, zero, err
 			}
+			item.target, item.shape = cur, shape
 			_ = enc.Encode(shape)
 			item.Statements = append(item.Statements, "DELETE FROM "+archiveRelation(d.to, t))
 		} else {
@@ -385,11 +388,56 @@ func (b *backupService) restoreArchive(ctx context.Context, dst *source, e backu
 	return fmt.Sprintf("恢复完成，已回读校验 %d 张表、%d 行", len(plan.Tables), n), nil
 }
 
+// Pin metadata for the entire batch before any catalog snapshot or data read.
+// The data scan below additionally takes InnoDB row and gap locks.
+func lockArchiveTarget(ctx context.Context, tx *sql.Tx, kind string, t table) error {
+	if kind == "postgres" {
+		_, err := tx.ExecContext(ctx, "LOCK TABLE "+archiveRelation(kind, t)+" IN SHARE ROW EXCLUSIVE MODE")
+		return err
+	}
+	return lockSyncTable(ctx, tx, kind, t)
+}
+
+// Compare with the previewed destination. It may legitimately differ from
+// the archive in indexes, column order and defaults.
+func verifyArchiveTarget(ctx context.Context, tx *sql.Tx, kind string, t table, expected ddlShape) error {
+	if err := checkEffects(ctx, tx, kind, t, "full"); err != nil {
+		return err
+	}
+	if kind == "sqlite" {
+		var triggers bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger' AND tbl_name=? COLLATE NOCASE)", t.Name).Scan(&triggers); err != nil || triggers {
+			return errors.New("无法排除目标表触发器，已停止写入")
+		}
+	}
+	current, err := readShapeFrom(ctx, tx, kind, t)
+	if err != nil || !sameShape(current, expected) {
+		return changedTarget
+	}
+	return nil
+}
+
 func (b *backupService) restoreTables(ctx context.Context, tx *sql.Tx, z *zip.Reader, m archiveManifest, plan restorePreview) (int64, error) {
+	for _, item := range plan.Tables {
+		if item.Existing || m.Kind == "mysql" {
+			if err := lockArchiveTarget(ctx, tx, m.Kind, m.Tables[item.member].Table); err != nil {
+				return 0, errors.New("无法锁定待恢复表")
+			}
+		}
+	}
 	for _, item := range plan.Tables {
 		t := m.Tables[item.member].Table
 		if !item.Existing {
-			if m.Kind != "mysql" {
+			if m.Kind == "mysql" {
+				// CREATE TABLE already committed outside this transaction.
+				if err := checkEffects(ctx, tx, m.Kind, t, "full"); err != nil {
+					return 0, err
+				}
+				n, _, err := archiveRows(ctx, tx, m.Kind, t, nil, true, nil)
+				if err != nil || n != 0 {
+					return 0, changedTarget
+				}
+			} else {
 				for _, stmt := range item.ddl {
 					if _, err := tx.ExecContext(ctx, stmt); err != nil {
 						return 0, fmt.Errorf("%s 建表失败%s", item.Name, ddlErrorCode(err))
@@ -398,10 +446,8 @@ func (b *backupService) restoreTables(ctx context.Context, tx *sql.Tx, z *zip.Re
 			}
 			continue
 		}
-		if m.Kind == "postgres" {
-			if _, err := tx.ExecContext(ctx, "LOCK TABLE "+archiveRelation(m.Kind, t)+" IN SHARE ROW EXCLUSIVE MODE"); err != nil {
-				return 0, errors.New("无法锁定待恢复表")
-			}
+		if err := verifyArchiveTarget(ctx, tx, m.Kind, item.target, item.shape); err != nil {
+			return 0, fmt.Errorf("%s %w，请重新预览", item.Name, err)
 		}
 		n, digest, err := archiveRows(ctx, tx, m.Kind, t, nil, true, nil)
 		if err != nil || n != item.TargetRows || digest != item.oldSum {

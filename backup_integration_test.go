@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"testing"
 )
 
@@ -76,6 +77,7 @@ func testBackupAdapter(t *testing.T, ctx context.Context, src, dst *source) {
 	if err != nil || len(shape.Indexes) != 2 || len(shape.Columns) != 5 || shape.Columns[1].Comment != "商品" {
 		t.Fatalf("metadata: %v %+v", err, shape)
 	}
+	t.Run("write-drift", func(t *testing.T) { testBackupWriteDrift(t, ctx, b, dst) })
 	if dst.Info.Kind == "postgres" {
 		run(dst, "CREATE TABLE archive_child (extra text) INHERITS (dd_archive)")
 		if _, err = b.preview(ctx, entry.ID, restoreRequest{Target: dst.Info.ID}); err == nil {
@@ -97,4 +99,96 @@ func testBackupAdapter(t *testing.T, ctx context.Context, src, dst *source) {
 			t.Fatal("accepted change of timestamp semantics")
 		}
 	}
+}
+
+func testBackupWriteDrift(t *testing.T, ctx context.Context, b *backupService, dst *source) {
+	run := func(stmt string) {
+		t.Helper()
+		if _, err := dst.db.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sel := selection{Name: "dd_write"}
+	if dst.Info.Kind == "postgres" {
+		sel.Namespace = "public"
+	}
+	run("CREATE TABLE dd_write (id BIGINT PRIMARY KEY, amount INTEGER)")
+	defer run("DROP TABLE dd_write")
+	run("INSERT INTO dd_write VALUES (1,5)")
+	entry, err := b.capture(ctx, dst, backupRequest{Source: dst.Info.ID, Scope: "selected", Tables: []selection{sel}}, "manual", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A valid change must succeed and leave a row distinguishable from the archive.
+	valid, err := assessChange(ctx, dst, "UPDATE dd_write SET amount=7 WHERE id=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _, err := valid.apply(ctx, dst); err != nil || n != 1 {
+		t.Fatalf("unchanged target: rows=%d err=%v", n, err)
+	}
+	const preserved = "SELECT COUNT(*) FROM dd_write WHERE id=1 AND amount=7"
+	rejectRestore := func(mutate func()) {
+		t.Helper()
+		p, err := b.preview(ctx, entry.ID, restoreRequest{Target: dst.Info.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.mu.Lock()
+		ticket := b.tickets[p.Token]
+		delete(b.tickets, p.Token)
+		b.mu.Unlock()
+		mutated := false
+		_, err = b.restoreArchive(ctx, dst, entry, ticket, func(tables []selection, safetyID string) error {
+			if len(tables) != 1 || tables[0].Name != sel.Name || safetyID == "" {
+				t.Fatal("missing protected restore scope")
+			}
+			mutate()
+			mutated = true
+			return nil
+		})
+		if !mutated || err == nil || errors.Is(err, errRestoreUnknown) {
+			t.Fatalf("restore after metadata change: mutated=%v err=%v", mutated, err)
+		}
+		countRows(t, dst, preserved, 1)
+	}
+	rejectChange := func(mutate func()) {
+		t.Helper()
+		a, err := assessChange(ctx, dst, "UPDATE dd_write SET amount=8 WHERE id=1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		mutate()
+		if _, _, err := a.apply(ctx, dst); err == nil || errors.Is(err, errChangeUnknown) {
+			t.Fatalf("change after metadata change: %v", err)
+		}
+		countRows(t, dst, preserved, 1)
+	}
+
+	// The new nullable column leaves the original row fingerprint untouched.
+	addColumn := func() { run("ALTER TABLE dd_write ADD COLUMN extra INTEGER") }
+	rejectRestore(addColumn)
+	run("ALTER TABLE dd_write DROP COLUMN extra")
+	rejectChange(addColumn)
+	run("ALTER TABLE dd_write DROP COLUMN extra")
+	defer run("DROP TABLE IF EXISTS dd_detail")
+	rejectRestore(func() {
+		run("CREATE TABLE dd_detail (pid BIGINT, FOREIGN KEY(pid) REFERENCES dd_write(id) ON DELETE CASCADE)")
+		run("INSERT INTO dd_detail VALUES (1)")
+	})
+	countRows(t, dst, "SELECT COUNT(*) FROM dd_detail WHERE pid=1", 1)
+	run("DROP TABLE dd_detail")
+	if dst.Info.Kind == "mysql" {
+		rejectChange(func() { run("ALTER TABLE dd_write ENGINE=MyISAM") })
+		return
+	}
+	run("CREATE TABLE dd_change_log (pid BIGINT)")
+	defer run("DROP TABLE dd_change_log")
+	run("CREATE FUNCTION dd_log_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO dd_change_log VALUES(NEW.id); RETURN NEW; END $$")
+	defer run("DROP FUNCTION dd_log_change()")
+	defer run("DROP TRIGGER IF EXISTS dd_changed ON dd_write")
+	rejectChange(func() {
+		run("CREATE TRIGGER dd_changed AFTER UPDATE ON dd_write FOR EACH ROW EXECUTE FUNCTION dd_log_change()")
+	})
+	countRows(t, dst, "SELECT COUNT(*) FROM dd_change_log", 0)
 }

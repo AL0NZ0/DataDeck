@@ -435,10 +435,11 @@ func (a changeAssessment) apply(ctx context.Context, src *source) (int64, [32]by
 		return 0, zero, errors.New("无法开启变更事务")
 	}
 	defer tx.Rollback()
-	if kind == "postgres" {
-		if _, err = tx.ExecContext(ctx, "LOCK TABLE "+archiveRelation(kind, a.table)+" IN SHARE ROW EXCLUSIVE MODE"); err != nil {
-			return 0, zero, errors.New("无法锁定目标表")
-		}
+	if err := lockArchiveTarget(ctx, tx, kind, a.table); err != nil {
+		return 0, zero, errors.New("无法锁定目标表")
+	}
+	if err := verifyArchiveTarget(ctx, tx, kind, a.table, a.shape); err != nil {
+		return 0, zero, err
 	}
 	n, before, err := archiveRows(ctx, tx, kind, a.table, nil, true, nil)
 	if err != nil || n != a.Rows || before != a.sum {

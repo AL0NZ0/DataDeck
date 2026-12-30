@@ -34,17 +34,21 @@ type ddlShape struct {
 }
 
 func readShape(ctx context.Context, s *source, t table) (ddlShape, error) {
+	return readShapeFrom(ctx, s.db, s.Info.Kind, t)
+}
+
+func readShapeFrom(ctx context.Context, db syncReader, kind string, t table) (ddlShape, error) {
 	var shape ddlShape
 	var err error
-	switch s.Info.Kind {
+	switch kind {
 	case "mysql":
-		err = readMySQLShape(ctx, s.db, t, &shape)
+		err = readMySQLShape(ctx, db, t, &shape)
 	case "postgres":
-		err = readPGShape(ctx, s.db, t, &shape)
+		err = readPGShape(ctx, db, t, &shape)
 	case "sqlite":
-		err = readSQLiteShape(ctx, s.db, t, &shape)
+		err = readSQLiteShape(ctx, db, t, &shape)
 	case "clickhouse":
-		err = readClickHouseShape(ctx, s.db, t, &shape)
+		err = readClickHouseShape(ctx, db, t, &shape)
 	case "doris":
 		return shape, errors.New("SelectDB / Doris 暂不支持自动建表与结构迁移")
 	case "elasticsearch":
@@ -80,7 +84,7 @@ func (d *ddlShape) addPart(index ddlIndex, part ddlPart) {
 var errColumns = errors.New("无法完整读取源字段、注释和默认值，请检查元数据权限")
 var errIndexes = errors.New("无法完整读取源索引，请检查版本和元数据权限")
 
-func readMySQLShape(ctx context.Context, db *sql.DB, t table, d *ddlShape) error {
+func readMySQLShape(ctx context.Context, db syncReader, t table, d *ddlShape) error {
 	rows, err := db.QueryContext(ctx, `SELECT column_name,column_type,is_nullable='NO',column_default,column_comment,
 		extra,coalesce(character_set_name,''),coalesce(collation_name,''),coalesce(generation_expression,'')<>''
 		FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? ORDER BY ordinal_position`, t.Name)
@@ -129,7 +133,7 @@ func readMySQLShape(ctx context.Context, db *sql.DB, t table, d *ddlShape) error
 	return nil
 }
 
-func readPGShape(ctx context.Context, db *sql.DB, t table, d *ddlShape) error {
+func readPGShape(ctx context.Context, db syncReader, t table, d *ddlShape) error {
 	if t.Engine != "r" {
 		return errors.New("仅支持从 PostgreSQL 普通表自动建表")
 	}
@@ -196,7 +200,7 @@ func readPGShape(ctx context.Context, db *sql.DB, t table, d *ddlShape) error {
 	return nil
 }
 
-func readSQLiteShape(ctx context.Context, db *sql.DB, t table, d *ddlShape) error {
+func readSQLiteShape(ctx context.Context, db syncReader, t table, d *ddlShape) error {
 	rows, err := db.QueryContext(ctx, `SELECT name,type,"notnull",dflt_value,pk,hidden FROM pragma_table_xinfo(?) ORDER BY cid`, t.Name)
 	if err != nil {
 		return errColumns
@@ -248,7 +252,7 @@ func readSQLiteShape(ctx context.Context, db *sql.DB, t table, d *ddlShape) erro
 	return nil
 }
 
-func readClickHouseShape(ctx context.Context, db *sql.DB, t table, d *ddlShape) error {
+func readClickHouseShape(ctx context.Context, db syncReader, t table, d *ddlShape) error {
 	rows, err := db.QueryContext(ctx, `SELECT name,type,comment,default_kind,default_expression
 		FROM system.columns WHERE database=currentDatabase() AND table=? ORDER BY position`, t.Name)
 	if err != nil {
