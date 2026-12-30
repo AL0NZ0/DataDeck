@@ -84,7 +84,7 @@ export function ComparePreview({
       const reply = await api<{ affected: number }>('sync/compare/apply', { token: preview.token, confirm })
       done(reply.affected)
     } catch (e) {
-      setError((e as Error).message + '。请核实目标状态，重新比对后再操作。')
+      setError((e as Error).message + '。请先到「数据同步」查看建表与修复记录，核实目标状态后重新比对。')
       setBusy(false)
     }
   }

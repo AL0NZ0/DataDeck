@@ -1,0 +1,60 @@
+.write-history {
+  margin-bottom: 18px;
+  color: var(--secondary);
+  font-size: 13px;
+}
+.write-history .write-heading {
+  color: var(--ink);
+  width: 100%;
+  justify-content: flex-start;
+  height: auto;
+  flex-wrap: wrap;
+  padding: 14px 18px;
+}
+.write-heading > svg:last-child {
+  margin-left: auto;
+}
+.write-heading[aria-expanded='true'] > svg:last-child {
+  transform: rotate(180deg);
+}
+.write-list {
+  overflow: auto;
+  max-height: min(460px, 55vh);
+}
+.write-list article {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 14px 18px;
+  border-top: 1px solid var(--line);
+}
+.write-list article,
+.sync-review {
+  overflow-wrap: anywhere;
+}
+.write-list .sync-inline {
+  margin-top: 0;
+  flex-wrap: wrap;
+}
+.write-list strong {
+  color: var(--ink);
+}
+.write-list button {
+  margin-left: auto;
+  height: 30px;
+  font-size: 13px;
+}
+.write-list code,
+.sync-review code {
+  font: 12px var(--mono);
+}
+@media (max-width: 600px) {
+  .write-history .write-heading,
+  .write-list article {
+    padding: 12px;
+  }
+  .write-list .sync-inline {
+    gap: 6px;
+    font-size: 12px;
+  }
+}

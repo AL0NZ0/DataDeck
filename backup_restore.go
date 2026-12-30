@@ -89,6 +89,10 @@ func (b *backupService) preview(ctx context.Context, id string, req restoreReque
 	if err != nil {
 		return empty, err
 	}
+	if jobs := b.h.jobs; jobs != nil {
+		jobs.mu.Lock()
+		defer jobs.mu.Unlock()
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := time.Now()
@@ -235,7 +239,10 @@ func (b *backupService) startRestore(c syncConfirmation) error {
 	return err
 }
 
-func (b *backupService) startRestoreAs(c syncConfirmation, actor string) (string, error) {
+func (b *backupService) claimRestore(c syncConfirmation) (restoreTicket, backupEntry, *source, error) {
+	jobs := b.h.jobs
+	jobs.mu.Lock()
+	defer jobs.mu.Unlock()
 	b.mu.Lock()
 	t, ok := b.tickets[c.Token]
 	delete(b.tickets, c.Token)
@@ -243,19 +250,28 @@ func (b *backupService) startRestoreAs(c syncConfirmation, actor string) (string
 	b.mu.Unlock()
 	dst := b.h.get(t.req.Target)
 	if !ok || !t.expires.After(time.Now()) || dst == nil || dst.Info.Name != c.Confirm {
-		return "", errors.New("目标名不匹配、确认失效或已使用，请重新预览")
+		return t, e, nil, errors.New("目标名不匹配、确认失效或已使用，请重新预览")
 	}
 	if err := validRestore(e, dst); err != nil {
+		return t, e, nil, err
+	}
+	tables := restoreSelections(e, t.req)
+	if err := jobs.reserveWriteLocked(dst, tables...); err != nil {
+		return t, e, nil, err
+	}
+
+	return t, e, dst, nil
+}
+
+func (b *backupService) startRestoreAs(c syncConfirmation, actor string) (string, error) {
+	t, e, dst, err := b.claimRestore(c)
+	if err != nil {
 		return "", err
 	}
 	tables := restoreSelections(e, t.req)
-	if err := b.h.jobs.reserveWrite(dst, tables...); err != nil {
-		return "", err
-	}
 	id := rand.Text()
 	b.mu.Lock()
 	i, e := b.entry(t.id)
-	var err error
 	if i < 0 || !e.Local {
 		err = errArchive
 	} else {

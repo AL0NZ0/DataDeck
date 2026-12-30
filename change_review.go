@@ -98,12 +98,8 @@ func (s *changeService) reviewResultHTTP(w http.ResponseWriter, req *http.Reques
 		return
 	}
 	id := req.PathValue("id")
-	if jobs := s.h.jobs; jobs != nil {
-		jobs.mu.Lock()
-		jobs.pauseConflicts()
-		jobs.mu.Unlock()
-	}
-	if err := s.reviewResult(id, u.Name, in); err != nil {
+	err := s.h.jobs.reviewConflicts(func() error { return s.reviewResult(id, u.Name, in) })
+	if err != nil {
 		status := 409
 		if errors.Is(err, errChangeState) {
 			status = 503

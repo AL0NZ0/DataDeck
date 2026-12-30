@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"time"
@@ -30,12 +31,6 @@ func (s *syncService) saveWrites(next []writeRecord) error {
 	return nil
 }
 
-func (s *syncService) writeList() []writeView {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return writeViews(s.writes)
-}
-
 func (s *syncService) beginWrite(r writeRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -45,7 +40,7 @@ func (s *syncService) beginWrite(r writeRecord) error {
 	return s.saveWrites(append([]writeRecord{r}, s.writes...))
 }
 
-func (s *syncService) finishWrite(id string, result error) error {
+func (s *syncService) finishWrite(id string, confirmed int, result error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	i := slices.IndexFunc(s.writes, func(r writeRecord) bool { return r.ID == id && r.Status == "running" })
@@ -61,6 +56,9 @@ func (s *syncService) finishWrite(id string, result error) error {
 		r.Status, r.Message = "success", "写入已确认。"
 	case errors.Is(result, errWriteUnknown):
 		r.unknown("写入或回滚未获确认，请核对目标表结构、行数据和备份。")
+		if r.Kind == "create" && confirmed > 0 {
+			r.Message = fmt.Sprintf("已确认前 %d 张表创建成功，后续建表未获确认。请按列表顺序核对整批目标表。", confirmed)
+		}
 	default:
 		r.Status, r.Message = "failed", "写入未开始或事务已回滚。"
 	}
@@ -75,8 +73,9 @@ func (s *syncService) finishWrite(id string, result error) error {
 // only the destination scope and identities, never the SQL, values or ticket.
 func (s *syncService) trackedWrite(ctx context.Context, a, b *source, kind string, tables []selection, apply func() (int, error)) (n int, err error) {
 	actor := "system"
-	if t, ok := ctx.Value(teamContextKey{}).(*teamRequest); ok && t.user.Name != "" {
-		actor = t.user.Name
+	request, _ := ctx.Value(teamContextKey{}).(*teamRequest)
+	if request != nil && request.user.Name != "" {
+		actor = request.user.Name
 	}
 	r := writeRecord{writeView: writeView{
 		ID: rand.Text(), Version: rand.Text(), Kind: kind, SourceName: a.Info.Name, TargetName: b.Info.Name,
@@ -94,13 +93,16 @@ func (s *syncService) trackedWrite(ctx context.Context, a, b *source, kind strin
 	if err != nil {
 		return 0, err
 	}
+	if request != nil {
+		request.target = "write " + kind + " · " + r.ID
+	}
 	// A panic must leave the record pending even if HTTP recovers it.
 	complete := false
 	defer func() {
 		if !complete {
 			err = errWriteUnknown
 		}
-		err = s.finishWrite(r.ID, err)
+		err = s.finishWrite(r.ID, n, err)
 	}()
 	n, err = apply()
 	complete = true

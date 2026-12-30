@@ -44,7 +44,7 @@ schedules-smoke: build
 	cd web && node tests/schedules.mjs
 
 sync-smoke: build
-	cd web && node tests/sync.mjs && node tests/sync-review.mjs
+	cd web && node tests/sync.mjs && node tests/sync-review.mjs && node tests/write-history.mjs
 
 compare-smoke: build
 	cd web && node tests/compare.mjs
@@ -88,7 +88,7 @@ engines-smoke: build
 # These fixtures use ephemeral state and synthetic data. Keep Docker-backed
 # browser tests in their dedicated targets.
 browser-ci: build
-	cd web && set -e && for suite in sync-review backup restore-history changes schedules overview metrics alerts engines; do \
+	cd web && set -e && for suite in sync-review write-history backup restore-history changes schedules overview metrics alerts engines; do \
 		echo "Browser test $$suite"; \
 		node "tests/$$suite.mjs"; \
 	done

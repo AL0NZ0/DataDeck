@@ -14,7 +14,10 @@ func (s *syncService) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/sync/ddl/apply", s.applyHTTP)
 	mux.HandleFunc("GET /api/sync", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		respond(w, 200, map[string]any{"jobs": s.list(), "writes": s.writeList(), "timezone": time.Now().Location().String(), "serverTime": time.Now(), "dingTalk": s.alertStatus})
+		s.mu.Lock()
+		jobs, writes := s.listLocked(), writeViews(s.writes)
+		s.mu.Unlock()
+		respond(w, 200, map[string]any{"jobs": jobs, "writes": writes, "timezone": time.Now().Location().String(), "serverTime": time.Now(), "dingTalk": s.alertStatus})
 	})
 	save := func(w http.ResponseWriter, r *http.Request) {
 		var spec syncSpec

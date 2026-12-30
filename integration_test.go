@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -260,6 +261,18 @@ func TestSyncAdapters(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				if b.Info.Kind == "postgres" {
+					// A foreign key can point directly to a leaf, not the root.
+					exec(b, "CREATE TABLE parent_root(id BIGINT PRIMARY KEY, label TEXT) PARTITION BY RANGE(id)")
+					exec(b, "CREATE TABLE leaf PARTITION OF parent_root DEFAULT")
+					exec(b, "ALTER TABLE leaf ADD UNIQUE(label)")
+					exec(b, "CREATE TABLE leaf_child(ref TEXT REFERENCES leaf(label) ON UPDATE CASCADE)")
+					err := checkEffects(ctx, b.db, "postgres", table{Name: "parent_root", Namespace: "public"}, "incremental")
+					if err == nil || !strings.Contains(err.Error(), "级联") {
+						t.Fatalf("partition effect missed: %v", err)
+					}
+					exec(b, "DROP TABLE leaf_child, parent_root")
+				}
 				rules := []string{"CASCADE", "SET NULL"}
 				if b.Info.Kind == "postgres" {
 					rules = append(rules, "SET DEFAULT")
@@ -458,6 +471,31 @@ func testDDLCopy(t *testing.T, ctx context.Context, a, b *source) {
 	countRows(t, b, "SELECT COUNT(*) FROM "+name+" WHERE tenant=9", 1)
 	if _, err = s.previewDDL(ctx, req); err == nil {
 		t.Fatal("existing target accepted")
+	}
+	if b.Info.Kind == "mysql" {
+		// Simulate concurrent DDL creating the second table after validation.
+		// The first CREATE auto-commits and the whole scope needs review.
+		conn, err := b.db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		first := name + "_partial"
+		scope := []selection{{Name: first}, {Name: name}}
+		plan := []ddlTable{
+			{Name: first, Statements: []string{"CREATE TABLE " + first + " (id INT)"}},
+			{Name: name, Statements: []string{"CREATE TABLE " + name + " (id INT)"}},
+		}
+		done, err := s.trackedWrite(ctx, a, b, "create", scope, func() (int, error) { return createMySQLTables(ctx, conn, plan) })
+		if done != 1 || !errors.Is(err, errWriteUnknown) || !strings.Contains(s.writeList()[0].Message, "前 1 张") {
+			t.Fatal("partial DDL not reported", done, err)
+		}
+		for _, sel := range scope {
+			if !errors.Is(s.guardWrite(b, []selection{sel}), errPendingDirect) {
+				t.Fatal("partial DDL failed to protect batch")
+			}
+		}
+		countRows(t, b, "SELECT COUNT(*) FROM "+first, 0)
 	}
 }
 

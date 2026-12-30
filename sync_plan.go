@@ -499,8 +499,11 @@ func checkEffects(ctx context.Context, db syncReader, kind string, t table, mode
 			((? AND delete_rule IN ('CASCADE','SET NULL','SET DEFAULT')) OR
 			 (? AND update_rule IN ('CASCADE','SET NULL','SET DEFAULT'))))`, t.Name, t.Name, mode == "full", mode == "incremental").Scan(&unsafe)
 	case "postgres":
-		err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=$1::regclass AND NOT tgisinternal AND tgenabled<>'D')
-			OR EXISTS(SELECT 1 FROM pg_constraint WHERE confrelid=$1::regclass AND
+		err = db.QueryRowContext(ctx, `WITH RECURSIVE targets(id) AS (
+			SELECT $1::regclass::oid UNION SELECT i.inhrelid FROM pg_inherits i JOIN targets t ON t.id=i.inhparent
+		)
+		SELECT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid IN (SELECT id FROM targets) AND NOT tgisinternal AND tgenabled<>'D')
+			OR EXISTS(SELECT 1 FROM pg_constraint WHERE confrelid IN (SELECT id FROM targets) AND
 			(($2 AND confdeltype IN ('c','n','d')) OR ($3 AND confupdtype IN ('c','n','d'))))`, qualified("postgres", t), mode == "full", mode == "incremental").Scan(&unsafe)
 	}
 	if err != nil {

@@ -61,7 +61,24 @@ export interface Job extends Spec {
   warning?: string
   next?: string
 }
+export const writeKinds = { create: '建表', schema: '结构修复', data: '数据修复' }
+export interface WriteRun {
+  id: string
+  version: string
+  kind: keyof typeof writeKinds
+  sourceName: string
+  targetName: string
+  actor: string
+  tables: Selection[]
+  started: string
+  finished?: string
+  status: 'running' | 'success' | 'failed' | 'unknown'
+  message?: string
+  safetyId?: string
+  review?: Run['review']
+}
 export interface Snapshot {
+  writes?: WriteRun[]
   jobs: Job[]
   serverTime: string
   timezone: string

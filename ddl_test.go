@@ -127,6 +127,9 @@ func TestDDLRollback(t *testing.T) {
 	if _, err = s.applyDDL(ctx, syncConfirmation{Token: p.Token, Confirm: "sync_demo"}); err == nil {
 		t.Fatal("index conflict unexpectedly succeeded")
 	}
+	if rows := s.writeList(); len(rows) != 1 || rows[0].Status != "failed" || s.guardWrite(d, req.Tables) != nil {
+		t.Fatal("confirmed rollback left a write guard")
+	}
 	countRows(t, d, "SELECT count(*) FROM sqlite_master WHERE name IN ('inventory','warehouses')", 0)
 }
 func TestDDLHTTP(t *testing.T) {

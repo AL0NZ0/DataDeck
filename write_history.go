@@ -160,8 +160,12 @@ func reviewWrite(records []writeRecord, id, actor string, in writeReviewInput) (
 	if i < 0 || actor == "" || !validWriteReview(in.Outcome, in.Note) {
 		return nil, errors.New("写入记录已变化或目标连接名不匹配，请刷新后重试")
 	}
+	// A long-pending record may sit behind 100 completed runs. Retain its
+	// newly registered conclusion as the most recent completed operation.
 	next := slices.Clone(records)
-	next[i].Review = &syncResolution{Actor: actor, At: time.Now(), Outcome: in.Outcome, Note: strings.TrimSpace(in.Note)}
-	next[i].Version = rand.Text()
+	copy(next[1:i+1], records[:i])
+	next[0] = records[i]
+	next[0].Review = &syncResolution{Actor: actor, At: time.Now(), Outcome: in.Outcome, Note: strings.TrimSpace(in.Note)}
+	next[0].Version = rand.Text()
 	return next, nil
 }

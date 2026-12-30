@@ -125,22 +125,21 @@ func (b *backupService) reviewRestoreHTTP(w http.ResponseWriter, req *http.Reque
 		return
 	}
 	id := req.PathValue("id")
-	if jobs := b.h.jobs; jobs != nil {
-		jobs.mu.Lock()
-		jobs.pauseConflicts()
-		jobs.mu.Unlock()
-	}
-	b.mu.Lock()
-	next, err := reviewWrite(b.restores, id, u.Name, in)
+	err := b.h.jobs.reviewConflicts(func() error {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		next, err := reviewWrite(b.restores, id, u.Name, in)
+		if err != nil {
+			return errors.New("恢复记录已变化或目标连接名不匹配，请刷新后重试")
+		}
+		return b.saveRestores(next)
+	})
 	if err != nil {
-		b.mu.Unlock()
-		fail(w, 409, errors.New("恢复记录已变化或目标连接名不匹配，请刷新后重试"))
-		return
-	}
-	err = b.saveRestores(next)
-	b.mu.Unlock()
-	if err != nil {
-		fail(w, 503, err)
+		status := 409
+		if errors.Is(err, errRestoreState) {
+			status = 503
+		}
+		fail(w, status, err)
 		return
 	}
 	teamTarget(req, "restore review "+in.Outcome+" · "+id)

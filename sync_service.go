@@ -253,6 +253,10 @@ func (s *syncService) resolve(j *syncJob) (*source, *source) {
 func (s *syncService) list() []jobView {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.listLocked()
+}
+
+func (s *syncService) listLocked() []jobView {
 	out := make([]jobView, 0, len(s.jobs))
 	for _, j := range s.jobs {
 		a, b := s.resolve(j)

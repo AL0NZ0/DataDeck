@@ -155,43 +155,47 @@ func (s *syncService) applyDDL(ctx context.Context, c syncConfirmation) (int, er
 	if digest != t.digest || !time.Now().Before(t.expires) {
 		return 0, errors.New("表结构或预览状态已变化，请重新预览")
 	}
-	if conn != nil {
-		// MySQL DDL commits implicitly. Keep indexes and comments inline so
-		// each successful statement creates exactly one entire table.
-		var done []string
-		for _, item := range plan {
-			if len(item.Statements) != 1 {
-				return len(done), errors.New("MySQL 建表计划异常")
-			}
-			if _, err = conn.ExecContext(ctx, item.Statements[0]); err != nil {
-				prefix := ""
-				if len(done) > 0 {
-					prefix = "已建表 " + strings.Join(done, "、") + "。"
+	tables := make([]selection, len(t.request.Tables))
+	for i, sel := range t.request.Tables {
+		tables[i] = selection{Name: sel.Name, Namespace: targetNamespace(sel.Namespace, b)}
+	}
+	return s.trackedWrite(ctx, a, b, t.kind, tables, func() (int, error) {
+		if conn != nil {
+			return createMySQLTables(ctx, conn, plan)
+		}
+		writer := b.db
+		if b.Info.SyncOnly {
+			writer = b.writer
+		}
+		err := writeTransaction(ctx, writer, func(tx *sql.Tx) error {
+			for _, item := range plan {
+				for i, stmt := range item.Statements {
+					if _, err := tx.ExecContext(ctx, stmt); err != nil {
+						return fmt.Errorf("%s 第 %d 条 SQL 失败%s，整批已回滚，请检查权限、字段和索引", item.Name, i+1, ddlErrorCode(err))
+					}
 				}
-				return len(done), fmt.Errorf("%s%s 建表未获成功确认%s，请刷新并检查目标库", prefix, item.Name, ddlErrorCode(err))
 			}
-			done = append(done, item.Name)
+			return nil
+		})
+		if err != nil {
+			return 0, err
 		}
-		return len(done), nil
-	}
-	writer := b.db
-	if b.Info.SyncOnly {
-		writer = b.writer
-	}
-	tx, err := writer.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, errors.New("无法开启建表事务")
-	}
-	defer tx.Rollback()
+		return len(plan), nil
+	})
+}
+
+// MySQL DDL commits implicitly. Validate the entire plan first. Even a
+// failure on the first statement may be a lost commit acknowledgement.
+func createMySQLTables(ctx context.Context, conn *sql.Conn, plan []ddlTable) (int, error) {
 	for _, item := range plan {
-		for i, stmt := range item.Statements {
-			if _, err = tx.ExecContext(ctx, stmt); err != nil {
-				return 0, fmt.Errorf("%s 第 %d 条 SQL 失败%s，整批已回滚，请检查权限、字段和索引", item.Name, i+1, ddlErrorCode(err))
-			}
+		if len(item.Statements) != 1 {
+			return 0, errors.New("MySQL 建表计划异常")
 		}
 	}
-	if err = tx.Commit(); err != nil {
-		return 0, errors.New("提交状态未知，请刷新库表并核查目标库")
+	for i, item := range plan {
+		if _, err := conn.ExecContext(ctx, item.Statements[0]); err != nil {
+			return i, fmt.Errorf("已确认建表 %d 张，%s 建表未获成功确认%s。%w", i, item.Name, ddlErrorCode(err), errWriteUnknown)
+		}
 	}
 	return len(plan), nil
 }

@@ -71,7 +71,7 @@ export function DDLDialog({ source, target, tables, close }: Props) {
       const reply = await api<{ created: number }>('sync/ddl/apply', { token: preview.token, confirm: input })
       close(reply.created)
     } catch (e) {
-      setError((e as Error).message)
+      setError((e as Error).message + '。返回配置后请查看建表与修复记录，核对目标表。')
     } finally {
       setBusy(false)
     }

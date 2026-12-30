@@ -6,6 +6,7 @@ import (
 	"strings"
 )
 
+var errPendingDirect = errors.New("目标表有建表或修复进行中或待核实，请在数据同步中查看建表与修复记录")
 var errPendingRestore = errors.New("目标表有恢复任务进行中或待核实，请检查备份恢复记录")
 var errPendingChange = errors.New("目标表有工单结果待核实，请先在变更工单中登记结论")
 var errPendingSync = errors.New("目标表有同步结果待核实，请先在数据同步中登记结论")
@@ -66,6 +67,11 @@ func (s *syncService) pendingWrite(dst *source, tables []selection) error {
 			return errPendingSync
 		}
 	}
+	for _, r := range s.writes {
+		if r.pending() && r.Endpoint == scheduleEndpoint(dst) && writeSetsOverlap(dst, r.Tables, tables) {
+			return errPendingDirect
+		}
+	}
 	if s.h.backups.restorePending(dst, tables) {
 		return errPendingRestore
 	}
@@ -123,11 +129,17 @@ func (s *syncService) pauseConflicts() {
 
 // Share the target reservation with sync, schema creation and comparison repair.
 func (s *syncService) reserveWrite(dst *source, tables ...selection) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reserveWriteLocked(dst, tables...)
+}
+
+// Call with jobs.mu held so a restore cannot take a preview ticket before
+// review, wait for the guard to clear, and then use the old ticket.
+func (s *syncService) reserveWriteLocked(dst *source, tables ...selection) error {
 	if dst.Info.Environment == "prod" {
 		return readOnlyChange
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.ctx.Err() != nil || s.h.get(dst.Info.ID) != dst {
 		return errors.New("目标连接已变化")
 	}
@@ -140,4 +152,15 @@ func (s *syncService) reserveWrite(dst *source, tables ...selection) error {
 	s.creating = &ddlRequest{Target: dst.Info.ID}
 	s.wg.Add(1)
 	return nil
+}
+
+// Serialize invalidation with ticket issuance, consumption and publication of
+// the review. The callback may take the archive or order lock, in that order.
+func (s *syncService) reviewConflicts(save func() error) error {
+	if s != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.pauseConflicts()
+	}
+	return save()
 }

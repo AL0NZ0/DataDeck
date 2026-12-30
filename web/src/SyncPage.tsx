@@ -23,6 +23,7 @@ import { api, Source, Table } from './model'
 import type { CompareSelection } from './ComparePage'
 import { SyncReview, outcomes } from './SyncReview'
 import { SyncForm } from './SyncForm'
+import { WriteHistory } from './WriteHistory'
 import { SyncReconciliation } from './AutomationPage'
 import {
   ApprovalPolicy,
@@ -322,6 +323,8 @@ export function SyncPage({
     try {
       const data = await api<Snapshot>('sync')
       if (n === seq.current) {
+        // Keep the empty-state draft open if another tab creates a job while we poll.
+        if (!data.jobs.length) setForm((current) => current ?? 'new')
         setState(data)
         setError('')
       }
@@ -332,12 +335,13 @@ export function SyncPage({
   useEffect(() => {
     void reload()
   }, [sources, reload])
-  const running = state?.jobs.some((j) => j.running || j.runs[0]?.notification === 'pending')
+  const running =
+    state?.jobs.some((j) => j.running || j.runs[0]?.notification === 'pending') ||
+    state?.writes?.some((r) => r.status === 'running')
   useEffect(() => {
-    if (form) return
     const timer = window.setInterval(reload, running ? 900 : 4000)
     return () => window.clearInterval(timer)
-  }, [running, reload, form])
+  }, [running, reload])
   async function ask(job: Job, op: Operation) {
     if (busy) return
     setBusy(true)
@@ -391,6 +395,7 @@ export function SyncPage({
             </button>
           </div>
         )}
+        <WriteHistory runs={state?.writes || []} refresh={reload} />
         {!state ? (
           !error && (
             <div className="nothing">
@@ -402,6 +407,7 @@ export function SyncPage({
           <SyncForm
             onDDL={(id, n) => {
               refreshSchema(id)
+              void reload()
               if (n) toast('已创建 ' + n + ' 张目标表，尚未同步数据')
             }}
             sources={sources}
@@ -605,6 +611,12 @@ export function SyncPage({
         {review && (
           <SyncReview
             job={review}
+            stale={
+              !jobs.some(
+                (j) =>
+                  j.id === review.id && j.runs[0]?.uncertain && j.runs[0].started === review.runs[0].started,
+              )
+            }
             close={() => setReview(undefined)}
             done={() => {
               setReview(undefined)

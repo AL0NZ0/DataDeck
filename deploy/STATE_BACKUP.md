@@ -9,7 +9,7 @@
 - **原生 systemd** 使用当前版本的 `datadeck.service`、`/usr/bin/systemctl`、`DynamicUser=yes` 和 `StateDirectory=datadeck`。只读源目录为 `/var/lib/datadeck`，兼容 systemd 指向 `/var/lib/private/datadeck` 的链接。快照根目录为 `/var/backups/datadeck`。
 - **Docker Compose** 使用 `docker compose -p datadeck` 和仓库默认命令、UID/GID `10001:10001`、健康检查与命名卷。主机使用 systemd、`/usr/bin/docker`、本机 rootful Docker Engine 和 `/var/run/docker.sock`。仅支持 `local` 驱动、无驱动选项、挂载在 `/data` 的 `datadeck_state` 卷，对应 `/var/lib/docker/volumes/datadeck_state/_data`，属主和属组均为 10001，模式 0700。快照根目录为 `/var/backups/datadeck-compose`。不支持 Docker Desktop、rootless、远程引擎、自定义 Docker 数据目录、绑定挂载、额外的数据挂载或多副本。
 - 两种布局的源内必须均为私有普通文件或目录，禁止链接、设备、套接字、FIFO、子挂载和其他进程写入。
-- 整目录复制包含任务和游标、资产及自动化密钥与密文、工单、巡检、告警、两套 SQLite 及其 WAL、SHM、回滚日志、自动生成的 TLS 证书和私钥、`backups/` 清单、恢复记录 `restores.json` 及本地归档。不会连接业务库、发送通知或下载远端对象。**服务本身重启后会按原设置重连、恢复部分监控和调度**，重启也可能使待执行工单失效或使计划暂停。
+- 整目录复制包含任务和游标、建表与修复记录 `sync.json.writes.json`、资产及自动化密钥与密文、工单、巡检、告警、两套 SQLite 及其 WAL、SHM、回滚日志、自动生成的 TLS 证书和私钥、`backups/` 清单、恢复记录 `restores.json` 及本地归档。不会连接业务库、发送通知或下载远端对象。**服务本身重启后会按原设置重连、恢复部分监控和调度**，重启也可能使待执行工单失效或使计划暂停。
 - 单独安全保管版本、二进制、服务单元、`/etc/datadeck/datadeck.env` 或 Compose 配置、镜像和 `.env`、外置 TLS 证书和远端归档。平台状态回退不会撤销业务库已完成的写入。启用前排除同步、恢复、备份、预约工单及其他写入冲突。工具不判断业务是否空闲。
 - 使用本机支持 `flock` 和原子重命名的加密文件系统。备份根目录须独立、root 所有、0700、不可为链接。副本目录为 0700，文件为 0600。快照包含密钥与业务归档，未另行加密，禁止公开或提交。默认保留 7 份，备份期间另需至少两份完整副本、SQLite 临时空间和增长余量。独立做好受控异机副本，同机目录无法应对整机损坏。
 
@@ -120,4 +120,4 @@ sudo systemctl status datadeck-state-backup.service datadeck.service --no-pager
 
 ### 升级与回退注意事项
 
-新版在原有任务、工单、备份清单中增加可选字段，并在备份目录单独保存 `restores.json`。旧状态首次启动后重新轮检备份；无独立恢复记录的历史操作不会补造记录。升级前按现有流程备份完整状态。回退前暂停调度和写入、核清所有待核实操作，保存当前完整状态及归档。旧版本不识别新写保护和恢复记录，回退程序后须保持写入暂停，核对实际目标表、工单和游标后再放行。不要用旧快照覆盖升级后已发生写入的状态。
+新版在原有任务、工单、备份清单中增加可选字段，在状态目录保存建表与修复记录 `sync.json.writes.json`，在备份目录单独保存 `restores.json`。旧状态首次启动后重新轮检备份；无独立恢复记录的历史操作不会补造记录。升级前按现有流程备份完整状态。回退前暂停调度和写入、核清所有待核实操作，保存当前完整状态及归档。旧版本不识别新写保护、保护备份关联及恢复、建表与修复记录，回退程序后须保持写入暂停，核对实际目标表、工单和游标后再放行。不要用旧快照覆盖升级后已发生写入的状态。
