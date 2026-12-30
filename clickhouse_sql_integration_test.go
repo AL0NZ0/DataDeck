@@ -99,8 +99,8 @@ func checkClickHouseSQLSync(t *testing.T, ctx context.Context, src, dst *source)
 			t.Fatal(err)
 		}
 	}
-	// Simulate a target-side rewrite introduced after planning. The row count
-	// still matches, but the entire transaction must restore the old contents.
+	// A trigger installed after planning must stop the stale plan before
+	// the first write, even when it would preserve the row count.
 	plans, _, err := planSync(ctx, src, dst, spec)
 	if err != nil {
 		t.Fatal(err)
@@ -113,8 +113,8 @@ func checkClickHouseSQLSync(t *testing.T, ctx context.Context, src, dst *source)
 		exec("CREATE TRIGGER mutate BEFORE INSERT ON probe FOR EACH ROW SET NEW.note='changed'")
 	}
 	_, _, err = copyTables(ctx, src, dst, plans, nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "回读值") || retryableSyncError(err) {
-		t.Fatalf("expected non-retryable readback mismatch, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "触发器") || retryableSyncError(err) {
+		t.Fatalf("expected non-retryable trigger rejection, got %v", err)
 	}
 	countRows(t, dst, "SELECT COUNT(*) FROM probe WHERE note='preserve'", 2)
 	if dst.Info.Kind == "postgres" {
@@ -138,6 +138,15 @@ func checkClickHouseSQLSync(t *testing.T, ctx context.Context, src, dst *source)
 		alter(tc.name, tc.pg, tc.mysql)
 		if _, _, err := planSync(ctx, src, dst, spec); err == nil || !strings.Contains(err.Error(), tc.name) {
 			t.Fatalf("expected rejection for narrowed %s, got %v", tc.name, err)
+		}
+		if tc.name == "amount" {
+			// Narrowing after planning rounds the copied value while row counts
+			// still match. Verify that readback rolls back the whole replacement.
+			_, next, err := copyTables(ctx, src, dst, plans, nil, nil)
+			if err == nil || next != nil || !strings.Contains(err.Error(), "回读值") || retryableSyncError(err) {
+				t.Fatalf("expected non-retryable readback mismatch, got %v", err)
+			}
+			countRows(t, dst, "SELECT COUNT(*) FROM probe WHERE note='preserve'", 2)
 		}
 		alter(tc.name, tc.restorePG, tc.restoreMy)
 	}
