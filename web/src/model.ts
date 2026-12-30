@@ -67,6 +67,7 @@ export interface Tab {
   text: string
   table?: string
   running?: boolean
+  resultId?: string
   result?: Result
   error?: string
   lastText?: string

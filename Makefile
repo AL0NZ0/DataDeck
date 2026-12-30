@@ -36,6 +36,7 @@ minio-integration:
 
 smoke: build
 	npm --prefix web test
+	cd web && node tests/result-sort.mjs
 
 overview-smoke: build
 	cd web && node tests/overview.mjs && node tests/pools.mjs && node tests/metrics.mjs
@@ -88,7 +89,7 @@ engines-smoke: build
 # These fixtures use ephemeral state and synthetic data. Keep Docker-backed
 # browser tests in their dedicated targets.
 browser-ci: build
-	cd web && set -e && for suite in sync-review write-history backup restore-history changes schedules overview metrics alerts engines; do \
+	cd web && set -e && for suite in result-sort sync-review write-history backup restore-history changes schedules overview metrics alerts engines; do \
 		echo "Browser test $$suite"; \
 		node "tests/$$suite.mjs"; \
 	done

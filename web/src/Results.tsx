@@ -24,10 +24,8 @@ import {
 } from 'lucide-react'
 import { duration, exportRows, Field, Tab, Value } from './model'
 import { Menu, Modal, SearchBox } from './ui'
+import { isNumber, sortRows } from './resultSort'
 
-function isNumber(f: Field) {
-  return /INT|REAL|FLOAT|DOUBLE|DECIMAL|NUMERIC|NUMBER|MONEY/i.test(f.type)
-}
 function FieldIcon({ field: f }: { field: Field }) {
   if (isNumber(f)) return <Hash />
   if (/TIME|DATE/i.test(f.type)) return <Clock3 />
@@ -64,7 +62,7 @@ interface Props {
   toast: (s: string) => void
 }
 export function Results({ tab, max, toggle, pageSize, setSize, toast }: Props) {
-  const [messages, setMessages] = useState(false)
+  const [messages, setMessages] = useState(!!tab.error || tab.result?.affected !== undefined)
   const [filter, setFilter] = useState(''),
     [search, setSearch] = useState(false)
   const [page, setPage] = useState(1)
@@ -76,21 +74,8 @@ export function Results({ tab, max, toggle, pageSize, setSize, toast }: Props) {
   const rows = useMemo(() => {
     if (!r) return []
     const q = filter.toLowerCase().trim()
-    const list = q
-      ? r.rows.filter((row) => row.some((v) => String(v).toLowerCase().includes(q)))
-      : [...r.rows]
-    if (sort.index >= 0)
-      list.sort((a, b) => {
-        const x = a[sort.index],
-          y = b[sort.index]
-        return (
-          sort.dir *
-          (isNumber(r.columns[sort.index]) && Number.isFinite(Number(x)) && Number.isFinite(Number(y))
-            ? Number(x) - Number(y)
-            : String(x).localeCompare(String(y), 'zh-CN', { numeric: true }))
-        )
-      })
-    return list
+    const list = q ? r.rows.filter((row) => row.some((v) => String(v).toLowerCase().includes(q))) : r.rows
+    return sortRows(list, r.columns, sort.index, sort.dir)
   }, [r, filter, sort])
   const pages = Math.max(1, Math.ceil(rows.length / pageSize))
   const first = (page - 1) * pageSize
@@ -102,14 +87,6 @@ export function Results({ tab, max, toggle, pageSize, setSize, toast }: Props) {
       (page < 3 && n < 5) ||
       (page > pages - 2 && n > pages - 4),
   )
-  useEffect(() => {
-    setPage(1)
-    setSort({ index: -1, dir: 1 })
-    setFilter('')
-    setActive('')
-    setSearch(false)
-    setMessages(!!tab.error || (!!r && r.affected !== undefined))
-  }, [r, tab.error])
   useEffect(() => setPage(1), [pageSize])
   useEffect(() => {
     grid.current?.scrollTo(0, 0)
@@ -144,7 +121,7 @@ export function Results({ tab, max, toggle, pageSize, setSize, toast }: Props) {
           </div>
         )}
         <div className="grow" />
-        {!empty && !messages && (
+        {!empty && !messages && !tab.running && (
           <div className="result-actions">
             {search ? (
               <>
@@ -247,7 +224,11 @@ export function Results({ tab, max, toggle, pageSize, setSize, toast }: Props) {
                   {r.columns.map((f, i) => {
                     const Sort = sort.index !== i ? ArrowUpDown : sort.dir === 1 ? ArrowUp : ArrowDown
                     return (
-                      <th key={i} title={f.name + (f.type ? ' · ' + f.type : '')}>
+                      <th
+                        key={i}
+                        aria-sort={sort.index !== i ? undefined : sort.dir === 1 ? 'ascending' : 'descending'}
+                        title={f.name + (f.type ? ' · ' + f.type : '')}
+                      >
                         <button
                           onClick={() => {
                             setPage(1)

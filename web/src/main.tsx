@@ -315,13 +315,14 @@ function App({ identity }: { identity: Identity }) {
         setWrite({ tab, src: source, text: stmt, token: data.token })
         return
       }
-      patch(tab.id, { result: data, error: undefined, lastText: stmt, time })
+      patch(tab.id, { resultId: entry.id, result: data, error: undefined, lastText: stmt, time })
       setHistory((prev) => [{ ...entry, success: true, elapsed: data.elapsed }, ...prev].slice(0, 100))
       if (token) refresh(source.id, true)
     } catch (err) {
       const e = err as Error
       const message = e.name === 'AbortError' ? '已取消请求' : e.message
       patch(tab.id, {
+        resultId: entry.id,
         result: undefined,
         error: token ? message + '。请核实实际写入状态后再操作。' : message,
         lastText: stmt,
@@ -404,6 +405,7 @@ function App({ identity }: { identity: Identity }) {
     patch(current.id, {
       source: s.id,
       table: undefined,
+      resultId: undefined,
       result: undefined,
       error: undefined,
       lastText: undefined,
@@ -802,8 +804,9 @@ function App({ identity }: { identity: Identity }) {
               </div>
             )}
             <div className={'result-pane' + (zoom === 'editor' ? ' hidden' : '')}>
+              {/* Mount each result with fresh column, filter, page and cell state. */}
               <Results
-                key={current.id}
+                key={current.resultId ?? current.id}
                 tab={current}
                 max={zoom === 'result'}
                 toggle={() => setZoom(zoom === 'result' ? null : 'result')}
