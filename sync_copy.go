@@ -111,7 +111,7 @@ func copyMonitored(ctx context.Context, src, dst *source, plans []copyPlan, prev
 	// may be separated from this transaction by a lengthy safety backup.
 	for _, p := range plans {
 		if err = lockSyncTable(ctx, write, kind, p.To); err != nil {
-			return nil, nil, syncFailure("无法锁定目标表以复核外键", err)
+			return nil, nil, syncFailure("无法锁定目标表以复核结构和外键", err)
 		}
 	}
 	for _, p := range plans {
@@ -121,6 +121,9 @@ func copyMonitored(ctx context.Context, src, dst *source, plans []copyPlan, prev
 		}
 		if err = checkEffects(ctx, write, kind, p.To, mode); err != nil {
 			return nil, nil, err
+		}
+		if err = p.verifyTarget(ctx, write, kind); err != nil {
+			return nil, nil, fmt.Errorf("%s：%w", tableTitle(p.To.Namespace, p.To.Name), err)
 		}
 	}
 	var processed int64

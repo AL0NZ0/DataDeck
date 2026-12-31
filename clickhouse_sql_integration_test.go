@@ -143,6 +143,11 @@ func checkClickHouseSQLSync(t *testing.T, ctx context.Context, src, dst *source)
 			// Narrowing after planning rounds the copied value while row counts
 			// still match. Verify that readback rolls back the whole replacement.
 			_, next, err := copyTables(ctx, src, dst, plans, nil, nil)
+			if err == nil || !strings.Contains(err.Error(), "结构已变化") || next != nil || retryableSyncError(err) {
+				t.Fatalf("expected schema drift rejection: %v", err)
+			}
+			refreshTestTarget(t, ctx, dst, &plans[0])
+			_, next, err = copyTables(ctx, src, dst, plans, nil, nil)
 			if err == nil || next != nil || !strings.Contains(err.Error(), "回读值") || retryableSyncError(err) {
 				t.Fatalf("expected non-retryable readback mismatch, got %v", err)
 			}

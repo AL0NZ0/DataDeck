@@ -339,6 +339,11 @@ func TestSyncAdapters(t *testing.T) {
 					}
 					countRows(t, b, "SELECT COUNT(*) FROM guard_copy WHERE id=2", 1)
 				}
+				exec(b, "ALTER TABLE guard_copy ADD COLUMN extra INT")
+				exec(b, "UPDATE guard_copy SET extra=313")
+				reject("new nullable column")
+				countRows(t, b, "SELECT COUNT(*) FROM guard_copy WHERE extra=313", 1)
+				exec(b, "ALTER TABLE guard_copy DROP COLUMN extra")
 				if b.Info.Kind == "mysql" {
 					exec(b, "ALTER TABLE guard_copy ENGINE=MyISAM")
 					reject("non-transactional engine switch")

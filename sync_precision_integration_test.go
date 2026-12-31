@@ -62,6 +62,11 @@ func testSyncPrecision(t *testing.T, ctx context.Context, src, dst *source) {
 			// Simulate a change after preflight. The last row rounds without
 			// changing the count. Roll back the first batch as well as the last.
 			_, next, err := copyTables(ctx, src, dst, plans, nil, nil)
+			if err == nil || !strings.Contains(err.Error(), "结构已变化") || next != nil || retryableSyncError(err) {
+				t.Fatalf("expected schema drift rejection: %v", err)
+			}
+			refreshTestTarget(t, ctx, dst, &plans[0])
+			_, next, err = copyTables(ctx, src, dst, plans, nil, nil)
 			if err == nil || next != nil || !strings.Contains(err.Error(), "回读值") || retryableSyncError(err) {
 				t.Fatalf("expected readback rollback: %v", err)
 			}
@@ -86,5 +91,20 @@ func testSyncPrecision(t *testing.T, ctx context.Context, src, dst *source) {
 				countRows(t, dst, "SELECT COUNT(*) FROM "+name, 201)
 			}
 		})
+	}
+}
+
+// Bypass only the metadata guard to independently exercise the last line of
+// defense against coercion during row writes.
+func refreshTestTarget(t *testing.T, ctx context.Context, dst *source, p *copyPlan) {
+	t.Helper()
+	tables, err := loadTables(ctx, dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.To = tables[tableKey(p.To.Namespace, p.To.Name)]
+	p.target, err = readSyncTarget(ctx, dst.db, dst.Info.Kind, p.To)
+	if err != nil {
+		t.Fatal(err)
 	}
 }

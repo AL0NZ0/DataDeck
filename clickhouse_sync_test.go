@@ -130,7 +130,7 @@ func TestClickHouseEmptyCountDriftRollsBack(t *testing.T) {
 	if _, err := dst.db.Exec("INSERT INTO probe VALUES (7)"); err != nil {
 		t.Fatal(err)
 	}
-	p := copyPlan{From: table{Name: "probe", Fields: []field{{Name: "id", Type: "UInt64"}}}, To: table{Name: "probe"}}
+	p := copyPlan{From: table{Name: "probe", Fields: []field{{Name: "id", Type: "UInt64"}}}, To: table{Name: "probe", Fields: []field{{Name: "id", Type: "INTEGER"}}}, target: []syncTargetColumn{{name: "id", typ: "INTEGER"}}}
 	plans := []copyPlan{p}
 	_, next, err := copyMonitored(t.Context(), src, dst, plans, nil, func(event copyProgress) {
 		if event.Stage == "clearing" {

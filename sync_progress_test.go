@@ -249,3 +249,19 @@ func TestSyncFailureClasses(t *testing.T) {
 		}
 	}
 }
+
+func TestTargetDriftStopsWholeBatch(t *testing.T) {
+	a, b, plans := monitoredDemo(t, demoSpec())
+	if _, err := b.writer.Exec("ALTER TABLE customers ADD COLUMN extra INTEGER; INSERT INTO customers(id,extra) VALUES(42,313)"); err != nil {
+		t.Fatal(err)
+	}
+	_, next, err := copyMonitored(t.Context(), a, b, plans, nil, func(ev copyProgress) {
+		if ev.Stage != "counting" {
+			t.Fatalf("reached %s before checking all targets", ev.Stage)
+		}
+	})
+	if !errors.Is(err, errSyncShapeChanged) || next != nil || retryableSyncError(err) {
+		t.Fatalf("drift error %v, cursor %v", err, next)
+	}
+	countRows(t, b, "SELECT count(*) FROM customers WHERE extra=313", 1)
+}

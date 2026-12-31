@@ -47,10 +47,7 @@ func checkSyncPrecision(ctx context.Context, src, dst *source, p copyPlan) error
 	if err != nil {
 		return err
 	}
-	to, err := syncColumnTypes(ctx, dst, p.To)
-	if err != nil {
-		return err
-	}
+	to := p.targetTypes()
 	for _, f := range p.From.Fields {
 		a, b := from[f.Name], to[f.Name]
 		if a == "" || b == "" {

@@ -33,6 +33,7 @@ type copyPlan struct {
 	Key    string
 	Strict bool
 
+	target     []syncTargetColumn
 	sourceKind string // runtime-only dialect for cross-engine type checks
 }
 
@@ -420,6 +421,15 @@ func planSync(ctx context.Context, src, dst *source, spec syncSpec) ([]copyPlan,
 		if err = validatePlan(ctx, dst, &p, spec.Mode); err != nil {
 			return nil, "", fmt.Errorf("%s：%w", tableTitle(t.Namespace, t.Name), err)
 		}
+		p.target, err = readSyncTarget(ctx, dst.db, dst.Info.Kind, target)
+		if err != nil {
+			return nil, "", fmt.Errorf("%s：%w", tableTitle(ns, t.Name), err)
+		}
+		if clickHouseKind(src) && dst.Info.Kind != "sqlite" {
+			if err := checkClickHousePrecision(dst, &p); err != nil {
+				return nil, "", fmt.Errorf("%s：%w", tableTitle(ns, t.Name), err)
+			}
+		}
 		if relationalSync(src.Info.Kind) && relationalSync(dst.Info.Kind) {
 			if err := checkSyncPrecision(ctx, src, dst, p); err != nil {
 				return nil, "", fmt.Errorf("%s：%w", tableTitle(t.Namespace, t.Name), err)
@@ -465,11 +475,6 @@ func validatePlan(ctx context.Context, dst *source, p *copyPlan, mode string) er
 		}
 		if f.Name == p.Cursor {
 			cursorType = typeFamily(f.Type)
-		}
-	}
-	if p.sourceKind == "clickhouse" && dst.Info.Kind != "sqlite" {
-		if err := checkClickHousePrecision(ctx, dst, p); err != nil {
-			return err
 		}
 	}
 	if mode == "incremental" {

@@ -1,16 +1,12 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"slices"
 )
 
-func checkClickHousePrecision(ctx context.Context, dst *source, p *copyPlan) error {
-	types, err := syncColumnTypes(ctx, dst, p.To)
-	if err != nil {
-		return err
-	}
+func checkClickHousePrecision(dst *source, p *copyPlan) error {
+	types := p.targetTypes()
 	d := ddlDialect{from: "clickhouse", to: dst.Info.Kind}
 	for _, f := range p.From.Fields {
 		switch typeFamily(f.Type) {
