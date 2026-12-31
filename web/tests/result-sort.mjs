@@ -52,6 +52,15 @@ try {
   await page.goto(origin)
   await grid.locator('tbody tr').first().waitFor()
   await title('新建查询').click()
+  // Real SQLite numeric cells must match their exported values regardless
+  // of column names. In particular a small non-zero amount must stay visible.
+  await query('SELECT 0.004 AS amount, 1.239 AS price, 5.567 AS revenue, -0.007 AS sale_price')
+  await grid.getByText('sale_price', { exact: true }).waitFor()
+  const visible = (await grid.locator('tbody tr td').allTextContents()).slice(1)
+  assert.deepEqual(visible, ['0.004', '1.239', '5.567', '-0.007'])
+  const [exported] = JSON.parse(await download('JSON'))
+  assert.deepEqual(visible, Object.values(exported).map(String))
+
   const rows = [
     ['keep-a', '9007199254740993', '1.00000000000000000002'],
     ['keep-b', '9007199254740992', '1.00000000000000000001'],
@@ -119,7 +128,7 @@ try {
   assert.equal(calls, 2)
   assert.deepEqual(errors, [])
   console.log(
-    'OK: exact integer and decimal ordering, stable ties, filtered downloads, narrower result reset',
+    'OK: raw prices and amounts, exact integer and decimal ordering, stable ties, filtered downloads, narrower result reset',
   )
 } finally {
   await browser?.close()

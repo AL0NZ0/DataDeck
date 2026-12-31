@@ -49,7 +49,6 @@ function cell(v: Value, f: Field) {
         {String(v)}
       </span>
     )
-  if (typeof v === 'number' && /price|amount|revenue/i.test(f.name)) return v.toFixed(2)
   return String(v).slice(0, 500)
 }
 

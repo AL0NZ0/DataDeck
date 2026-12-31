@@ -173,6 +173,9 @@ func TestAdapters(t *testing.T) {
 			if kind != "redis" && (len(tables) != 1 || len(tables[0].Fields) != 2 || tables[0].Name != "reports") {
 				t.Fatal("incorrect schema")
 			}
+			if kind != "redis" {
+				t.Run("decimal-precision", func(t *testing.T) { testChangePrecision(t, ctx, h.changes, s) })
+			}
 			if kind == "mysql" {
 				t.Run("utc-workbench", func(t *testing.T) { testMySQLWorkbenchTime(t, ctx, h.changes, s) })
 			}

@@ -233,11 +233,14 @@ func TestDirectClickHouseIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	tbl := "dd_change_" + strings.ToLower(rand.Text())
-	createCHFixture(t, ctx, src, tbl, "CREATE TABLE "+tbl+" (id UInt64, name String, n Int64 DEFAULT 17) ENGINE=MergeTree ORDER BY id")
-	if _, err := src.db.ExecContext(ctx, "INSERT INTO "+tbl+" VALUES (1,'a',10),(2,'b',20)"); err != nil {
+	createCHFixture(t, ctx, src, tbl, "CREATE TABLE "+tbl+" (id UInt64, name String, n Int64 DEFAULT 17, amount Decimal(10,2) DEFAULT 0) ENGINE=MergeTree ORDER BY id")
+	if _, err := src.db.ExecContext(ctx, "INSERT INTO "+tbl+" (id,name,n) VALUES (1,'a',10),(2,'b',20)"); err != nil {
 		t.Fatalf("seed direct change fixture: %v", err)
 	}
 	setupChanges(t, h)
+	if _, err := assessChange(ctx, src, "UPDATE "+tbl+" SET amount=1.239 WHERE id=1"); err == nil || !strings.Contains(err.Error(), "amount") || !strings.Contains(err.Error(), "小数位数") {
+		t.Fatalf("inexact ClickHouse change reached approval: %v", err)
+	}
 	checkDirectDefinitionDrift(t, ctx, h.changes, src, "INSERT INTO "+tbl+" (id,name) VALUES (8,'fixture')", func() {
 		if _, err := src.db.ExecContext(ctx, "ALTER TABLE "+tbl+" MODIFY COLUMN n Int64 DEFAULT 19"); err != nil {
 			t.Fatal("failed to update fixture default")

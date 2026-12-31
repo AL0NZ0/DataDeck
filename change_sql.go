@@ -13,7 +13,7 @@ import (
 
 // The input is a small DML language. Rebuild SQL from catalog identifiers
 // and bound values, never execute the string supplied by the browser.
-var changeLex = regexp.MustCompile(`^([a-zA-Z_][a-zA-Z0-9_]*|-?[0-9]+(?:\.[0-9]+)?|'(?:[^'\\]|'')*'|[(),.=])`)
+var changeLex = regexp.MustCompile(`^([a-zA-Z_][a-zA-Z0-9_]*|[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|'(?:[^'\\]|'')*'|[(),.=])`)
 var changeName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 var invalidChange = errors.New("仅支持单表 INSERT 指定列和单组 VALUES，或带 WHERE 的 UPDATE、DELETE。条件用列名 = 常量，可用 AND 连接")
 var changedTarget = errors.New("目标连接、表结构或数据已变化，请重新评估")
@@ -369,6 +369,9 @@ func assessChange(ctx context.Context, src *source, text string) (changeAssessme
 	shape, err := readShape(ctx, src, t)
 	if err != nil {
 		return a, errors.New("无法读取目标结构")
+	}
+	if err := c.bindDecimals(kind, t, shape); err != nil {
+		return a, err
 	}
 	if _, err = d.render(t, shape); err != nil {
 		return a, errors.New("该表无法生成可恢复的备份")

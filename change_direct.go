@@ -285,6 +285,9 @@ func assessDirectChange(ctx context.Context, src *source, text string) (changeAs
 	if err != nil {
 		return a, err
 	}
+	if err := c.bindDecimals(kind, t, ddlShape{}); err != nil {
+		return a, err
+	}
 	hasKey := false
 	for _, f := range t.Fields {
 		if f.Primary {
