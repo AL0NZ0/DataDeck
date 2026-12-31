@@ -8,13 +8,12 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/AL0NZ0/DataDeck/internal/statecheck"
 )
 
-type selection struct {
-	Namespace string `json:"namespace"`
-	Name      string `json:"name"`
-	Cursor    string `json:"cursor,omitempty"`
-}
+type selection = statecheck.Selection
+
 type syncSpec struct {
 	Name          string      `json:"name"`
 	Source        string      `json:"source"`

@@ -7,20 +7,15 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/AL0NZ0/DataDeck/internal/statecheck"
 )
 
 var errSyncReview = errors.New("上次同步结果待核实，请先核对目标数据并登记结论")
 
-type syncResolution struct {
-	Actor   string    `json:"actor"`
-	At      time.Time `json:"at"`
-	Outcome string    `json:"outcome"`
-	Note    string    `json:"note"`
-}
+type syncResolution = statecheck.Resolution
 
-func validOutcome(outcome string) bool {
-	return outcome == "consistent" || outcome == "rolled_back" || outcome == "reconciled"
-}
+func validOutcome(outcome string) bool { return statecheck.ValidOutcome(outcome) }
 
 func (r syncRecord) needsReview() bool {
 	if v := r.Review; v != nil && !v.At.IsZero() && v.Actor != "" && validOutcome(v.Outcome) && v.Note != "" {

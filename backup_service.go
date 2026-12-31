@@ -8,10 +8,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/AL0NZ0/DataDeck/internal/statecheck"
 )
 
 type backupRequest struct {
@@ -73,7 +74,6 @@ type backupService struct {
 	wg              sync.WaitGroup
 }
 
-var archiveID = regexp.MustCompile(`^[A-Z2-7]{26,64}$`)
 var errBackupBusy = errors.New("备份或恢复正在执行，请稍后重试")
 var errBackupState = errors.New("备份清单未能落盘，请检查存储目录")
 
@@ -88,7 +88,7 @@ func newBackupService(h *hub, dir string) (*backupService, error) {
 			return nil, errors.New("备份清单损坏，未覆盖原文件")
 		}
 		for i, e := range b.Backups {
-			if !archiveID.MatchString(e.ID) || len(e.SHA256) != 64 || e.Bytes < 1 {
+			if !statecheck.ValidArchive(e.ID, e.Bytes, e.SHA256) {
 				return nil, errors.New("备份清单含无效文件记录")
 			}
 			if e.Local {
@@ -100,8 +100,7 @@ func newBackupService(h *hub, dir string) (*backupService, error) {
 		}
 		for i := range b.Plans {
 			p := &b.Plans[i]
-			_, err := (schedule{Type: "daily", At: p.At}).next(time.Now())
-			if err != nil || !archiveID.MatchString(p.ID) || p.Keep < 1 || p.Keep > 100 {
+			if !statecheck.ValidPlan(p.ID, p.At, p.Keep) {
 				return nil, errors.New("备份计划或保留策略损坏，未覆盖原文件")
 			}
 			p.Enabled = false

@@ -12,9 +12,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
+	"time"
 
+	"github.com/AL0NZ0/DataDeck/internal/statecheck"
 	_ "github.com/mattn/go-sqlite3"
 )
 
@@ -22,6 +23,8 @@ const (
 	teamDB        = "sync.json.team.sqlite"
 	performanceDB = "sync.json.performance.sqlite"
 	catalog       = "backups/catalog.json"
+	restores      = "backups/restores.json"
+	writes        = "sync.json.writes.json"
 )
 
 func checkDB(path string) bool {
@@ -82,24 +85,42 @@ func paired(dir, prefix, domain string) bool {
 	return len(plain) > 0 && plain[0] == '[' && json.Valid(plain)
 }
 
-var archivePattern = regexp.MustCompile(`^[A-Z2-7]{26,64}$`)
-
+// The first backup can precede creation of the catalog. A missing catalog
+// must still fail if the directory contains any unindexed archive.
 func archives(raw []byte, files manifest) bool {
 	var c struct {
 		Backups []struct {
 			ID, SHA256    string
 			Bytes         int64
 			Local, Remote bool
+			Created       time.Time
 		}
+		Plans []struct {
+			ID, At     string
+			Keep       int
+			Last, Next *time.Time
+		}
+		ProtectWrites bool
+		Last          *struct{ At time.Time }
 	}
-	if json.Unmarshal(raw, &c) != nil || c.Backups == nil {
+	if raw != nil && (json.Unmarshal(raw, &c) != nil || c.Backups == nil) {
 		return false
 	}
-	for _, a := range c.Backups {
-		if !archivePattern.MatchString(a.ID) || a.Bytes < 1 || len(a.SHA256) != 64 {
+	plans := make(map[string]bool)
+	for _, p := range c.Plans {
+		if plans[p.ID] || !statecheck.ValidPlan(p.ID, p.At, p.Keep) {
 			return false
 		}
-		f, ok := files["backups/"+a.ID+".ddbak"]
+		plans[p.ID] = true
+	}
+	indexed := make(map[string]bool)
+	for _, a := range c.Backups {
+		name := "backups/" + a.ID + ".ddbak"
+		if indexed[name] || !statecheck.ValidArchive(a.ID, a.Bytes, a.SHA256) {
+			return false
+		}
+		indexed[name] = true
+		f, ok := files[name]
 		if !ok && a.Remote && !a.Local {
 			continue
 		}
@@ -107,7 +128,34 @@ func archives(raw []byte, files manifest) bool {
 			return false
 		}
 	}
+	for name := range files {
+		if strings.HasPrefix(name, "backups/") && strings.HasSuffix(name, ".ddbak") && !indexed[name] {
+			return false
+		}
+	}
 	return true
+}
+
+func validStateJSON(name string, raw []byte) bool {
+	switch name {
+	case restores, writes:
+		_, ok := statecheck.DecodeJournal(raw, name == restores)
+		return ok
+	case "sync.json":
+		// An empty legacy queue can be encoded as null.
+		var jobs []*struct{ ID string }
+		if json.Unmarshal(raw, &jobs) != nil {
+			return false
+		}
+		for _, j := range jobs {
+			if j == nil || j.ID == "" {
+				return false
+			}
+		}
+		return true
+	default:
+		return json.Valid(raw)
+	}
 }
 
 func validate(dir string, files manifest) error {
@@ -122,8 +170,12 @@ func validate(dir string, files manifest) error {
 			return errors.New("资产或自动化任务密钥缺失，或加密数据校验失败")
 		}
 	}
+	var index []byte
 	for name, f := range files {
 		if f.Sum == "" {
+			if name == catalog || name == restores || name == writes || name == "sync.json" {
+				return errors.New("状态文件被目录替代")
+			}
 			continue
 		}
 		path := filepath.Join(dir, name)
@@ -134,14 +186,22 @@ func validate(dir string, files manifest) error {
 			}
 		case strings.HasSuffix(name, ".json"):
 			raw, err := os.ReadFile(path)
-			if err != nil || !json.Valid(raw) || (name == catalog && !archives(raw, files)) {
-				return errors.New("状态 JSON 或本地归档清单校验失败")
+			if err != nil {
+				return errors.New("状态 JSON 读取失败")
+			}
+			if name == catalog {
+				index = raw
+			} else if !validStateJSON(name, raw) {
+				return errors.New("状态 JSON、同步任务或写入与恢复记录校验失败")
 			}
 		case strings.HasPrefix(name, "sync.json.https-") && strings.HasSuffix(name, ".pem"):
 			if _, err := tls.LoadX509KeyPair(path, path); err != nil {
 				return errors.New("自动 TLS 证书和私钥不匹配")
 			}
 		}
+	}
+	if !archives(index, files) {
+		return errors.New("本地归档清单、文件或备份计划校验失败")
 	}
 	return nil
 }

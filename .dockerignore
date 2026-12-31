@@ -3,6 +3,11 @@
 !go.mod
 !go.sum
 !*.go
+!internal/
+internal/**
+!internal/statecheck/
+!internal/statecheck/*.go
+internal/statecheck/*_test.go
 *_test.go
 !web/
 web/**

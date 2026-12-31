@@ -2,36 +2,18 @@ package main
 
 import (
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"os"
 	"slices"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
+
+	"github.com/AL0NZ0/DataDeck/internal/statecheck"
 )
 
 var errWriteHistory = errors.New("写入记录无法保存，请检查本地目录权限和可用空间")
 
-// The restore and schema/repair journals use separate files. Only the
-// private record stores an endpoint. Never persist SQL, tokens or driver errors.
-type writeView struct {
-	ID         string          `json:"id"`
-	Version    string          `json:"version"`
-	Kind       string          `json:"kind,omitempty"`
-	ArchiveID  string          `json:"archiveId,omitempty"`
-	SafetyID   string          `json:"safetyId,omitempty"`
-	SourceName string          `json:"sourceName"`
-	TargetName string          `json:"targetName"`
-	Actor      string          `json:"actor"`
-	Tables     []selection     `json:"tables"`
-	Started    time.Time       `json:"started"`
-	Finished   *time.Time      `json:"finished,omitempty"`
-	Status     string          `json:"status"`
-	Message    string          `json:"message,omitempty"`
-	Review     *syncResolution `json:"review,omitempty"`
-}
+type writeView = statecheck.WriteView
 
 type writeRecord struct {
 	writeView
@@ -51,34 +33,7 @@ func writeViews(records []writeRecord) []writeView {
 }
 
 func (r writeRecord) valid(restore bool) bool {
-	if restore {
-		// Legacy restore journals have no kind, but always identify the archive.
-		if r.Kind != "" || !archiveID.MatchString(r.ArchiveID) {
-			return false
-		}
-	} else if r.ArchiveID != "" || (r.Kind != "create" && r.Kind != "schema" && r.Kind != "data") {
-		return false
-	}
-	if !archiveID.MatchString(r.ID) || !archiveID.MatchString(r.Version) ||
-		r.Endpoint == "" || r.SourceName == "" || r.TargetName == "" || r.Actor == "" || r.Started.IsZero() ||
-		len(r.Tables) == 0 || (r.SafetyID != "" && !archiveID.MatchString(r.SafetyID)) {
-		return false
-	}
-	for _, t := range r.Tables {
-		if t.Name == "" || t.Cursor != "" {
-			return false
-		}
-	}
-	if v := r.Review; v != nil && (r.Status != "unknown" || v.Actor == "" || v.At.IsZero() || !validWriteReview(v.Outcome, v.Note)) {
-		return false
-	}
-	switch r.Status {
-	case "running":
-		return r.Finished == nil
-	case "success", "failed", "unknown":
-		return r.Finished != nil && !r.Finished.IsZero()
-	}
-	return false
+	return statecheck.Record{WriteView: r.writeView, Endpoint: r.Endpoint}.Valid(restore)
 }
 
 func (r *writeRecord) unknown(message string) {
@@ -98,18 +53,15 @@ func loadWriteHistory(path string, restore bool) ([]writeRecord, error) {
 	if restore {
 		broken = errors.New("恢复历史损坏或不可读，未覆盖原文件")
 	}
-	var records []writeRecord
-	if err != nil || json.Unmarshal(raw, &records) != nil || records == nil {
+	loaded, ok := statecheck.DecodeJournal(raw, restore)
+	if err != nil || !ok {
 		return nil, broken
 	}
-	seen := make(map[string]bool)
+	records := make([]writeRecord, len(loaded))
 	changed := false
-	for i := range records {
+	for i, row := range loaded {
+		records[i] = writeRecord{writeView: row.WriteView, Endpoint: row.Endpoint}
 		r := &records[i]
-		if seen[r.ID] || !r.valid(restore) {
-			return nil, broken
-		}
-		seen[r.ID] = true
 		if r.Status == "running" {
 			r.unknown("服务中断，未记录最终结果。请检查新建表、已有表及行数据。")
 			changed = true
@@ -149,7 +101,7 @@ type writeReviewInput struct {
 }
 
 func validWriteReview(outcome, note string) bool {
-	return validOutcome(outcome) && strings.TrimSpace(note) != "" && utf8.RuneCountInString(note) <= 200 && !strings.ContainsFunc(note, unicode.IsControl)
+	return statecheck.ValidReview(outcome, note)
 }
 
 // Return a copy. The caller publishes it only after saving it successfully.

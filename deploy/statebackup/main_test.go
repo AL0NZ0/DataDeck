@@ -149,7 +149,7 @@ func TestSnapshotAndDrill(t *testing.T) {
 }
 
 func TestBackupFailure(t *testing.T) {
-	for _, reason := range []string{"inactive", "stop", "start", "symlink", "hardlink", "fifo", "perms", "missing key", "wrong key", "catalog", "sqlite"} {
+	for _, reason := range []string{"inactive", "stop", "start", "symlink", "hardlink", "fifo", "perms", "missing key", "wrong key", "catalog", "sqlite", "missing catalog", "missing entry", "bad restores", "bad writes", "bad jobs"} {
 		t.Run(reason, func(t *testing.T) {
 			j, svc := fixture(t)
 			must(t, j.run([]string{"backup", "1"}))
@@ -175,6 +175,16 @@ func TestBackupFailure(t *testing.T) {
 				must(t, os.WriteFile(path("sync.json.profiles.key"), make([]byte, 32), 0600))
 			case "catalog":
 				must(t, os.WriteFile(path("backups/"+strings.Repeat("A", 26)+".ddbak"), []byte("modified"), 0600))
+			case "missing catalog":
+				must(t, os.Remove(path(catalog)))
+			case "missing entry":
+				must(t, os.WriteFile(path(catalog), []byte(`{"backups":[]}`), 0600))
+			case "bad restores":
+				must(t, os.WriteFile(path(restores), []byte("[{}]"), 0600))
+			case "bad writes":
+				must(t, os.WriteFile(path(writes), []byte("null"), 0600))
+			case "bad jobs":
+				must(t, os.WriteFile(path("sync.json"), []byte("[null]"), 0600))
 			case "sqlite":
 				must(t, os.WriteFile(path("damaged.sqlite"), []byte("invalid"), 0600))
 			}
@@ -340,5 +350,38 @@ func TestInvalidInvocationAndLegacyMarker(t *testing.T) {
 	must(t, os.WriteFile(j.marker, nil, 0600))
 	if !errors.Is(j.run([]string{"recover"}), errMarker) || len(svc.calls) != 0 {
 		t.Fatal("accepted unbound legacy marker")
+	}
+}
+
+func TestDrillJournalCompatibility(t *testing.T) {
+	// A running operation in a copied journal is valid. Only application
+	// startup should mark it unknown. Legacy restores did not store a kind.
+	id := strings.Repeat("A", 26)
+	row := fmt.Sprintf(`"id":%q,"version":%q,"endpoint":"fixture","sourceName":"source","targetName":"target","actor":"admin","started":"2026-01-01T00:00:00Z","status":"running","tables":[{"name":"products"}]`, id, id)
+	restore := fmt.Sprintf(`{%s,"archiveId":%q}`, row, id)
+	write := fmt.Sprintf(`{%s,"kind":"schema"}`, row)
+	if !validStateJSON(restores, []byte("["+restore+"]")) || !validStateJSON(writes, []byte("["+write+"]")) {
+		t.Fatal("rejected interrupted or legacy journal")
+	}
+	if validStateJSON(writes, []byte("["+restore+"]")) || validStateJSON(restores, []byte("["+write+"]")) || validStateJSON(restores, []byte("["+restore+","+restore+"]")) {
+		t.Fatal("accepted swapped or duplicate journal records")
+	}
+}
+
+func TestCatalogCompatibility(t *testing.T) {
+	id := strings.Repeat("B", 26)
+	remote := fmt.Sprintf(`{"id":%q,"bytes":20,"remote":true,"sha256":%q}`, id, strings.Repeat("a", 64))
+	if !archives(nil, manifest{}) || !archives([]byte(`{"backups":[`+remote+`]}`), manifest{}) {
+		t.Fatal("empty state or remote-only catalog must be accepted")
+	}
+	for _, bad := range []string{
+		`{"backups":[` + remote + "," + remote + `]}`,
+		`{"backups":[` + strings.ReplaceAll(remote, "aaaaaaaa", "zzzzzzzz") + `]}`,
+		`{"backups":[],"plans":[{"id":"` + id + `","keep":0,"at":"08:00"}]}`,
+		`{"backups":[],"plans":[{"id":"` + id + `","keep":1,"at":"26:00"}]}`,
+	} {
+		if archives([]byte(bad), manifest{}) {
+			t.Fatal("accepted corrupt catalog")
+		}
 	}
 }
