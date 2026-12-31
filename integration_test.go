@@ -366,6 +366,9 @@ func TestSyncAdapters(t *testing.T) {
 			t.Run("precision", func(t *testing.T) { testSyncPrecision(t, ctx, a, b) })
 			t.Run("create-missing", func(t *testing.T) { testDDLCopy(t, ctx, a, b) })
 			t.Run("compare-repair", func(t *testing.T) { testComparison(t, ctx, a, b) })
+			if a.Info.Kind == "mysql" && b.Info.Kind == "postgres" {
+				t.Run("repair-lock", func(t *testing.T) { testRepairLock(t, ctx, a, b) })
+			}
 			if a.Info.Kind == b.Info.Kind {
 				t.Run("backup-restore", func(t *testing.T) { testBackupAdapter(t, ctx, a, b) })
 			}

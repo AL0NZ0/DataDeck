@@ -27,6 +27,7 @@ type schemaReport struct {
 	// Include even identical columns in the approval digest, but never expose
 	// unchanged defaults or comments in the response.
 	Digest [32]byte `json:"-"`
+	target ddlShape
 }
 
 func compareSchema(ctx context.Context, src, dst *source, from, to table, d ddlDialect) (schemaReport, error) {
@@ -223,7 +224,7 @@ func diffShapes(a, b ddlShape, to table, d ddlDialect, occupied func(string) (bo
 		return schemaReport{}, err
 	}
 	out := schemaPlan{d: d, name: qualified(d.to, to), available: map[string]bool{},
-		schemaReport: schemaReport{Changes: []schemaChange{}, Statements: []string{}, Warnings: []string{}, Digest: sha256.Sum256(body)}}
+		schemaReport: schemaReport{Changes: []schemaChange{}, Statements: []string{}, Warnings: []string{}, Digest: sha256.Sum256(body), target: b}}
 	out.compareColumns(a, b)
 	if err := out.compareIndexes(a, b, occupied); err != nil {
 		return schemaReport{}, err

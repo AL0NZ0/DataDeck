@@ -27,6 +27,7 @@ type repairPlan struct {
 	Affected   int       `json:"affected"`
 	Token      string    `json:"token"`
 	Expires    time.Time `json:"expires"`
+	target     ddlShape
 	rows       []rowRepair
 	size       int
 }
@@ -174,6 +175,7 @@ func (p *comparison) buildRepair(ctx context.Context, kind string, conn *sql.Con
 		if len(schema.Statements) == 0 {
 			return plan, digest, errors.New("没有可以自动执行的结构变更，请重新比对")
 		}
+		plan.target = schema.target
 		plan.Statements = schema.Statements
 		plan.Warnings = append(plan.Warnings, schema.Warnings...)
 		for _, c := range schema.Changes {
@@ -278,6 +280,11 @@ func (s *syncService) applyRepair(ctx context.Context, c syncConfirmation) (int,
 		}
 		err := writeTransaction(ctx, conn, func(tx *sql.Tx) error {
 			if t.kind == "schema" {
+				if b.Info.Kind == "postgres" {
+					if err := lockRepairShape(ctx, tx, p.to, plan.target, t.expires); err != nil {
+						return err
+					}
+				}
 				for i, stmt := range plan.Statements {
 					if _, err := tx.ExecContext(ctx, stmt); err != nil {
 						return fmt.Errorf("第 %d 条结构变更失败%s，已回滚，请核对依赖、权限和锁", i+1, ddlErrorCode(err))
@@ -298,6 +305,26 @@ func (s *syncService) applyRepair(ctx context.Context, c syncConfirmation) (int,
 		}
 		return plan.Affected, nil
 	})
+}
+
+// ALTER may queue behind another migration. Compare with the very same
+// target metadata used in the approved digest after acquiring its DDL lock.
+func lockRepairShape(ctx context.Context, tx *sql.Tx, t table, expected ddlShape, expires time.Time) error {
+	const kind = "postgres"
+	if _, err := tx.ExecContext(ctx, "LOCK TABLE ONLY "+qualified(kind, t)+" IN ACCESS EXCLUSIVE MODE"); err != nil {
+		return errors.New("无法独占锁定结构修复目标表，已停止变更")
+	}
+	var standalone bool
+	if err := tx.QueryRowContext(ctx, `SELECT relkind='r' AND NOT EXISTS(
+		SELECT 1 FROM pg_catalog.pg_inherits WHERE inhparent=c.oid OR inhrelid=c.oid)
+		FROM pg_catalog.pg_class c WHERE c.oid=$1::regclass`, qualified(kind, t)).Scan(&standalone); err != nil || !standalone {
+		return errors.New("无法确认修复目标仍为独立普通表，请重新比对")
+	}
+	current, err := readShapeFrom(ctx, tx, kind, t)
+	if err != nil || !sameShape(current, expected) || !time.Now().Before(expires) {
+		return errors.New("锁表后目标结构已变化或预览已失效，请重新比对并预览")
+	}
+	return nil
 }
 
 func (p *comparison) writeRepairs(ctx context.Context, tx *sql.Tx, rows []rowRepair) error {
