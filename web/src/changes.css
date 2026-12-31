@@ -192,6 +192,7 @@
 }
 .cr-risk small {
   width: 100%;
+  overflow-wrap: anywhere;
 }
 .cr-form {
   display: grid;

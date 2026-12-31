@@ -166,7 +166,7 @@ func (s *source) writeCSV(ctx context.Context, req exportRequest, dst io.Writer)
 	}
 	writer := csv.NewWriter(dst)
 	count := 0
-	err = s.withRows(ctx, stmt, func(rows *sql.Rows) error {
+	err = s.withWorkbenchRows(ctx, stmt, func(rows *sql.Rows) error {
 		columns, err := rows.Columns()
 		if err != nil {
 			return err

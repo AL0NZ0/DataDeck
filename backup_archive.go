@@ -76,12 +76,12 @@ func archiveRelation(kind string, t table) string {
 }
 
 // A MySQL TIMESTAMP is converted using the session time zone on both reads
-// and writes. Only archive sessions use UTC. Discard them instead of changing
-// the time zone of a pooled workbench or sync connection.
+// and writes. Workbench reads, change orders and archives share UTC. Discard
+// these connections so sync and background tasks retain the server default.
 func archiveConnection(ctx context.Context, db *sql.DB, kind string) (*sql.Conn, func(), error) {
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return nil, nil, errors.New("无法建立归档连接")
+		return nil, nil, errors.New("无法建立数据库会话")
 	}
 	closeConn := func() {
 		if kind == "mysql" {
@@ -92,7 +92,7 @@ func archiveConnection(ctx context.Context, db *sql.DB, kind string) (*sql.Conn,
 	if kind == "mysql" {
 		if _, err := conn.ExecContext(ctx, "SET SESSION time_zone = '+00:00'"); err != nil {
 			closeConn()
-			return nil, nil, errors.New("无法设置归档会话为 UTC")
+			return nil, nil, errors.New("无法设置 MySQL 会话为 UTC")
 		}
 	}
 	return conn, closeConn, nil
@@ -110,7 +110,7 @@ func archiveSnapshot(ctx context.Context, src *source) (*sql.Tx, func(), error) 
 	tx, err := conn.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		closeConn()
-		return nil, nil, errors.New("无法开启备份快照")
+		return nil, nil, errors.New("无法开启 MySQL 只读快照")
 	}
 	return tx, closeConn, nil
 }

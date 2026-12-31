@@ -652,6 +652,9 @@ function App({ identity }: { identity: Identity }) {
                         {src.environment === 'prod' ? '【生产】' : ''}
                         {src.name}
                       </span>
+                      {!offline && src.kind === 'mysql' && (
+                        <small title="MySQL 查询、导出和工单均使用 UTC 会话时区">UTC</small>
+                      )}
                       <ChevronDown size={14} />
                     </>
                   }

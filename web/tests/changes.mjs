@@ -1,4 +1,4 @@
-import { adminEnv, authenticate } from './admin.mjs'
+import { adminEnv, authenticate, mockSources } from './admin.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -197,6 +197,37 @@ try {
   assert.equal(await value(), saved)
   assert.equal(await btn('预览回滚').count(), 0)
   await fits()
+  // The MySQL session notice must also be visible on narrow screens.
+  const mysql = { id: 'fixture_mysql', name: 'clock', kind: 'mysql', database: 'fixture', writable: true }
+  await mockSources(page, origin, [mysql])
+  await page.route(origin + '/api/sources/' + mysql.id + '/schema', (route) => route.fulfill({ json: [] }))
+  await page.route(origin + '/api/changes', (route) =>
+    route.fulfill({
+      json: {
+        ...report,
+        orders: [
+          {
+            ...report.orders[0],
+            kind: mysql.kind,
+            name: mysql.name,
+            matchColumns: 'sampled_at',
+            keyed: false,
+            matched: 1,
+          },
+        ],
+      },
+    }),
+  )
+  await page.reload()
+  const summary = page.locator('.cr-detail .cr-risk')
+  await summary.getByText('UTC (+00:00)').waitFor()
+  await summary.getByText('sampled_at').waitFor()
+  assert.match(await summary.innerText(), /条件命中\s*1 行/)
+  await fits()
+  await btn('工作台').click()
+  await page.locator('.source-picker').click()
+  await page.locator('.toolbar .popup button').filter({ hasText: mysql.name }).click()
+  await page.locator('.source-picker').getByText('UTC', { exact: true }).waitFor()
   assert.deepEqual(errors, [])
   console.log(
     'OK: SQL blocking, preview, approval key, confirmation, backup, rollback, rejection, scheduled execution, interrupted order review, filters and mobile',

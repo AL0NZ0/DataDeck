@@ -75,7 +75,7 @@ func explainQuery(ctx context.Context, src *source, query string) ([]planNode, e
 		return nil, unsafePlan
 	}
 	var nodes []planNode
-	err = src.withRows(ctx, prefix+stmt, func(rows *sql.Rows) error {
+	err = src.withWorkbenchRows(ctx, prefix+stmt, func(rows *sql.Rows) error {
 		switch src.Info.Kind {
 		case "postgres":
 			var raw []byte

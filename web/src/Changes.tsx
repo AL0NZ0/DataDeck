@@ -32,6 +32,7 @@ type Risk = {
   matched: number
   rows: number
   keyed: boolean
+  matchColumns?: string
 }
 export type Order = Risk & {
   wholeDatabase?: boolean
@@ -71,11 +72,26 @@ function RiskView({ v, kind }: { v: Risk; kind?: Source['kind'] }) {
       <div>
         {direct ? '当前表行数' : '全表备份'} <b>{v.rows} 行</b>
       </div>
+      {kind === 'mysql' && (
+        <>
+          <div>
+            SQL 会话时区 <b>UTC (+00:00)</b>
+          </div>
+          {v.matchColumns && (
+            <small>
+              命中条件列 <b>{v.matchColumns}</b>
+              {v.keyed && ' · 已按完整主键定位'}
+            </small>
+          )}
+        </>
+      )}
       {!v.keyed && v.verb !== 'INSERT' && (
         <small>
           {kind === 'clickhouse'
             ? 'ClickHouse 排序键不保证唯一，请核对全部命中行。'
-            : '未按完整主键定位，请核对命中范围。'}
+            : kind === 'mysql'
+              ? '未按完整主键定位，请在工作台使用相同条件核对命中记录。'
+              : '未按完整主键定位，请核对命中范围。'}
         </small>
       )}
       {direct && <small>直写没有事务、自动备份或回滚。请避免其他应用同时写入。</small>}
@@ -172,6 +188,7 @@ function NewOrder({
           {supports(target?.kind, 'direct')
             ? '仅单表 INSERT、UPDATE 或 DELETE。更新和删除会核对命中行内容，上限 1000 行、512 列、16 MiB。直写无事务、无自动备份，不支持回滚。'
             : '仅单表 INSERT、UPDATE 或 DELETE。条件使用等值匹配，可用 AND 连接。最多命中 1000 行。评估会读取整表，执行和回滚会锁表。'}
+          {target?.kind === 'mysql' && ' 工作台和工单均按 UTC 解释 TIMESTAMP，DATETIME 不做时区换算。'}
           {target?.kind === 'doris' && ' 更新和删除要求 Unique Key 表，条件须包含完整 Key。'}
           {target?.kind === 'clickhouse' && ' 禁止覆盖整表的更新和删除。'}
           {target?.kind === 'postgres' ? ' 未指定模式时使用 public。' : ''}

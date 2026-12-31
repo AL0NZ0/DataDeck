@@ -271,13 +271,14 @@ func (c changePlan) validate(t table) (bool, error) {
 }
 
 type changeRisk struct {
-	Verb    string `json:"verb"`
-	Table   string `json:"table"`
-	Shape   string `json:"shape"`
-	Risk    string `json:"risk"`
-	Matched int64  `json:"matched"`
-	Rows    int64  `json:"rows"`
-	Keyed   bool   `json:"keyed"`
+	Verb         string `json:"verb"`
+	Table        string `json:"table"`
+	Shape        string `json:"shape"`
+	Risk         string `json:"risk"`
+	Matched      int64  `json:"matched"`
+	Rows         int64  `json:"rows"`
+	Keyed        bool   `json:"keyed"`
+	MatchColumns string `json:"matchColumns,omitempty"`
 }
 type changeAssessment struct {
 	changeRisk
@@ -381,6 +382,10 @@ func assessChange(ctx context.Context, src *source, text string) (changeAssessme
 	a.table, a.plan, a.shape = t, c, shape
 	a.changeRisk = changeRisk{Verb: c.verb, Table: tableTitle(t.Namespace, t.Name), Shape: c.statement(kind, t), Risk: "medium", Matched: 1, Keyed: keyed}
 	if c.verb != "INSERT" {
+		if kind == "mysql" {
+			// Column names are already public in Shape. Never add literals or row values.
+			a.MatchColumns = strings.Join(c.predicates, ", ")
+		}
 		query := "SELECT COUNT(*) FROM (SELECT 1 FROM " + qualified(kind, t) + c.where(kind, 0) + " LIMIT 1001) dd_matches"
 		if tx.QueryRowContext(ctx, query, c.filters...).Scan(&a.Matched) != nil {
 			return a, errors.New("无法估算影响行数，请检查条件和参数类型")

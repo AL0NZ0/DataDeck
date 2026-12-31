@@ -222,16 +222,29 @@ func (s *source) run(ctx context.Context, q query) (result, error) {
 		out.ChangeRequired = true
 		return out, nil
 	}
-	err = s.withRows(ctx, q.Text, func(rows *sql.Rows) error {
+	err = s.withWorkbenchRows(ctx, q.Text, func(rows *sql.Rows) error {
 		return out.collect(rows, q.Limit)
 	})
 	return out, err
 }
 
+// Use the same isolated UTC session as change previews and execution.
+// Automatic checks retain the server session defaults used when configured.
+func (s *source) withWorkbenchRows(ctx context.Context, stmt string, consume func(*sql.Rows) error) error {
+	if s.Info.Kind != "mysql" {
+		return s.withRows(ctx, stmt, consume)
+	}
+	tx, release, err := archiveSnapshot(ctx, s)
+	if err != nil {
+		return err
+	}
+	defer release()
+	defer tx.Rollback()
+	return consumeRows(ctx, tx, stmt, consume)
+}
+
 func (s *source) withRows(ctx context.Context, stmt string, consume func(*sql.Rows) error) error {
-	var reader interface {
-		QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-	} = s.db
+	var reader sqlQueryer = s.db
 	if !s.Info.Demo && s.Info.Kind != "clickhouse" && s.Info.Kind != "doris" {
 		tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 		if err != nil {
@@ -240,6 +253,10 @@ func (s *source) withRows(ctx context.Context, stmt string, consume func(*sql.Ro
 		defer tx.Rollback()
 		reader = tx
 	}
+	return consumeRows(ctx, reader, stmt, consume)
+}
+
+func consumeRows(ctx context.Context, reader sqlQueryer, stmt string, consume func(*sql.Rows) error) error {
 	rows, err := reader.QueryContext(ctx, stmt)
 	if err != nil {
 		return err

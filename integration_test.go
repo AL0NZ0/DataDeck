@@ -99,7 +99,7 @@ func TestAdapters(t *testing.T) {
 			cfg := config{Kind: kind, Name: "local-test", User: "ddtest", Password: rand.Text(), Database: "sandbox", Host: "127.0.0.1", Writable: true}
 			switch kind {
 			case "mysql":
-				cfg.Port = startContainer(t, "mysql:8.4", 3306, []string{"MYSQL_USER=" + cfg.User, "MYSQL_PASSWORD=" + cfg.Password, "MYSQL_DATABASE=" + cfg.Database, "MYSQL_ROOT_PASSWORD=" + rand.Text()})
+				cfg.Port = startContainer(t, "mysql:8.4", 3306, []string{"MYSQL_USER=" + cfg.User, "MYSQL_PASSWORD=" + cfg.Password, "MYSQL_DATABASE=" + cfg.Database, "MYSQL_ROOT_PASSWORD=" + rand.Text()}, "--default-time-zone=+08:00")
 			case "postgres":
 				cfg.Port = startContainer(t, "postgres:16-alpine", 5432, []string{"POSTGRES_USER=" + cfg.User, "POSTGRES_PASSWORD=" + cfg.Password, "POSTGRES_DB=" + cfg.Database})
 			case "redis":
@@ -173,6 +173,9 @@ func TestAdapters(t *testing.T) {
 			if kind != "redis" && (len(tables) != 1 || len(tables[0].Fields) != 2 || tables[0].Name != "reports") {
 				t.Fatal("incorrect schema")
 			}
+			if kind == "mysql" {
+				t.Run("utc-workbench", func(t *testing.T) { testMySQLWorkbenchTime(t, ctx, h.changes, s) })
+			}
 			if err = h.remove(s.Info.ID); err != nil || h.get(s.Info.ID) != nil {
 				t.Fatal("disconnect failed")
 			}
@@ -204,6 +207,46 @@ func TestAdapters(t *testing.T) {
 			}
 		})
 	}
+}
+
+func testMySQLWorkbenchTime(t *testing.T, ctx context.Context, orders *changeService, s *source) {
+	// Both zones match exactly one row for the same timestamp condition,
+	// so checking only the count would miss a wrong-row update.
+	for _, stmt := range []string{
+		"CREATE TABLE readings (id BIGINT PRIMARY KEY, sampled_at TIMESTAMP NOT NULL, wall DATETIME, flag INT)",
+		"INSERT INTO readings VALUES (1,'2026-01-02 08:00:00','2026-01-02 08:00:00',0),(2,'2026-01-02 16:00:00','2026-01-02 16:00:00',0)",
+	} {
+		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const predicate = " WHERE sampled_at='2026-01-02 08:00:00'"
+	out, err := s.run(ctx, query{Text: "SELECT id, wall, @@session.time_zone FROM readings" + predicate, Limit: 5})
+	if err != nil || len(out.Rows) != 1 || fmt.Sprint(out.Rows[0][0]) != "2" || out.Rows[0][1] != "2026-01-02 16:00:00" || out.Rows[0][2] != "+00:00" {
+		t.Fatalf("workbench did not use UTC or changed DATETIME: %v", err)
+	}
+	data, n, err := s.exportCSV(ctx, exportRequest{Table: "readings"})
+	if err != nil || n != 2 || !strings.Contains(string(data), "2,2026-01-02 08:00:00,2026-01-02 16:00:00,0") {
+		t.Fatalf("export did not use workbench zone: %v", err)
+	}
+	if _, err = s.run(ctx, query{Text: "SELECT missing_column FROM readings", Limit: 1}); err == nil {
+		t.Fatal("invalid query succeeded")
+	}
+	var zone string
+	if err := s.db.QueryRowContext(ctx, "SELECT @@session.time_zone").Scan(&zone); err != nil || zone != "+08:00" {
+		t.Fatal("UTC leaked into the ordinary connection pool")
+	}
+	id := submitFixture(t, orders, s, "UPDATE readings SET flag=1"+predicate)
+	approveFixture(t, orders, id)
+	result, err := orders.execute(ctx, id, changeRequest{Action: "execute", Source: s.Info.ID, Confirm: s.Info.Name, Actor: "operator"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := result.(changeOrder)
+	if order.Matched != 1 || order.Affected != 1 || order.Status != "success" || order.MatchColumns != "sampled_at" || order.Keyed {
+		t.Fatal("wrong scope or outcome for UTC change")
+	}
+	countRows(t, s, "SELECT COUNT(*) FROM readings WHERE id=2 AND flag=1", 1)
 }
 
 // Exercise same-engine and cross-engine paths using isolated local instances.
