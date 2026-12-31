@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -29,8 +30,8 @@ type backupStore interface {
 }
 
 type s3BackupStore struct {
-	client         *s3.Client
-	bucket, prefix string
+	client                   *s3.Client
+	bucket, prefix, endpoint string
 }
 
 const maxBackupObject int64 = 5 << 30 // single PutObject, no multipart state
@@ -88,7 +89,7 @@ func newBackupStore() (backupStore, string) {
 		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
 		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
 	})
-	return &s3BackupStore{client: client, bucket: bucket, prefix: prefix}, ""
+	return &s3BackupStore{client: client, bucket: bucket, prefix: prefix, endpoint: strings.TrimSuffix(endpoint, "/")}, ""
 }
 
 func (s *s3BackupStore) key(id string) (*string, error) {
@@ -96,6 +97,24 @@ func (s *s3BackupStore) key(id string) (*string, error) {
 		return nil, errors.New("备份 ID 无效")
 	}
 	return aws.String(s.prefix + "/" + id + ".ddbak"), nil
+}
+
+// Pin the exact object without storing endpoint names or credentials. Older
+// catalogs have no binding until a full checksum verifies the configured copy.
+func remoteObjectRef(store backupStore, id string) string {
+	s, ok := store.(*s3BackupStore)
+	if !ok {
+		return ""
+	}
+	key, err := s.key(id)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(s.endpoint+"\x00"+s.bucket+"\x00"+*key)))
+}
+
+func (e backupEntry) matchesStore(store backupStore) bool {
+	return e.RemoteRef == "" || e.RemoteRef == remoteObjectRef(store, e.ID)
 }
 
 // AWS and transport errors can include URLs, account data, request IDs,

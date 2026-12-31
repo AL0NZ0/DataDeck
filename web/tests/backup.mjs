@@ -235,6 +235,34 @@ try {
     assert(await row.getByRole('button', { name: '下载' }).isDisabled())
   }
   await shot('integrity-mobile')
+
+  // A missing remote copy permits an explicit conditional repair. An upload
+  // with an uncertain outcome stays read-only while the server reconciles it.
+  await page.route(endpoint, (route) =>
+    route.fulfill({
+      json: {
+        ...after,
+        store: { configured: true },
+        backups: after.backups.map((entry, i) => ({
+          ...entry,
+          remote: i === 0,
+          remoteCheck: { status: i === 0 ? 'missing' : 'unknown' },
+        })),
+      },
+    }),
+  )
+  await page.reload()
+  await files.last().getByText('远端状态未知', { exact: true }).waitFor()
+  assert.equal(
+    await files
+      .last()
+      .getByTitle(/上传|补传/)
+      .count(),
+    0,
+  )
+  await files.first().getByTitle('补传到 S3 / MinIO').click()
+  await dialog.getByText(/补传不会覆盖已有对象/).waitFor()
+  await button('取消').click()
   assert.deepEqual(errors, [])
   console.log('OK: protection switch, scheduling, pause, resume, delete, desktop and mobile')
 } finally {

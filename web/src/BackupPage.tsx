@@ -162,6 +162,8 @@ function FileRow({
 }: RowActions & { item: Backup; pinned: boolean; restore: () => void; download: () => void }) {
   const path = 'backups/' + b.id
   const missing = b.localCheck?.status === 'missing'
+  const tracked = b.remote || !!b.remoteCheck
+  const retry = b.remoteCheck?.status === 'missing'
   const unavailable = busy || checkFailed(b.localCheck)
   const title = b.sourceName + ' · ' + formatTime(b.created) + ' · ' + b.id
   return (
@@ -201,9 +203,9 @@ function FileRow({
             <HardDrive size={14} />
             {b.local ? '本地' + checkLabels[b.localCheck?.status ?? 'unchecked'] : '本地已清理'}
           </span>
-          <span className={b.remote ? checkClass(b.remoteCheck) : b.remoteError ? 'error' : ''}>
+          <span className={tracked ? checkClass(b.remoteCheck) : b.remoteError ? 'error' : ''}>
             <CloudUpload size={14} />
-            {b.remote
+            {tracked
               ? '远端' + checkLabels[b.remoteCheck?.status ?? 'unchecked']
               : b.remoteError
                 ? '上传失败'
@@ -211,7 +213,7 @@ function FileRow({
           </span>
         </div>
         <div className="backup-actions">
-          {b.local && !(missing && b.remote) ? (
+          {b.local && !(missing && tracked) ? (
             <>
               <button className="outline" disabled={unavailable} onClick={restore}>
                 <RotateCcw size={14} />
@@ -226,19 +228,23 @@ function FileRow({
                 <Download size={14} />
                 下载
               </button>
-              {store && !b.remote && (
+              {store && (!tracked || retry) && (
                 <button
                   className="icon"
-                  title="上传到 S3 / MinIO"
+                  title={retry ? '补传到 S3 / MinIO' : '上传到 S3 / MinIO'}
                   disabled={unavailable}
                   onClick={() =>
                     act({
                       path: path + '/upload',
                       message: '已提交上传',
                       question: {
-                        title: '确认上传备份',
-                        text: title + '。' + uploadWarning,
-                        action: '确认上传',
+                        title: retry ? '确认补传备份' : '确认上传备份',
+                        text:
+                          title +
+                          '。' +
+                          (retry ? '远端未找到此对象。补传不会覆盖已有对象。' : '') +
+                          uploadWarning,
+                        action: retry ? '确认补传' : '确认上传',
                       },
                     })
                   }
@@ -264,7 +270,9 @@ function FileRow({
                           ? b.remoteCheck?.status === 'verified'
                             ? '仅删除本机归档，远端副本和清单保留。'
                             : '远端副本未通过核验。删除本机归档后可能无法恢复，请确认已有其他可用副本。'
-                          : '当前没有远端副本，删除本机归档后将无法从这里恢复。'),
+                          : tracked
+                            ? '尚未确认远端副本。删除本机归档将同时移除清单，无法继续对账和取回。'
+                            : '当前没有远端副本，删除本机归档后将无法从这里恢复。'),
                       action: '确认删除',
                       danger: true,
                     },
@@ -277,7 +285,7 @@ function FileRow({
           ) : (
             <button
               className="outline"
-              disabled={busy || !store || !b.remote}
+              disabled={busy || !store || !tracked}
               onClick={() => act({ path: path + '/fetch', message: '已提交取回任务' })}
             >
               <CloudDownload size={15} />
@@ -299,8 +307,8 @@ function FileRow({
         <code>文件　{b.id}.ddbak</code>
         <code>SHA-256　{b.sha256}</code>
         {b.local && <CheckDetails name="本地" check={b.localCheck} />}
-        {b.remote && <CheckDetails name="远端" check={b.remoteCheck} />}
-        {b.remote && b.remoteCheck?.status === 'unchecked' && b.remoteCheck.checkedAt && (
+        {tracked && <CheckDetails name="远端" check={b.remoteCheck} />}
+        {tracked && b.remoteCheck?.status === 'unchecked' && b.remoteCheck.checkedAt && (
           <p>对象存储未返回完整 SHA-256。取回时会校验归档内容。</p>
         )}
       </details>
@@ -475,7 +483,8 @@ export function BackupPage({
   const pending = files.filter(
     (f) =>
       (f.local && (!f.localCheck || f.localCheck.status === 'unchecked')) ||
-      (f.remote && (!f.remoteCheck || f.remoteCheck.status === 'unchecked')),
+      (f.remote && !f.remoteCheck) ||
+      f.remoteCheck?.status === 'unchecked',
   ).length
   const search = query.trim().toLowerCase()
   const matches = (f: Plan | Backup) =>

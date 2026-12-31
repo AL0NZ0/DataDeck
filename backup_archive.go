@@ -43,6 +43,7 @@ type backupEntry struct {
 	LocalCheck  *backupCheck  `json:"localCheck,omitempty"`
 	RemoteCheck *backupCheck  `json:"remoteCheck,omitempty"`
 	RemoteError string        `json:"remoteError,omitempty"`
+	RemoteRef   string        `json:"remoteRef,omitempty"` // private catalog only
 }
 type archiveTable struct {
 	Table table

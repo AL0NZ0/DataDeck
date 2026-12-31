@@ -129,7 +129,7 @@ export function backupSummary({
     if (!(created > 0 && created <= now)) continue
     const statuses = [
       ...(b.local ? [b.localCheck?.status] : []),
-      ...(b.remote ? [store?.configured ? b.remoteCheck?.status : 'unknown'] : []),
+      ...(b.remote || b.remoteCheck ? [store?.configured ? b.remoteCheck?.status : 'unknown'] : []),
     ]
     if (statuses.some((s) => s === 'missing' || s === 'corrupt' || s === 'unknown')) damaged.add(b.planId)
     if (statuses.some((s) => !s || s === 'unchecked')) pending.add(b.planId)

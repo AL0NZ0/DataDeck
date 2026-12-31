@@ -43,15 +43,18 @@ func (b *backupService) fileAction(id, action string) error {
 	if b.store == nil {
 		return errors.New("对象存储未配置")
 	}
+	if !e.matchesStore(b.store) {
+		return errBackupLocation
+	}
 	message := "上传完成，远端副本待核验"
 	switch action {
 	case "upload":
-		if !e.Local || e.Remote {
-			return errors.New("文件已上传或本地备份缺失")
+		if !e.canUpload() {
+			return errBackupUpload
 		}
 	case "fetch":
 		_, err := os.Lstat(b.path(id))
-		if !errors.Is(err, os.ErrNotExist) || !e.Remote {
+		if !errors.Is(err, os.ErrNotExist) || !e.tracksRemote() {
 			return errors.New("文件已在本地或远端副本缺失")
 		}
 		message = "下载完成，已校验备份"

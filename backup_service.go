@@ -76,6 +76,8 @@ type backupService struct {
 
 var errBackupBusy = errors.New("备份或恢复正在执行，请稍后重试")
 var errBackupState = errors.New("备份清单未能落盘，请检查存储目录")
+var errBackupLocation = errors.New("对象存储位置已变化，请恢复原端点、存储桶和前缀")
+var errBackupUpload = errors.New("本地备份缺失或远端尚未确认缺失，禁止重复上传")
 
 func newBackupService(h *hub, dir string) (*backupService, error) {
 	b := &backupService{h: h, dir: dir, tickets: make(map[string]restoreTicket)}
@@ -94,7 +96,8 @@ func newBackupService(h *hub, dir string) (*backupService, error) {
 			if e.Local {
 				b.Backups[i].LocalCheck = pendingBackup(e.LocalCheck)
 			}
-			if e.Remote {
+			// Older failed uploads had no remote check, only an error.
+			if e.tracksRemote() || e.RemoteError != "" {
 				b.Backups[i].RemoteCheck = pendingBackup(e.RemoteCheck)
 			}
 		}
@@ -217,17 +220,21 @@ func (b *backupService) snapshot() any {
 			pinned = append(pinned, e.ID)
 		}
 	}
-	configured, issue, failed := b.store != nil, b.storeIssue, b.checkSaveFailed
+	store, issue, failed := b.store, b.storeIssue, b.checkSaveFailed
 	b.mu.Unlock()
 	now := time.Now()
 	for i, e := range catalog.Backups {
 		if e.Local {
 			catalog.Backups[i].LocalCheck = b.localCheck(e, now)
 		}
-		if e.Remote {
+		catalog.Backups[i].RemoteRef = ""
+		if e.tracksRemote() {
 			catalog.Backups[i].RemoteCheck = e.RemoteCheck.current(now)
-			if !configured {
+			if store == nil || !e.matchesStore(store) {
 				catalog.Backups[i].RemoteCheck = checkedBackup(e.RemoteCheck, checkUnknown, nil)
+				if store != nil {
+					catalog.Backups[i].RemoteError = errBackupLocation.Error()
+				}
 			}
 		}
 	}
@@ -239,7 +246,7 @@ func (b *backupService) snapshot() any {
 		Active          *backupOperation `json:"active,omitempty"`
 		Store           map[string]any   `json:"store"`
 		ServerTime      time.Time        `json:"serverTime"`
-	}{catalog, pinned, restores, failed, active, map[string]any{"configured": configured, "error": issue}, now}
+	}{catalog, pinned, restores, failed, active, map[string]any{"configured": store != nil, "error": issue}, now}
 }
 
 func (b *backupService) reserve(op backupOperation) error {
@@ -335,7 +342,7 @@ func (b *backupService) runBackup(ctx context.Context, src *source, req backupRe
 			if e.PlanID == planID && e.Local {
 				if keep > 0 {
 					keep--
-				} else if !b.pinned(e.ID) {
+				} else if !b.pinned(e.ID) && !e.needsReconciliation() {
 					prune = append(prune, e.ID)
 				}
 			}
@@ -384,9 +391,55 @@ func (b *backupService) eraseLocal(id string) error {
 	return nil
 }
 
+// A recorded check without an acknowledged upload remains eligible for HEAD
+// reconciliation and verified manual retrieval, never for a blind second PUT.
+func (e backupEntry) tracksRemote() bool {
+	return e.Remote || e.RemoteCheck != nil || e.RemoteRef != ""
+}
+
+// Do not automatically discard an unresolved upload or the only known
+// surviving copy of a damaged or missing object. Explicit deletion is separate.
+func (e backupEntry) needsReconciliation() bool {
+	if !e.tracksRemote() {
+		return false
+	}
+	// Restart invalidates all cached checks. Do not drop local files before
+	// the first new HEAD, especially if an earlier check reported damage.
+	c := e.RemoteCheck
+	return !e.Remote || c == nil || c.CheckedAt.IsZero() || c.Status == checkMissing || c.Status == checkCorrupt || c.Status == checkUnknown
+}
+
+func (e backupEntry) canUpload() bool {
+	return e.Local && (!e.tracksRemote() || e.RemoteCheck != nil && e.RemoteCheck.Status == checkMissing)
+}
+
+// Record intent before the first network byte. A crash after S3 accepts the
+// object must leave enough information to reconcile without replaying the PUT.
+func (b *backupService) stageUpload(id string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	i, old := b.entry(id)
+	if i < 0 || !old.canUpload() || !old.matchesStore(b.store) {
+		return errBackupUpload
+	}
+	e := &b.Backups[i]
+	e.Remote = false
+	e.RemoteError = ""
+	e.RemoteRef = remoteObjectRef(b.store, id)
+	e.RemoteCheck = pendingBackup(old.RemoteCheck)
+	if err := b.save(); err != nil {
+		b.Backups[i] = old
+		return err
+	}
+	return nil
+}
+
 func (b *backupService) transfer(ctx context.Context, e backupEntry, kind string) error {
 	if b.store == nil {
 		return errors.New("对象存储未配置")
+	}
+	if !e.matchesStore(b.store) {
+		return errBackupLocation
 	}
 	var err error
 	var local, remote *backupCheck
@@ -395,12 +448,16 @@ func (b *backupService) transfer(ctx context.Context, e backupEntry, kind string
 		if check != nil {
 			return check
 		}
+		if err := b.stageUpload(e.ID); err != nil {
+			f.Close()
+			return err
+		}
 		// Send the same descriptor whose bytes passed the catalog check.
 		putErr := b.store.Put(ctx, e, f)
 		f.Close()
 		remote = pendingBackup(e.RemoteCheck)
 		if putErr != nil {
-			err = fmt.Errorf("%w，已保留本地备份", putErr)
+			err = fmt.Errorf("%w，已保留本地备份，等待远端核验", putErr)
 		}
 	} else {
 		temp, er := os.CreateTemp(b.dir, ".fetch-*")
@@ -438,14 +495,13 @@ func (b *backupService) transfer(ctx context.Context, e backupEntry, kind string
 	} else {
 		b.Backups[i].Local = true
 		b.Backups[i].Remote = true
+		b.Backups[i].RemoteRef = remoteObjectRef(b.store, e.ID)
 		b.Backups[i].RemoteError = ""
 		if local != nil {
 			b.Backups[i].LocalCheck = local
 		}
 	}
-	if b.Backups[i].Remote {
-		b.Backups[i].RemoteCheck = remote
-	}
+	b.Backups[i].RemoteCheck = remote
 	if b.save() != nil {
 		return errBackupState
 	}

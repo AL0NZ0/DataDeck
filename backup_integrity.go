@@ -127,7 +127,7 @@ func (s *s3BackupStore) check(ctx context.Context, e backupEntry) string {
 	if *obj.ContentLength != e.Bytes {
 		return checkCorrupt
 	}
-	if obj.ChecksumSHA256 == nil || obj.ChecksumType == types.ChecksumTypeComposite {
+	if obj.ChecksumSHA256 == nil || obj.ChecksumType != "" && obj.ChecksumType != types.ChecksumTypeFullObject {
 		return checkPending
 	}
 	sum, err := base64.StdEncoding.DecodeString(*obj.ChecksumSHA256)
@@ -188,7 +188,7 @@ func (b *backupService) checkNext(now time.Time) {
 			}
 		}
 	}
-	if e.Remote && store != nil && e.RemoteCheck.due(now) && b.ctx.Err() == nil {
+	if e.tracksRemote() && store != nil && e.matchesStore(store) && e.RemoteCheck.due(now) && b.ctx.Err() == nil {
 		ctx, cancel := context.WithTimeout(b.ctx, 15*time.Second)
 		status := checkUnknown
 		if checker, ok := store.(interface {
@@ -216,8 +216,16 @@ func (b *backupService) checkNext(now time.Time) {
 	} else if local != nil && current.Local {
 		b.Backups[i].LocalCheck = local
 	}
-	if remote != nil && current.Remote {
-		b.Backups[i].RemoteCheck = remote
+	if remote != nil {
+		next := &b.Backups[i]
+		next.RemoteCheck = remote
+		if remote.Status == checkVerified {
+			if !current.Remote {
+				next.RemoteError = ""
+			}
+			next.Remote = true
+			next.RemoteRef = remoteObjectRef(store, e.ID)
+		}
 	}
 	b.checkSaveFailed = b.save() != nil
 }
