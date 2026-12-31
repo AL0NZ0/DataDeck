@@ -406,3 +406,84 @@ func TestElasticsearchHelpers(t *testing.T) {
 		t.Errorf("esErrorReason invalid JSON = %q", got)
 	}
 }
+
+func TestESMissingIsNotZero(t *testing.T) {
+	health := `{"status":"yellow","number_of_nodes":2,"unassigned_shards":null,"active_shards_percent_as_number":101}`
+	stats := `{"_nodes":{"failed":0},"indices":{"count":0},"nodes":{"count":{"total":2},"jvm":{"mem":{"heap_max_in_bytes":100}},"fs":{"total_in_bytes":100}}}`
+	src := &source{Info: info{Kind: "elasticsearch"}, es: &esClient{base: "https://fixture.invalid", client: &http.Client{Transport: alertMock(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/_cluster/health":
+			return mockResponse(200, health)
+		case "/_cluster/stats":
+			return mockResponse(200, stats)
+		}
+		t.Fatal("unexpected path")
+		return nil, nil
+	})}}}
+	sample := func() liveSnapshot {
+		r := newLiveSnapshot()
+		sampleElasticsearch(t.Context(), src, &r)
+		alertValues(src.Info.Kind, liveSnapshot{}, &r)
+		return r
+	}
+	missing := sample()
+	if v, ok := missing.Values["indices"]; !ok || v != 0 || missing.Values["nodes"] != 2 {
+		t.Fatal("lost independent fields")
+	}
+	for _, k := range []string{"unassignedShards", "activeShardsPercent", "jvmHeapUsedPercent", "diskUsedPercent", "docs", "storeBytes"} {
+		if _, ok := missing.Values[k]; ok || missing.Issues[k] == "" {
+			t.Errorf("invalid measurement %s", k)
+		}
+	}
+	var report inspectionReport
+	report.inspectElasticsearch(t.Context(), src)
+	for _, item := range report.Items {
+		switch item.Name {
+		case "JVM 堆占用（字节）", "磁盘占用（字节）", "未分配分片", "文档数量":
+			if item.Status != "unavailable" {
+				t.Errorf("incomplete inspection marked %s", item.Status)
+			}
+		}
+	}
+	out, err := src.esExec(t.Context(), esCommand{verb: "CLUSTER"})
+	if err != nil || esCell(t, out, 0, "unassigned_shards") != nil {
+		t.Fatal("missing value in console", err)
+	}
+	health = `{"status":"green","number_of_nodes":2,"unassigned_shards":0}`
+	stats = `{"_nodes":{"failed":0},"nodes":{"count":{"total":2},"jvm":{"mem":{"heap_used_in_bytes":0,"heap_max_in_bytes":100}},"fs":{"total_in_bytes":100,"available_in_bytes":100}}}`
+	zero := sample()
+	zero.At = missing.At.Add(alertPeriod)
+	for _, tc := range []struct {
+		key               string
+		threshold, before float64
+	}{
+		{"unassignedShards", 1, 5}, {"jvmHeapUsedPercent", 80, 95}, {"diskUsedPercent", 80, 30},
+	} {
+		r := alertRule{Kind: src.Info.Kind, alertConfig: alertConfig{Metric: tc.key, Op: ">=", Threshold: tc.threshold}}
+		var run alertRuntime
+		prev := newLiveSnapshot()
+		prev.At = missing.At.Add(-alertPeriod)
+		prev.Values[tc.key] = tc.before
+		r.evaluate(&run, prev)
+		fired := tc.before >= tc.threshold
+		if ev := r.evaluate(&run, missing); ev != nil || run.Missing == "" || (run.Fired != nil) != fired {
+			t.Fatalf("%s missing changed incident", tc.key)
+		}
+		if v, ok := zero.Values[tc.key]; !ok || v != 0 {
+			t.Fatal("valid zero lost", tc.key)
+		}
+		if ev := r.evaluate(&run, zero); (fired && (ev == nil || ev.Action != "recovered")) || (!fired && ev != nil) {
+			t.Fatal("wrong recovery", tc.key)
+		}
+	}
+	stats = strings.Replace(stats, `"total_in_bytes":100`, `"total_in_bytes":50`, 1)
+	stats = strings.ReplaceAll(stats, `"heap_used_in_bytes":0`, `"heap_used_in_bytes":-1`)
+	invalid := sample()
+	if invalid.Issues["jvmHeapUsedPercent"] == "" || invalid.Issues["diskUsedPercent"] == "" {
+		t.Fatal("invalid capacity published")
+	}
+	stats = `{"nodes":{"count":{"total":2}}}`
+	if sample().Issues["stats"] == "" {
+		t.Fatal("missing node failure count ignored")
+	}
+}

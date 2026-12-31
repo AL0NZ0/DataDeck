@@ -32,7 +32,7 @@ func TestDiagnosticESIntegration(t *testing.T) {
 	// allocated, so both the healthy and unassigned filter paths are exercised.
 	esTestSeed(t, src.es, "PUT", "/dd_health", "application/json", `{"settings":{"number_of_shards":1,"number_of_replicas":1}}`)
 	var health esHealth
-	if err := src.es.do(ctx, "/_cluster/health/dd_health?wait_for_status=yellow&timeout=25s", &health); err != nil || health.TimedOut || health.UnassignedShards != 1 {
+	if err := src.es.do(ctx, "/_cluster/health/dd_health?wait_for_status=yellow&timeout=25s", &health); err != nil || health.TimedOut || health.UnassignedShards == nil || *health.UnassignedShards != 1 {
 		t.Fatal("expected a single unassigned replica")
 	}
 	src.Info.Database = "dd_*"

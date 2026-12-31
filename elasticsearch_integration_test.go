@@ -234,7 +234,10 @@ func TestElasticsearchIntegration(t *testing.T) {
 	if esCell(t, cluster, 0, "cluster") != health.ClusterName || health.ClusterName == "" {
 		t.Fatalf("CLUSTER cluster name = %v, want %q", esCell(t, cluster, 0, "cluster"), health.ClusterName)
 	}
-	if esCell(t, cluster, 0, "status") != strings.ToLower(health.Status) || esCell(t, cluster, 0, "nodes") != int64(health.NumberOfNodes) || esCell(t, cluster, 0, "data_nodes") != int64(health.NumberOfDataNodes) || esCell(t, cluster, 0, "unassigned_shards") != int64(health.UnassignedShards) || esCell(t, cluster, 0, "relocating_shards") != int64(health.RelocatingShards) || esCell(t, cluster, 0, "initializing_shards") != int64(health.InitializingShards) {
+	if health.NumberOfNodes == nil || health.NumberOfDataNodes == nil || health.UnassignedShards == nil || health.RelocatingShards == nil || health.InitializingShards == nil || health.ActiveShards == nil || health.ActiveShardsPercentAsNumber == nil {
+		t.Fatal("incomplete cluster health fixture")
+	}
+	if esCell(t, cluster, 0, "status") != strings.ToLower(health.Status) || esCell(t, cluster, 0, "nodes") != *health.NumberOfNodes || esCell(t, cluster, 0, "data_nodes") != *health.NumberOfDataNodes || esCell(t, cluster, 0, "unassigned_shards") != *health.UnassignedShards || esCell(t, cluster, 0, "relocating_shards") != *health.RelocatingShards || esCell(t, cluster, 0, "initializing_shards") != *health.InitializingShards {
 		t.Fatalf("CLUSTER = %+v, health = %+v", cluster.Rows, health)
 	}
 	// Pending tasks can change on every cluster-state publication, including
@@ -242,14 +245,14 @@ func TestElasticsearchIntegration(t *testing.T) {
 	if v, ok := esCell(t, cluster, 0, "pending_tasks").(int64); !ok || v < 0 {
 		t.Fatalf("invalid pending_tasks: %v", esCell(t, cluster, 0, "pending_tasks"))
 	}
-	if v, ok := esCell(t, cluster, 0, "active_shards").(int64); !ok || v != int64(health.ActiveShards) || v < 2 {
+	if v, ok := esCell(t, cluster, 0, "active_shards").(int64); !ok || v != *health.ActiveShards || v < 2 {
 		t.Fatalf("CLUSTER active_shards = %v", esCell(t, cluster, 0, "active_shards"))
 	}
-	if v, ok := esCell(t, cluster, 0, "active_shards_percent").(float64); !ok || v != health.ActiveShardsPercentAsNumber {
+	if v, ok := esCell(t, cluster, 0, "active_shards_percent").(float64); !ok || v != *health.ActiveShardsPercentAsNumber {
 		t.Fatalf("CLUSTER active_shards_percent = %v, want %v", esCell(t, cluster, 0, "active_shards_percent"), health.ActiveShardsPercentAsNumber)
 	}
 	nodes := esRun(t, admin, "NODES")
-	if len(nodes.Rows) != health.NumberOfNodes || health.NumberOfNodes == 0 || esCell(t, nodes, 0, "version") != info.Version.Number || esCell(t, nodes, 0, "name") == "" || esCell(t, nodes, 0, "roles") == "" {
+	if int64(len(nodes.Rows)) != *health.NumberOfNodes || *health.NumberOfNodes == 0 || esCell(t, nodes, 0, "version") != info.Version.Number || esCell(t, nodes, 0, "name") == "" || esCell(t, nodes, 0, "roles") == "" {
 		t.Fatalf("NODES = %+v", nodes)
 	}
 	if v, ok := esCell(t, nodes, 0, "heap_percent").(float64); !ok || v <= 0 {
@@ -380,7 +383,7 @@ func TestElasticsearchIntegration(t *testing.T) {
 		t.Errorf("inspection cluster status = %+v, want status=%s value=%s", items["集群状态"], wantStatus, wantItem)
 	}
 	wantUnassigned := "ok"
-	if health.UnassignedShards > 0 {
+	if health.UnassignedShards != nil && *health.UnassignedShards > 0 {
 		wantUnassigned = "warning"
 		if wantItem == "red" {
 			wantUnassigned = "critical"

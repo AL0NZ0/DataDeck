@@ -59,34 +59,34 @@ type esInfo struct {
 }
 
 type esHealth struct {
-	ClusterName                 string  `json:"cluster_name"`
-	Status                      string  `json:"status"`
-	TimedOut                    bool    `json:"timed_out"`
-	NumberOfNodes               int     `json:"number_of_nodes"`
-	NumberOfDataNodes           int     `json:"number_of_data_nodes"`
-	ActivePrimaryShards         int     `json:"active_primary_shards"`
-	ActiveShards                int     `json:"active_shards"`
-	RelocatingShards            int     `json:"relocating_shards"`
-	InitializingShards          int     `json:"initializing_shards"`
-	UnassignedShards            int     `json:"unassigned_shards"`
-	NumberOfPendingTasks        int     `json:"number_of_pending_tasks"`
-	NumberOfInFlightFetch       int     `json:"number_of_in_flight_fetch"`
-	ActiveShardsPercentAsNumber float64 `json:"active_shards_percent_as_number"`
+	ClusterName                 string   `json:"cluster_name"`
+	Status                      string   `json:"status"`
+	TimedOut                    bool     `json:"timed_out"`
+	NumberOfNodes               *int64   `json:"number_of_nodes"`
+	NumberOfDataNodes           *int64   `json:"number_of_data_nodes"`
+	ActivePrimaryShards         *int64   `json:"active_primary_shards"`
+	ActiveShards                *int64   `json:"active_shards"`
+	RelocatingShards            *int64   `json:"relocating_shards"`
+	InitializingShards          *int64   `json:"initializing_shards"`
+	UnassignedShards            *int64   `json:"unassigned_shards"`
+	NumberOfPendingTasks        *int64   `json:"number_of_pending_tasks"`
+	NumberOfInFlightFetch       *int64   `json:"number_of_in_flight_fetch"`
+	ActiveShardsPercentAsNumber *float64 `json:"active_shards_percent_as_number"`
 }
 
 type esClusterStats struct {
 	NodeResults struct {
-		Failed int `json:"failed"`
+		Failed *int `json:"failed"`
 	} `json:"_nodes"`
 	ClusterUUID string `json:"cluster_uuid"`
 	Status      string `json:"status"`
 	Indices     struct {
-		Count int64 `json:"count"`
+		Count *int64 `json:"count"`
 		Docs  struct {
-			Count int64 `json:"count"`
+			Count *int64 `json:"count"`
 		} `json:"docs"`
 		Store struct {
-			SizeInBytes int64 `json:"size_in_bytes"`
+			SizeInBytes *int64 `json:"size_in_bytes"`
 		} `json:"store"`
 	} `json:"indices"`
 	Nodes struct {
@@ -95,13 +95,13 @@ type esClusterStats struct {
 		} `json:"count"`
 		JVM struct {
 			Mem struct {
-				HeapUsedInBytes int64 `json:"heap_used_in_bytes"`
-				HeapMaxInBytes  int64 `json:"heap_max_in_bytes"`
+				HeapUsedInBytes *int64 `json:"heap_used_in_bytes"`
+				HeapMaxInBytes  *int64 `json:"heap_max_in_bytes"`
 			} `json:"mem"`
 		} `json:"jvm"`
 		FS struct {
-			TotalInBytes     int64 `json:"total_in_bytes"`
-			AvailableInBytes int64 `json:"available_in_bytes"`
+			TotalInBytes     *int64 `json:"total_in_bytes"`
+			AvailableInBytes *int64 `json:"available_in_bytes"`
 		} `json:"fs"`
 	} `json:"nodes"`
 }
@@ -269,16 +269,19 @@ func (e *esClient) info(ctx context.Context) (esInfo, error) {
 func (e *esClient) health(ctx context.Context) (esHealth, error) {
 	var health esHealth
 	err := e.do(ctx, "/_cluster/health", &health)
+	if v := health.ActiveShardsPercentAsNumber; v != nil && (*v < 0 || *v > 100) {
+		health.ActiveShardsPercentAsNumber = nil
+	}
 	if err == nil && health.TimedOut {
 		return esHealth{}, errors.New("Elasticsearch 集群健康检查超时，请稍后重试")
 	}
 	return health, err
 }
 
-func (e *esClient) stats(ctx context.Context) (esClusterStats, error) {
+func (e *esClient) stats(ctx context.Context, expected *int64) (esClusterStats, error) {
 	var stats esClusterStats
 	err := e.do(ctx, "/_cluster/stats?filter_path=_nodes.failed,cluster_uuid,status,indices.count,indices.docs.count,indices.store.size_in_bytes,nodes.count.total,nodes.jvm.mem.heap_used_in_bytes,nodes.jvm.mem.heap_max_in_bytes,nodes.fs.total_in_bytes,nodes.fs.available_in_bytes", &stats)
-	if err == nil && (stats.NodeResults.Failed != 0 || stats.Nodes.Count.Total <= 0) {
+	if err == nil && (stats.NodeResults.Failed == nil || *stats.NodeResults.Failed != 0 || stats.Nodes.Count.Total <= 0 || expected != nil && *expected != int64(stats.Nodes.Count.Total)) {
 		return esClusterStats{}, errors.New("Elasticsearch 节点统计不完整，请检查节点状态")
 	}
 	return stats, err
@@ -687,7 +690,7 @@ func (s *source) esExec(ctx context.Context, cmd esCommand) (result, error) {
 		}
 		cols := esFields([]string{"cluster", "status", "nodes", "data_nodes", "active_primary_shards", "active_shards", "relocating_shards", "initializing_shards", "unassigned_shards", "pending_tasks", "active_shards_percent"},
 			[]string{"String", "String", "Int64", "Int64", "Int64", "Int64", "Int64", "Int64", "Int64", "Int64", "Float64"})
-		rows := [][]any{{h.ClusterName, h.Status, int64(h.NumberOfNodes), int64(h.NumberOfDataNodes), int64(h.ActivePrimaryShards), int64(h.ActiveShards), int64(h.RelocatingShards), int64(h.InitializingShards), int64(h.UnassignedShards), int64(h.NumberOfPendingTasks), h.ActiveShardsPercentAsNumber}}
+		rows := [][]any{{h.ClusterName, h.Status, esCellNumber(h.NumberOfNodes), esCellNumber(h.NumberOfDataNodes), esCellNumber(h.ActivePrimaryShards), esCellNumber(h.ActiveShards), esCellNumber(h.RelocatingShards), esCellNumber(h.InitializingShards), esCellNumber(h.UnassignedShards), esCellNumber(h.NumberOfPendingTasks), esCellNumber(h.ActiveShardsPercentAsNumber)}}
 		return esBuildResult(cols, rows), nil
 	case "NODES":
 		var raw []map[string]any
@@ -838,41 +841,84 @@ func esStatusValue(status string) (float64, bool) {
 	}
 }
 
+// Absent and null fields are not measurements. Preserve an explicit zero,
+// publish the other independent metrics and withhold only invalid readings.
+func esCellNumber[T int64 | float64](v *T) any {
+	if v == nil || *v < 0 {
+		return nil
+	}
+	return *v
+}
+
+func esSize(value, capacity *int64, available bool) (int64, int64) {
+	if value == nil || capacity == nil || *capacity <= 0 || *value < 0 || *value > *capacity {
+		return 0, 0
+	}
+	if available {
+		return *capacity - *value, *capacity
+	}
+	return *value, *capacity
+}
+
+func (s esClusterStats) heapUsage() (int64, int64) {
+	mem := s.Nodes.JVM.Mem
+	return esSize(mem.HeapUsedInBytes, mem.HeapMaxInBytes, false)
+}
+func (s esClusterStats) diskUsage() (int64, int64) {
+	return esSize(s.Nodes.FS.AvailableInBytes, s.Nodes.FS.TotalInBytes, true)
+}
+
 func sampleElasticsearch(ctx context.Context, src *source, r *liveSnapshot) {
 	health, err := src.es.health(ctx)
 	if err != nil {
 		r.Issues["metrics"] = "无法读取 Elasticsearch 集群健康状态，请检查 monitor 权限和采集超时"
 		return
 	}
+	const missing = "Elasticsearch 指标缺失或超出有效范围"
+	count := func(key string, v *int64) {
+		if v == nil || *v < 0 {
+			r.Issues[key] = missing
+			return
+		}
+		r.Values[key] = float64(*v)
+	}
 	if value, ok := esStatusValue(health.Status); ok {
 		r.Values["clusterStatus"] = value
+	} else {
+		r.Issues["clusterStatus"] = missing
 	}
-	r.Values["nodes"] = float64(health.NumberOfNodes)
-	r.Values["dataNodes"] = float64(health.NumberOfDataNodes)
-	r.Values["activeShards"] = float64(health.ActiveShards)
-	r.Values["unassignedShards"] = float64(health.UnassignedShards)
-	r.Values["relocatingShards"] = float64(health.RelocatingShards)
-	r.Values["initializingShards"] = float64(health.InitializingShards)
-	r.Values["pendingTasks"] = float64(health.NumberOfPendingTasks)
-	r.Values["activeShardsPercent"] = health.ActiveShardsPercentAsNumber
-	stats, err := src.es.stats(ctx)
+	count("nodes", health.NumberOfNodes)
+	count("dataNodes", health.NumberOfDataNodes)
+	count("activeShards", health.ActiveShards)
+	count("unassignedShards", health.UnassignedShards)
+	count("relocatingShards", health.RelocatingShards)
+	count("initializingShards", health.InitializingShards)
+	count("pendingTasks", health.NumberOfPendingTasks)
+	if v := health.ActiveShardsPercentAsNumber; v != nil {
+		r.Values["activeShardsPercent"] = *v
+	} else {
+		r.Issues["activeShardsPercent"] = missing
+	}
+	stats, err := src.es.stats(ctx, health.NumberOfNodes)
 	if err != nil {
 		r.Issues["stats"] = "无法读取 Elasticsearch 集群统计，请检查 monitor 权限和采集超时"
 		r.Epoch = src.endpoint
 		return
 	}
-	r.Values["indices"] = float64(stats.Indices.Count)
-	r.Values["docs"] = float64(stats.Indices.Docs.Count)
-	r.Values["storeBytes"] = float64(stats.Indices.Store.SizeInBytes)
-	if stats.Nodes.JVM.Mem.HeapMaxInBytes > 0 {
-		r.Values["jvmHeapUsedPercent"] = 100 * float64(stats.Nodes.JVM.Mem.HeapUsedInBytes) / float64(stats.Nodes.JVM.Mem.HeapMaxInBytes)
-	}
-	if stats.Nodes.FS.TotalInBytes > 0 {
-		used := stats.Nodes.FS.TotalInBytes - stats.Nodes.FS.AvailableInBytes
-		if used >= 0 {
-			r.Values["diskUsedPercent"] = 100 * float64(used) / float64(stats.Nodes.FS.TotalInBytes)
+	count("indices", stats.Indices.Count)
+	count("docs", stats.Indices.Docs.Count)
+	count("storeBytes", stats.Indices.Store.SizeInBytes)
+	ratio := func(key string, used, total int64) {
+		if total <= 0 {
+			r.Issues[key] = missing
+			return
 		}
+		r.Values[key] = 100 * float64(used) / float64(total)
 	}
+	used, total := stats.heapUsage()
+	ratio("jvmHeapUsedPercent", used, total)
+	used, total = stats.diskUsage()
+	ratio("diskUsedPercent", used, total)
 	r.Epoch = stats.ClusterUUID
 	if r.Epoch == "" {
 		r.Epoch = src.endpoint
