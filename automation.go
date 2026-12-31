@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// Persist definitions and summaries only. Bind permission to a live session;
+// Keep scheduling permission bound to a live session. After restart,
 // reconnecting an identical asset makes it selectable but never enables it.
 type automationJob struct {
 	automationSpec
@@ -23,15 +23,23 @@ type automationJob struct {
 	TargetName string     `json:"targetName,omitempty"`
 	Runs       []checkRun `json:"runs"`
 }
+
+// Only storedAutomation is sealed on disk. Keep the notification state out
+// of automationJob, which is embedded in both public API views.
+type automationNotice struct {
+	Notified bool      `json:"notified"`
+	RetryAt  time.Time `json:"retryAt,omitzero"`
+}
+
 type storedAutomation struct {
 	automationJob
 	SourceKey string
 	TargetKey string
-	enabled   bool
-	next      *time.Time
-	cancel    context.CancelFunc
-	notified  bool
-	retry     time.Time
+	Notice    *automationNotice `json:"notice,omitempty"`
+
+	enabled bool
+	next    *time.Time
+	cancel  context.CancelFunc
 }
 type automationView struct {
 	automationJob
@@ -54,6 +62,7 @@ type automationService struct {
 }
 
 const automationDomain = "DataDeck automation v1"
+const automationRetryDelay = 10 * time.Minute
 
 var automationStoreError = errors.New("自动化任务文件无法读写，请检查状态目录、密钥和文件权限")
 
@@ -112,9 +121,32 @@ func (s *automationService) load() error {
 			return automationStoreError
 		}
 		ids[j.ID] = true
+		if j.Notice == nil {
+			j.Notice = legacyAutomationNotice(j.Runs)
+		}
 	}
 	return nil
 }
+
+// Legacy results are newest first. A failed recovery implies the original
+// incident was delivered, even if the successful notice has aged out.
+func legacyAutomationNotice(runs []checkRun) *automationNotice {
+	for _, r := range runs {
+		if r.Trigger != "scheduled" || (r.Status != "issue" && r.Status != "failed" && r.Status != "ok") {
+			continue
+		}
+		switch r.Delivery {
+		case "sent":
+			return &automationNotice{Notified: r.Status != "ok"}
+		case "failed":
+			// Old durations exclude the notifier's five-second request timeout.
+			end := r.Started.Add(time.Duration(min(max(r.Millis, 0), 60_000))*time.Millisecond + 5*time.Second)
+			return &automationNotice{Notified: r.Status == "ok", RetryAt: end.Add(automationRetryDelay)}
+		}
+	}
+	return &automationNotice{}
+}
+
 func (s *automationService) save(jobs []*storedAutomation) error {
 	if s.disk.path != "" {
 		if s.disk.unlock(true) != nil {
@@ -166,6 +198,33 @@ func (s *automationService) view(j *storedAutomation, detail bool) automationVie
 func (s *automationService) index(id string) int {
 	return slices.IndexFunc(s.jobs, func(j *storedAutomation) bool { return j.ID == id })
 }
+
+// Session IDs can change on reconnect. Compare the pinned identities and
+// the actual check, independent of names, scheduling and notification toggles.
+func (j *storedAutomation) sameCheck(other *storedAutomation) bool {
+	if j.Kind != other.Kind || j.SourceKey != other.SourceKey || j.TargetKey != other.TargetKey {
+		return false
+	}
+	switch j.Kind {
+	case "sql":
+		return strings.TrimSpace(j.SQL) == strings.TrimSpace(other.SQL) && j.Measure == other.Measure && j.Op == other.Op && j.Limit == other.Limit
+	case "replication":
+		return j.Role == other.Role && j.Minimum == other.Minimum && j.LagSeconds == other.LagSeconds && j.BacklogMiB == other.BacklogMiB
+	case "compare":
+		// Validation limits each side to 20 distinct tables.
+		if len(j.Tables) != len(other.Tables) {
+			return false
+		}
+		for _, table := range j.Tables {
+			if !slices.Contains(other.Tables, table) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
 func (s *automationService) put(id string, v automationSpec) (string, error) {
 	v.Name = strings.TrimSpace(v.Name)
 	a, b := s.h.get(v.Source), s.h.get(v.Target)
@@ -180,7 +239,11 @@ func (s *automationService) put(id string, v automationSpec) (string, error) {
 	if s.h.get(v.Source) != a || b != nil && s.h.get(v.Target) != b {
 		return "", errors.New("连接已变化")
 	}
-	j := &storedAutomation{automationJob: automationJob{automationSpec: v, ID: id, SourceName: a.Info.Name, Runs: []checkRun{}}, SourceKey: historyKey(a)}
+	j := &storedAutomation{
+		automationJob: automationJob{automationSpec: v, ID: id, SourceName: a.Info.Name, Runs: []checkRun{}},
+		SourceKey:     historyKey(a),
+		Notice:        &automationNotice{},
+	}
 	if b != nil {
 		j.TargetName = b.Info.Name
 		j.TargetKey = historyKey(b)
@@ -197,7 +260,11 @@ func (s *automationService) put(id string, v automationSpec) (string, error) {
 		if i < 0 || jobs[i].enabled || jobs[i].cancel != nil {
 			return "", errors.New("任务不存在或仍在运行，请先暂停")
 		}
-		// A redefined check must not inherit the previous result series.
+		// Editing still clears visible history, but a scheduling change must
+		// not open a new incident or bypass delivery backoff.
+		if j.sameCheck(jobs[i]) {
+			j.Notice = jobs[i].Notice
+		}
 		jobs[i] = j
 	}
 	return j.ID, s.save(jobs)
@@ -253,8 +320,6 @@ func (s *automationService) action(id, action string) error {
 		}
 		j.enabled = true
 		j.next = &next
-		j.notified = false
-		j.retry = time.Time{}
 		return nil
 	case "run":
 		if s.active >= 4 {
@@ -344,13 +409,13 @@ func (s *automationService) start(j *storedAutomation, a, b *source, trigger str
 // Called with the mutex held. Do not hold it during a network request.
 func (s *automationService) notify(ctx context.Context, j *storedAutomation, r *checkRun) {
 	problem := r.Status != "ok"
-	if problem == j.notified {
+	if problem == j.Notice.Notified {
 		if problem {
 			r.Delivery = "suppressed"
 		}
 		return
 	}
-	if time.Now().Before(j.retry) {
+	if time.Now().Before(j.Notice.RetryAt) {
 		r.Delivery = "suppressed"
 		return
 	}
@@ -362,12 +427,12 @@ func (s *automationService) notify(ctx context.Context, j *storedAutomation, r *
 	s.mu.Lock()
 	if err != nil {
 		r.Delivery = "failed"
-		j.retry = time.Now().Add(10 * time.Minute)
+		j.Notice.RetryAt = time.Now().Add(automationRetryDelay)
 		return
 	}
 	r.Delivery = "sent"
-	j.notified = problem
-	j.retry = time.Time{}
+	j.Notice.Notified = problem
+	j.Notice.RetryAt = time.Time{}
 }
 
 func (s *automationService) routes(mux *http.ServeMux) {
