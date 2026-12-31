@@ -1,7 +1,8 @@
 import { DeliveryHealth } from './DeliveryHealth'
 import { AlertIncident, IncidentButton } from './AlertIncident'
 import { scopeLabel, ScopeTrend } from './AlertScope'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
+import { PollTime, usePolling } from './Polling'
 import {
   Bell,
   BellOff,
@@ -68,8 +69,8 @@ export function AlertsPage({
   monitor: (id: string) => void
   connect: () => void
 }) {
-  const [data, set] = useState<Alerts>()
-  const [error, setError] = useState('')
+  const poll = usePolling<Alerts>('alerts', { sources, interval: 4000 })
+  const { data, error, reload: refresh } = poll
   const [failure, setFailure] = useState('')
   const [editing, edit] = useState<Rule | null | undefined>(initialSource ? null : undefined)
   const [deleting, remove] = useState<Rule>()
@@ -84,28 +85,6 @@ export function AlertsPage({
     ) : null
   }
   const [busy, block] = useState(false)
-  const request = useRef<AbortController>()
-  const refresh = useCallback(async () => {
-    request.current?.abort()
-    const ctrl = (request.current = new AbortController())
-    try {
-      const fresh = await api<Alerts>('alerts', undefined, ctrl.signal)
-      if (!ctrl.signal.aborted) {
-        set(fresh)
-        setError('')
-      }
-    } catch (err) {
-      if (!ctrl.signal.aborted) setError((err as Error).message)
-    }
-  }, [])
-  useEffect(() => {
-    refresh()
-    const timer = setInterval(refresh, 4000)
-    return () => {
-      clearInterval(timer)
-      request.current?.abort()
-    }
-  }, [refresh])
   async function change(r: Rule, action: string, minutes?: number) {
     block(true)
     setFailure('')
@@ -146,6 +125,11 @@ export function AlertsPage({
           <div>
             <h1>告警中心</h1>
             <p>后台每 10 秒采样，关闭页面后继续监控。资产可设置重连后恢复已启用的告警。</p>
+            {data && (
+              <p>
+                <PollTime {...poll} />
+              </p>
+            )}
           </div>
           <div className="alert-actions">
             <button className="outline" onClick={connect}>
@@ -163,6 +147,11 @@ export function AlertsPage({
             msg && (
               <p key={i} className="alert-error" role="alert">
                 {msg}
+                {i === 0 && (
+                  <button className="plain" onClick={poll.manual}>
+                    重试
+                  </button>
+                )}
               </p>
             ),
         )}
@@ -213,7 +202,7 @@ export function AlertsPage({
                 {rules.filter((r) => r.enabled).length} 条已启用
               </span>
               <SearchBox label="规则、连接、对象或 ID" value={query} change={search} />
-              <button className="icon" title="刷新告警" onClick={refresh}>
+              <button className="icon" title="刷新告警" onClick={poll.manual}>
                 <RefreshCw size={16} />
               </button>
             </div>

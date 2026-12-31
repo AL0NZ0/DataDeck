@@ -1,5 +1,6 @@
 import { canCompareFrom } from './capabilities'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
+import { PollTime, usePolling } from './Polling'
 import {
   ArrowRight,
   CalendarClock,
@@ -310,8 +311,6 @@ export function SyncPage({
   openAutomation: (id: string) => void
   toast: (text: string) => void
 }) {
-  const [state, setState] = useState<Snapshot>()
-  const [error, setError] = useState('')
   const [form, setForm] = useState<Job | 'new'>()
   const [expanded, setExpanded] = useState(initialJob)
   const [filter, setFilter] = useState<MonitorFilter>('all')
@@ -319,31 +318,19 @@ export function SyncPage({
   const [review, setReview] = useState<Job>()
   const [request, setRequest] = useState<Approval>()
   const [busy, setBusy] = useState(false)
-  const seq = useRef(0)
-  const reload = useCallback(async () => {
-    const n = ++seq.current
-    try {
-      const data = await api<Snapshot>('sync')
-      if (n === seq.current) {
-        // Keep the empty-state draft open if another tab creates a job while we poll.
-        if (!data.jobs.length) setForm((current) => current ?? 'new')
-        setState(data)
-        setError('')
-      }
-    } catch (e) {
-      if (n === seq.current) setError((e as Error).message)
-    }
-  }, [])
-  useEffect(() => {
-    void reload()
-  }, [sources, reload])
-  const running =
-    state?.jobs.some((j) => j.running || j.runs[0]?.notification === 'pending') ||
-    state?.writes?.some((r) => r.status === 'running')
-  useEffect(() => {
-    const timer = window.setInterval(reload, running ? 900 : 4000)
-    return () => window.clearInterval(timer)
-  }, [running, reload])
+  const poll = usePolling<Snapshot>('sync', {
+    sources,
+    interval: (data) =>
+      data.jobs.some((j) => j.running || j.runs[0]?.notification === 'pending') ||
+      data.writes?.some((r) => r.status === 'running')
+        ? 900
+        : 4000,
+    onData: (data) => {
+      // Keep the empty-state draft open if another tab creates a job while we poll.
+      if (!data.jobs.length) setForm((current) => current ?? 'new')
+    },
+  })
+  const { data: state, error, reload } = poll
   async function ask(job: Job, op: Operation) {
     if (busy) return
     setBusy(true)
@@ -354,7 +341,9 @@ export function SyncPage({
         if (!reply.token) throw new Error('无法取得写入确认，请刷新重试')
         // A second tab may have edited the policy since the last poll. Show
         // the current authorization scope. Any subsequent edit voids the token.
-        const current = (await api<Snapshot>('sync')).jobs.find((v) => v.id === job.id)
+        const snapshot = await poll.latest()
+        if (!snapshot) throw new Error('无法复核任务配置，请刷新重试')
+        const current = snapshot.jobs.find((v) => v.id === job.id)
         if (!current) throw new Error('任务已删除，请刷新重试')
         job = current
         token = reply.token
@@ -390,12 +379,17 @@ export function SyncPage({
     <main className="page sync-page">
       <div className="page-inner">
         {error && (
-          <div className="query-error">
+          <div className="query-error" role="alert">
             {error}
-            <button className="plain" onClick={reload}>
+            <button className="plain" onClick={poll.manual}>
               重试
             </button>
           </div>
+        )}
+        {state && (form || !jobs.length) && (
+          <p>
+            <PollTime {...poll} />
+          </p>
         )}
         {state && <WriteHistory runs={state.writes || []} initialId={initialWrite} refresh={reload} />}
         {!state ? (
@@ -431,11 +425,10 @@ export function SyncPage({
               <div>
                 <h1>同步任务监控</h1>
                 <p>
-                  {error ? '刷新失败，最近更新' : '自动刷新 · 最近更新'}{' '}
-                  {formatTime(state.serverTime).slice(11)}
+                  <PollTime {...poll} />
                 </p>
               </div>
-              <button className="icon" title="刷新任务" onClick={reload}>
+              <button className="icon" title="刷新任务" onClick={poll.manual}>
                 <RefreshCw />
               </button>
               <button className="outline" onClick={connect}>

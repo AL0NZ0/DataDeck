@@ -1,5 +1,6 @@
 import { apiFetch } from './model'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
+import { PollTime, usePolling } from './Polling'
 import {
   CalendarClock,
   CheckCircle2,
@@ -434,45 +435,26 @@ export function BackupPage({
   toast: (text: string) => void
   refreshSchema: (id: string) => void
 }) {
-  const [state, setState] = useState<BackupState>()
   const [plans, setPlans] = useState(initialPlan !== undefined)
   const [sending, setSending] = useState(false)
   const [query, setQuery] = useState(initialPlan ?? '')
   const [dialog, setDialog] = useState<Dialog>()
   const [restore, setRestore] = useState<Backup>()
   const [error, setError] = useState('')
-  const [loadError, setLoadError] = useState('')
-  const seq = useRef(0)
   const archiveSearch = useRef<HTMLInputElement>(null)
   const refreshTarget = useRef('')
-  const refresh = useRef(refreshSchema)
-  useEffect(() => {
-    refresh.current = refreshSchema
-  }, [refreshSchema])
-  const reload = useCallback(async () => {
-    const version = ++seq.current
-    try {
-      const data = await api<BackupState>('backups')
-      if (version === seq.current) {
-        setState(data)
-        setLoadError('')
-        if (!data.active && refreshTarget.current) {
-          refresh.current(refreshTarget.current)
-          refreshTarget.current = ''
-        }
+  const poll = usePolling<BackupState>('backups', {
+    sources,
+    interval: (data) => (data.active ? 1000 : 5000),
+    onData: (data) => {
+      if (!data.active && refreshTarget.current) {
+        refreshSchema(refreshTarget.current)
+        refreshTarget.current = ''
       }
-    } catch (e) {
-      if (version === seq.current) setLoadError((e as Error).message)
-    }
-  }, [])
-  useEffect(() => {
-    void reload()
-  }, [sources, reload])
+    },
+  })
+  const { data: state, error: loadError, reload } = poll
   const active = state?.active
-  useEffect(() => {
-    const timer = window.setInterval(reload, active ? 1000 : 5000)
-    return () => window.clearInterval(timer)
-  }, [!!active, reload])
   const busy = sending || !!active
   const files = state?.backups || []
   const pinned = pinnedArchives(state?.restores || [])
@@ -570,9 +552,15 @@ export function BackupPage({
                   schedules.filter((p) => p.enabled).length +
                   ' 个计划已启用'
                 : '管理逻辑备份与定时计划'}
+              {state && (
+                <>
+                  {' '}
+                  · <PollTime {...poll} />
+                </>
+              )}
             </p>
           </div>
-          <button className="icon" title="刷新备份" onClick={reload}>
+          <button className="icon" title="刷新备份" onClick={poll.manual}>
             <RefreshCw />
           </button>
           <button className="outline" onClick={connect}>
@@ -583,7 +571,7 @@ export function BackupPage({
         {loadError && (
           <div className="query-error" role="alert">
             {loadError}
-            <button className="plain" onClick={reload}>
+            <button className="plain" onClick={poll.manual}>
               重试
             </button>
           </div>
